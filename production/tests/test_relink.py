@@ -75,6 +75,37 @@ class TestCompare(unittest.TestCase):
             self.assertFalse(ok, change)
             self.assertTrue(why, change)
 
+    def test_a_quarter_turned_file_matches_its_displayed_size(self):
+        clip = {**CLIP, "resolution": (2880, 3840), "fps": 59.94, "tc": "10:00:00:18"}
+        cand = {**GOOD, "resolution": (3840, 2880), "fps": 59.94, "tc": "10:00:00:18"}
+        for rot in (90, 270):
+            self.assertEqual(rl.compare(clip, {**cand, "rotation": rot}), (True, ""), rot)
+        for rot in (0, 180, None):  # a swap is no match without the rotation that explains it
+            self.assertFalse(rl.compare(clip, {**cand, "rotation": rot})[0], rot)
+
+    def test_high_frame_rate_timecode_compares_as_a_time(self):
+        # 119.88 fps: Resolve shows 10:00:00;076, the file's tag counts at 59.94 and reads ;38
+        clip = {**CLIP, "fps": 119.88, "tc": rl.normalize_tc("10:00:00;076")}
+        cand = {**GOOD, "fps": 119.88, "tc": rl.normalize_tc("10:00:00;38")}
+        self.assertEqual(rl.compare(clip, cand), (True, ""))
+        self.assertFalse(rl.compare(clip, {**cand, "tc": "10:00:00:39"})[0])
+        self.assertFalse(rl.compare(clip, {**cand, "tc": "10:00:00:76"})[0])
+        # at 60 and below both sides count the same frames and must agree exactly
+        self.assertFalse(rl.compare({**CLIP, "tc": "22:10:10:29"}, GOOD)[0])
+
+    def test_a_variable_rate_file_reads_its_nominal_rate_and_length(self):
+        info = {"streams": [{"codec_type": "video", "width": 3840, "height": 2880,
+                             "r_frame_rate": "120000/1001", "avg_frame_rate": "82440000/701701",
+                             "nb_frames": "1374", "duration": "11.695017",
+                             "side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}],
+                "format": {}}
+        f = rl.probe_facts(info, "10:00:00;02")
+        self.assertAlmostEqual(f["fps"], 119.88, places=2)
+        self.assertEqual((f["frames"], f["rotation"]), (1402, 270))  # Resolve's count, not frames stored
+        clip = {**CLIP, "fps": 119.88, "frames": 1402, "resolution": (3840, 2880),
+                "tc": rl.normalize_tc("10:00:00;004")}
+        self.assertEqual(rl.compare(clip, f), (True, ""))
+
     def test_a_missing_fact_is_never_a_match(self):
         self.assertIn("no tc", rl.compare({**CLIP, "tc": ""}, GOOD)[1])
         self.assertIn("file has no tc", rl.compare(CLIP, {**GOOD, "tc": ""})[1])
