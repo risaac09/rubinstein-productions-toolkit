@@ -19,6 +19,7 @@ would carry out differs from the one the dry run showed.
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import re
@@ -31,6 +32,7 @@ from . import filmed as rpfilmed
 from . import ingest as rpingest
 from . import proxies as rpproxies
 from . import relink as rprelink
+from . import squeeze as rpsqueeze
 from .renderguard import RenderGuard
 
 # RPRESOLVE_SURVEY_PYTHON names another Python 3.14+ (the survey needs compression.zstd).
@@ -112,6 +114,7 @@ def ingest(resolve, project_name, paths, parent="Source", dry_run=False, project
     missing = []
     if rows is None:
         rows, missing = rpdetect.detect_paths(paths)
+    rows = rpingest.with_answers(rows)
     if not rows:
         raise Refused("No video files found (directories are searched recursively).")
 
@@ -1429,6 +1432,10 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
         if not entries:
             refusals.append({**row, "reasons": ["no plan entry for its file"]})
             continue
+        tall = rpsqueeze.height_refusal(path, "reframe_apply")
+        if tall:  # one zoom for both axes would undo the item's Zoom X
+            refusals.append({**row, "reasons": [tall]})
+            continue
         pe = _pick(entries, _source_seconds(it))
         if pe is None:
             refusals.append({**row, "reasons": [
@@ -1497,7 +1504,19 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (items or their framing differ); "
                       "run the dry run again and review it")
-    with api.timeline_current(resolve, project, tl):  # Pan is in the current timeline's pixels (T27)
+    _write_framing(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel)
+    failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
+    out["exit_status"] = 1 if failed else (2 if refusals else 0)
+    return out
+
+
+def _write_framing(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel):
+    """Write each target's props on its item with the timeline current (Pan and Tilt are in
+    the current timeline's pixels, T27), read each back into out["results"], and put into
+    out["leaks"] every item on another timeline using the same media, and any item of this
+    track that was not a target, whose transform changed."""
+    tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
+    with api.timeline_current(resolve, project, tl):
         media = {t["media_id"] for t in targets if t["media_id"]}
         shared = _shared_items(project, tl_id, media)
         before = _transforms([it for _, it in shared])
@@ -1520,8 +1539,101 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
         out["leaks"] = [label for (label, _), a, b in zip(shared, before, after) if a != b]
         if _transforms(untouched) != untouched_before:
             out["leaks"].append(f"{tl_name}: an item that was not a target changed")
+
+
+# transform_apply's keys and the item properties each sets; zoom sets both axes.
+TRANSFORM_KEYS = (("rotation", ("RotationAngle",)), ("zoom", ("ZoomX", "ZoomY")),
+                  ("pan", ("Pan",)), ("tilt", ("Tilt",)))
+
+
+def transform_apply(resolve, project_name, timeline, items, track=1, dry_run=False,
+                    project_id=None, check_cancel=None, expect_sha=None):
+    """Set RotationAngle, Zoom (X and Y together), Pan and Tilt on named items of one
+    video track of an ' [auto]' timeline from an explicit list of {index, rotation,
+    zoom, pan, tilt} (index is the raw track position, from 1), read each back, and
+    check that nothing changed on another timeline using the same media nor on an
+    item of this track that was not a target. Pan and Tilt are the Inspector's
+    Position X and Y in the timeline's own pixels, written with it current (T27);
+    a negative Tilt moves the picture down. For a clip filmed sideways or upside
+    down, the fix framing tools cannot make. A quarter turn (90 or 270) with a zoom
+    under the frame's long side over its short side gets a warning: on a source of
+    the timeline's shape that shows black at the sides. Refused: a timeline not
+    ending ' [auto]', a track or index that is not there, an index given twice, an
+    entry with nothing to set. An entry the item already carries writes nothing.
+    Returns {project, timeline, targets, unchanged, results, leaks, warnings,
+    plan_sha, dry_run, exit_status}."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    _, tl = api.find_timeline(project, timeline)
+    tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
+    if not tl_name.endswith(AUTO):
+        raise Refused(f"'{tl_name}' is not an [auto] timeline. Transforms go only onto "
+                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    tracks = int(tl.GetTrackCount("video") or 0)
+    if not 1 <= track <= tracks:
+        raise Refused(f"'{tl_name}' has {tracks} video track(s).")
+    all_items = tl.GetItemListInTrack("video", track) or []
+    if not items:
+        raise Refused("items is empty: name at least one item and what to set on it")
+    idx = [e["index"] for e in items]
+    twice = sorted({n for n in idx if idx.count(n) > 1})
+    if twice:
+        raise Refused(f"item(s) {twice} given more than once; give each item one entry")
+    bad = [n for n in idx if not 1 <= n <= len(all_items)]
+    if bad:
+        raise Refused(f"no item(s) {bad} on V{track} ({len(all_items)} item(s)).")
+    size = _timeline_size(project, tl)
+    long_side = max(size) / min(size) if min(size) else 1.0
+    here = api._safe_call(api._safe_call(project, "GetCurrentTimeline"), "GetUniqueId") == tl_id
+    targets, unchanged, warnings = [], [], []
+    for e in sorted(items, key=lambda e: e["index"]):
+        n = e["index"]
+        it = all_items[n - 1]
+        props = {name: round(float(e[key]), 4)
+                 for key, names in TRANSFORM_KEYS if e.get(key) is not None for name in names}
+        if not props:
+            raise Refused(f"item {n}: nothing to set (give rotation, zoom, pan or tilt)")
+        # Pan and Tilt read in the current timeline's pixels (T27): held framing is unknown
+        # under another timeline, so every entry is then a target.
+        now = {k: api._safe_call(it, "GetProperty", k) if here else None for k in props}
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "props": props,
+               "current": now}
+        rot = props.get("RotationAngle")
+        if rot is None and here:  # a zoom alone on an item already turned
+            rot = api._safe_call(it, "GetProperty", "RotationAngle")
+        zoom = props.get("ZoomX")
+        if zoom is None:  # a rotation alone on an item already zoomed
+            held_zoom = api._safe_call(it, "GetProperty", "ZoomX") if here else None
+            zoom = held_zoom if isinstance(held_zoom, (int, float)) else 1.0
+        if isinstance(rot, (int, float)) and abs(abs(rot) % 180 - 90) < 1 and \
+                zoom < long_side - 1e-3:
+            row["warning"] = (f"a quarter turn at zoom {zoom:g}: a source of "
+                              f"the timeline's shape shows black at the sides below zoom "
+                              f"{long_side:.3f}")
+            warnings.append(f"#{n} {row['name']}: {row['warning']}")
+        same = all(isinstance(now[k], (int, float)) and abs(now[k] - v) <= 1e-3
+                   for k, v in props.items())
+        if same:
+            row["why"] = "the item already carries this transform"
+            unchanged.append(row)
+        else:
+            targets.append(row)
+    sha = plan_sha("transform_apply", pin.unique_id, tl_id, track,
+                   [(t["index"], t["name"], t["props"]) for t in targets])
+    out = {"project": {"name": pin.name, "id": pin.unique_id},
+           "timeline": {"name": tl_name, "unique_id": tl_id, "track": track,
+                        "other_tracks": api.other_video_tracks(tl, track), "size": list(size)},
+           "targets": [{k: v for k, v in t.items() if k != "media_id"} for t in targets],
+           "unchanged": [{k: v for k, v in t.items() if k != "media_id"} for t in unchanged],
+           "results": [], "leaks": [], "warnings": warnings, "plan_sha": sha,
+           "dry_run": dry_run, "exit_status": 0}
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the transforms changed since the dry run (items or values differ); "
+                      "run the dry run again and review it")
+    _write_framing(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel)
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
-    out["exit_status"] = 1 if failed else (2 if refusals else 0)
+    out["exit_status"] = 1 if failed else 0
     return out
 
 
@@ -1696,6 +1808,123 @@ def stabilize(resolve, project_name, timeline, track=1, items=None, max_items=No
         raise
     out["ui_restore_problems"] = snap.problems
     out["exit_status"] = 1 if any(not r["ok"] for r in out["results"]) else 0
+    return out
+
+
+def _rate(value):
+    """A frame rate or frame count as Resolve gives it ('59.94', '24.0', 2912), or None."""
+    m = re.match(r"\s*(\d+(?:\.\d+)?)", str(value if value is not None else ""))
+    return float(m.group(1)) if m and float(m.group(1)) > 0 else None
+
+
+def camera_sound(resolve, project_name, timeline, track=1, dry_run=False, project_id=None,
+                 check_cancel=None, expect_sha=None):
+    """Each clip's own camera sound on A1 of an ' [auto]' timeline, under its picture on
+    video `track`: the same media pool clip, source frames and record frame as the picture
+    item, so a picture a person rotated, cropped or trimmed keeps its sound in step. An item
+    with no media pool clip (a dissolve, title, generator) is skipped and listed. Refused
+    unless A1 exists and is empty. Nothing that existed changes: the video items are read
+    before and after, and every placed item is read back for start and length against its
+    picture. Audio streams a source spills onto new tracks (T36) are reported as a problem,
+    never deleted. Returns {project, timeline, targets, skipped, placed,
+    problems, plan_sha, dry_run, ui_restore_problems, exit_status}."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    _, tl = api.find_timeline(project, timeline)
+    tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
+    if not tl_name.endswith(AUTO):
+        raise Refused(f"'{tl_name}' is not an [auto] timeline. Camera sound goes only onto "
+                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    if project.IsRenderingInProgress():
+        raise Refused("a render is running; place the sound after it finishes.")
+    tracks = int(tl.GetTrackCount("video") or 0)
+    if not 1 <= track <= tracks:
+        raise Refused(f"'{tl_name}' has {tracks} video track(s).")
+    if int(tl.GetTrackCount("audio") or 0) < 1:
+        raise Refused(f"'{tl_name}' has no audio track; add A1 by hand first.")
+    held = tl.GetItemListInTrack("audio", 1) or []
+    if held:
+        raise Refused(f"A1 of '{tl_name}' already holds {len(held)} item(s); camera sound goes "
+                      "only onto an empty A1.")
+    items = tl.GetItemListInTrack("video", track) or []
+    tl_fps = _rate(api._safe_call(tl, "GetSetting", "timelineFrameRate"))
+    targets, skipped, clips = [], [], {}
+    for n, it in enumerate(items, 1):
+        clip = api._safe_call(it, "GetMediaPoolItem")
+        a, b = api._safe_call(it, "GetSourceStartFrame"), api._safe_call(it, "GetSourceEndFrame")
+        frames_ok = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (a, b))
+        if clip is None or not frames_ok or b <= a:
+            skipped.append({"position": n, "name": it.GetName(),
+                            "reason": "no media pool clip or no source frames"})
+            continue
+        t = {"index": n, "name": it.GetName(), "item_id": api._safe_call(it, "GetUniqueId"),
+             "start": it.GetStart(), "frames": it.GetDuration(),
+             "source_start": int(a), "source_end": int(b)}
+        # The picture's source end is rounded down, so its sound came out a frame short of
+        # the picture (2026-11-27, 23 of 23). Count the picture's frames in the clip's rate,
+        # rounded up, as assemble_timeline does (T1), and stay inside the clip.
+        sf, have = _rate(api._safe_call(clip, "GetClipProperty", "FPS")), _rate(
+            api._safe_call(clip, "GetClipProperty", "Frames"))
+        end = int(math.ceil(t["frames"] * sf / tl_fps - 1e-6)) + t["source_start"] \
+            if sf and tl_fps else t["source_end"]
+        t["audio_end"] = max(t["source_end"], min(end, int(have)) if have else end)
+        clips[n] = clip
+        targets.append(t)
+    if not targets:
+        raise Refused(f"no clip on V{track} of '{tl_name}' to place sound under.")
+    sha = plan_sha("camera_sound", pin.unique_id, tl_id, track,
+                   [(t["index"], t["item_id"], t["start"], t["frames"], t["source_start"],
+                     t["audio_end"]) for t in targets])
+    out = {"project": {"name": pin.name, "id": pin.unique_id},
+           "timeline": {"name": tl_name, "unique_id": tl_id, "track": track},
+           "targets": targets, "skipped": skipped, "placed": [], "problems": [],
+           "plan_sha": sha, "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the items moved, or A1 changed); "
+                      "run the dry run again and review it")
+    problems = out["problems"]
+    picture = [(it.GetStart(), it.GetDuration()) for it in items]
+    top = int(tl.GetTrackCount("audio") or 0)
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        if project.IsRenderingInProgress():
+            raise Refused("a render started; no sound was placed.")
+        # AppendToTimeline writes to the current timeline; the snapshot puts the old one back
+        if not project.SetCurrentTimeline(tl) or api._safe_call(
+                api._safe_call(project, "GetCurrentTimeline"), "GetUniqueId") != tl_id:
+            raise api.WriteNotApplied(f"could not make '{tl_name}' current to place sound on it")
+        project.GetMediaPool().AppendToTimeline(
+            [{"mediaPoolItem": clips[t["index"]], "startFrame": t["source_start"],
+              "endFrame": t["audio_end"], "mediaType": 2, "trackIndex": 1,
+              "recordFrame": t["start"]} for t in targets])
+    now = int(tl.GetTrackCount("audio") or 0)
+    if now > top:  # T36: deleting is not this tool's to do (the write-path guard)
+        problems.append(f"Resolve put a source's extra audio streams on new track(s) A{top + 1} "
+                        f"to A{now}; delete those tracks by hand if they are not wanted")
+    out["ui_restore_problems"] = snap.problems
+    got = {it.GetStart(): it for it in tl.GetItemListInTrack("audio", 1) or []}
+    for t in targets:
+        it = got.get(t["start"])
+        if it is None:
+            problems.append(f"item {t['index']} ({t['name']}): no sound placed under it "
+                            "(a source with no audio places none)")
+            continue
+        row = {"index": t["index"], "name": it.GetName(), "start": t["start"],
+               "frames": it.GetDuration()}
+        if row["frames"] != t["frames"]:
+            problems.append(f"item {t['index']}: its sound is {row['frames']} frames, its "
+                            f"picture {t['frames']}")
+        out["placed"].append(row)
+    if len(got) != len(out["placed"]):
+        problems.append(f"A1 holds {len(got)} item(s), {len(out['placed'])} of them under a picture")
+    after = [(it.GetStart(), it.GetDuration()) for it in tl.GetItemListInTrack("video", track) or []]
+    if after != picture:
+        problems.append(f"V{track} changed while the sound was placed; check it by eye")
+    out["exit_status"] = 1 if problems else 0
     return out
 
 

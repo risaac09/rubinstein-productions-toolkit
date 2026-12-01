@@ -28,7 +28,7 @@ from .. import cli
 from .. import api, cmd_assemble, cmd_effect, cmd_vertical, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import proxies as rpproxies, relink as rprelink, trimreview
+from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .registry import WRITE, Tool
 
@@ -463,6 +463,36 @@ def reframe_apply(args, ctx):
         return run() if args["dry_run"] else _journalled("reframe_apply", args, run)
 
 
+def transform_apply(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = workflows.transform_apply(ctx.session.get(), args["project"], args["timeline"],
+                                      args["items"], track=args["track"],
+                                      dry_run=args["dry_run"], project_id=args.get("project_id"),
+                                      check_cancel=ctx.check_cancel,
+                                      expect_sha=args.get("plan_sha"))
+        tl, n = r["timeline"]["name"], len(r["targets"])
+        rest = (f"; {len(r['unchanged'])} unchanged" if r["unchanged"] else "") + \
+               (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
+        if r["dry_run"]:
+            r["summary"] = (f"would set the transform of {n} item(s) on '{tl}' V"
+                            f"{r['timeline']['track']}{rest}" + _how(r))
+        elif not n:
+            r["summary"] = f"nothing to write on '{tl}'{rest}"
+        else:
+            ok = sum(1 for x in r["results"] if x["ok"])
+            r["applied"] = ok
+            r["summary"] = (f"set and read back the transform of {ok} of {len(r['results'])} "
+                            f"item(s) on '{tl}'{rest}" +
+                            (f"; TRANSFORM LEAKED to {len(r['leaks'])} item(s) elsewhere"
+                             if r["leaks"] else "; no other timeline changed"))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return run() if args["dry_run"] else _journalled("transform_apply", args, run)
+
+
 def stabilize(args, ctx):
     _require_sha(args)
 
@@ -499,6 +529,32 @@ def stabilize(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return run() if args["dry_run"] else _journalled("stabilize", args, run)
+
+
+def camera_sound(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = workflows.camera_sound(ctx.session.get(), args["project"], args["timeline"],
+                                   track=args["track"], dry_run=args["dry_run"],
+                                   project_id=args.get("project_id"),
+                                   check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        tl, n = r["timeline"]["name"], len(r["targets"])
+        skip = f"; {len(r['skipped'])} item(s) skipped (no media pool clip)" if r["skipped"] else ""
+        if r["dry_run"]:
+            r["summary"] = (f"would place the camera sound of {n} item(s) on V"
+                            f"{r['timeline']['track']} of '{tl}' onto A1, each under its "
+                            f"picture{skip}" + _how(r))
+        else:
+            r["applied"] = len(r["placed"])
+            r["summary"] = (f"placed the camera sound of {len(r['placed'])} of {n} item(s) on A1 "
+                            f"of '{tl}', read back against each picture{skip}"
+                            + (f"; {len(r['problems'])} problem(s): {r['problems'][0]}"
+                               if r["problems"] else "; the picture did not change") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return run() if args["dry_run"] else _journalled("camera_sound", args, run)
 
 
 def _skipped_note(r):
@@ -564,6 +620,13 @@ def _squeeze_line(r):
     elif r["desqueeze"] and not r["dry_run"]:
         bits.append(f"Pixel Aspect Ratio set on {sum(1 for x in r['desqueeze'] if x.get('result') == 'set')} "
                     f"of {len(r['desqueeze'])} clip(s), read back")
+    tall = {s["index"] for s in r["plan"]["spans"] if s.get("zoom_x")}
+    if tall and r["dry_run"]:
+        bits.append(f"would set Zoom X on {len(tall)} item(s) squeezed in the height (Zoom Y stays at the scale)")
+    elif tall:
+        done = sum(1 for i in r["items"] if i["index"] in tall and "ZoomX" in i and "ZoomY" in i)
+        bits.append(f"Zoom X set on {done} of {len(tall)} item(s) squeezed in the height "
+                    "(Zoom Y at the scale), read back")
     bits += cmd_assemble.once([x["note"] for x in r["shape"] if x["note"]], [])
     return "; squeeze: " + "; ".join(bits) if bits else ""
 
@@ -577,6 +640,19 @@ def _level_line(r):
     return (f"; camera sound measures {lv['measured_lufs']:g} LUFS (true peak "
             f"{lv['true_peak_before']:g} dBTP): {verb} {lv['gain_db']:+g} dB for {lv['target']:g} LUFS "
             f"(peak {lv['true_peak_after']:g} dBTP)")
+
+
+def _music_line(r):
+    """The music bed level an assemble_timeline result reports, for its summary."""
+    lv = r.get("music_level")
+    if not lv:
+        return ""
+    back = lv.get("read_back")
+    return (f"; music bed measures {lv['measured_lufs']:g} LUFS (true peak {lv['true_peak_before']:g} "
+            f"dBTP): {lv['gain_db']:+g} dB baked for {lv['target']:g} LUFS (peak "
+            f"{lv['true_peak_after']:g} dBTP)"
+            + (f"; read back {back['integrated_lufs']:g} LUFS, {back['true_peak_dbtp']:g} dBTP"
+               if back else ""))
 
 
 def assemble_timeline(args, ctx):
@@ -605,7 +681,7 @@ def assemble_timeline(args, ctx):
                    if p["music"] else ""))
         skipped = f"; not built: {'; '.join(p['not_built'])}" if p["not_built"] else ""
         skipped += (f"; {r['exclude_note']}" if r["exclude_note"] else "")
-        skipped += ledgercheck.summary(r["ledger"]) + _colour_line(r) + _squeeze_line(r) + _level_line(r)
+        skipped += ledgercheck.summary(r["ledger"]) + _colour_line(r) + _squeeze_line(r) + _level_line(r) + _music_line(r)
         if r["dry_run"]:
             r["summary"] = f"would build '{r['timeline']}' with {what}{skipped}" + _how(r)
             return cmd_assemble.compact(r)
@@ -669,6 +745,7 @@ def vertical_apply(args, ctx):
 def queue_render(args, ctx):
     _require_sha(args)
     config = deliver_config()
+    overlay_fresh.refuse_if_stale()
     target = _abs(args["target_dir"], "target_dir") if args.get("target_dir") else None
     ctx.check_cancel()
 
@@ -877,8 +954,11 @@ def card_set(args, ctx):
     clips = args.get("clips") or []
     if clips and args.get("squeeze") is None:
         raise ValueError("clips name the clips a squeeze answer is for; give squeeze too.")
-    f = args.get("squeeze")
-    f = int(f) if f is not None and float(f).is_integer() else f
+    from .. import squeeze as rpsqueeze
+    try:
+        f = rpsqueeze.said(args.get("squeeze"), args.get("axis") or "width")
+    except rpsqueeze.SqueezeError as e:
+        raise ValueError(str(e))
     card = rpcard.load(path)
     try:
         rpcard.refuse_git(card["root"])
@@ -898,7 +978,8 @@ def card_set(args, ctx):
         raise workflows.Refused("the plan has changed since the dry run (the record or the call "
                                 "differs); run it with dry_run true again and review it.")
     what = ", ".join(x for x in (
-        (f"squeeze {f:g} for {len(clips)} clip(s)" if clips else f"squeeze default {f:g}") if f is not None else "",
+        (f"squeeze {rpsqueeze.said_line(f)} for {len(clips)} clip(s)" if clips
+         else f"squeeze default {rpsqueeze.said_line(f)}") if f is not None else "",
         f"project {args['project_slug']}" if args.get("project_slug") else "",
         "upgrade the record from schema 1 to 2" if card["version"] == 1 else "") if x)
     r = {"card": card["root"], "record": card["root"] + rpcard.RECORD, "plan_sha": sha,
@@ -1429,6 +1510,10 @@ def register(registry):
         "timeline (import_timeline reads FCPXML, which holds one rate for both). The clips "
         "it needs are imported into a bin named 'methods [auto]', the new timeline gets its "
         "own size and fill-and-crop scaling, a span's static scale becomes the item's zoom, "
+        "a source a person recorded as squeezed in the height (a card record factor below 1: a "
+        "lens turned 90 degrees) gets that factor as its items' Zoom X with Zoom Y left at the "
+        "scale, read back (no Pixel Aspect Ratio is written for it; the shape rows say when "
+        "the frame is wider than the picture and black is left at the sides), "
         "and the music goes on A1 (A2 when the manifest sets camera_sound) from the first frame through the end black as a bed that "
         "ffmpeg cuts first (the in point and a one second fade out baked into a 24-bit 48 kHz "
         "WAV beside the manifest, or in bed_dir; refused inside a git tree). SetFades is not "
@@ -1442,6 +1527,10 @@ def register(registry):
         "refused when it would put the true peak above -1.5 dBTP. With music and camera_sound the "
         "dry run also reports `mix`, the true peak of both summed as placed, and refuses above "
         "-1.5 dBTP. music_gain_db (-40 to 12, with music) is a gain baked into the bed; "
+        "music_lufs (-40 to -5, music alone, not with music_gain_db) measures the bed over the span "
+        "used and bakes the gain that lands it there (ebur128); the result's `music_level` shows "
+        "measured, gain and peak after, refused above -2 dBTP (never limited), and a real run "
+        "reads the baked file back; "
         "camera_sound_fade_s (with camera_sound, at most 5 s and half the last shot) bakes the "
         "last shot's camera sound, first stream, with that fade out and places the file on A1 "
         "in its place. The result's per-file lists "
@@ -1572,6 +1661,44 @@ def register(registry):
          "required": ["project", "timeline", "plan"], "additionalProperties": False},
         reframe_apply, title="Apply a framing plan", annotations=DESTRUCTIVE))
     registry.add(Tool(
+        "transform_apply",
+        "Set Rotation Angle, Zoom (X and Y together), Pan and Tilt on named video items of "
+        "one track of an ' [auto]' timeline, from an explicit list, and read each back: the "
+        "fix for a clip filmed sideways (rotation 90 or -90 and zoom to fill) or upside down "
+        "(rotation 180). Pan and Tilt are the Inspector's Position X and Y in the timeline's "
+        "pixels; a negative Tilt moves the picture down. A quarter turn with a zoom below "
+        "the frame's long side over its short side (1.778 on 16:9) is warned: black shows "
+        "at the sides. Refused: a timeline not ending ' [auto]', an index not on the track "
+        "or given twice, an entry with nothing to set. An entry the item already carries "
+        "writes nothing. After the real run every item on other timelines using the same "
+        "media, and every other item of the track, is compared and any change is reported "
+        "as a leak. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string",
+                         "description": "An ' [auto]' timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "The video track (default V1)."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "description": "One entry per item: its raw track position (timeline_items "
+                                     "index, from 1, a dissolve counted) and at least one value.",
+                      "items": {"type": "object", "properties": {
+                          "index": {"type": "integer", "minimum": 1},
+                          "rotation": {"type": "number", "minimum": -360, "maximum": 360,
+                                       "description": "Rotation Angle in degrees; positive "
+                                                      "turns counter-clockwise."},
+                          "zoom": {"type": "number", "minimum": 0.01, "maximum": 100,
+                                   "description": "Zoom X and Y together."},
+                          "pan": {"type": "number", "minimum": -100000, "maximum": 100000,
+                                  "description": "Position X in timeline pixels."},
+                          "tilt": {"type": "number", "minimum": -100000, "maximum": 100000,
+                                   "description": "Position Y in timeline pixels; negative "
+                                                  "moves the picture down."}},
+                                "required": ["index"], "additionalProperties": False}},
+            **DRY_RUN},
+         "required": ["project", "timeline", "items"], "additionalProperties": False},
+        transform_apply, title="Rotate, zoom and position items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "
         "timeline only (any other timeline is refused). It makes the timeline current, opens "
@@ -1604,6 +1731,27 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         stabilize, title="Stabilize items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "camera_sound",
+        "Place each clip's own camera sound on A1 of an ' [auto]' timeline (any other is "
+        "refused), under its picture on one video track: the same media pool clip, source "
+        "frames and record frame as the picture item, so a picture a person has rotated, "
+        "cropped or trimmed keeps its sound in step. Refused unless A1 exists and is empty. "
+        "Nothing that existed changes: the video items are read before and after, and every "
+        "placed item is read back for start and length against its picture. An item with no "
+        "media pool clip (a dissolve, title, generator) is skipped and listed. Audio streams a "
+        "source spills onto new tracks are reported as a problem, never deleted. The current "
+        "timeline, page and playhead are put back. Dry run first; the real run needs its "
+        "plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string",
+                         "description": "An ' [auto]' timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "The video track whose clips get their sound (default V1)."},
+            **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        camera_sound, title="Place camera sound under the picture", annotations=WRITE))
     registry.add(Tool(
         "queue_render",
         "Queue one render job for an ' [auto]' timeline for a delivery destination (with name and "
@@ -1788,7 +1936,9 @@ def register(registry):
         "card_set",
         "Offline, never Resolve: record what a person said about a copied camera card, in its "
         "record (<CAM>-<id6>.card.json): the squeeze answer (1 is spherical; for the whole card, or "
-        "for the clips named by clip id or file name) and the project slug. Nothing else is "
+        "for the clips named by clip id or file name) and the project slug. A lens turned 90 "
+        "degrees squeezes the height: give its factor with axis 'height' and 1 / factor is "
+        "recorded (1.5 becomes 0.6667). Nothing else is "
         "writable here. It replaces the record atomically, keeping every key it had and "
         "upgrading a schema 1 record to 2; it never touches the footage, SHA256SUMS, offsite.txt "
         "or a squeeze.json, and refuses inside a git working tree. It plans first like the write "
@@ -1797,8 +1947,13 @@ def register(registry):
         {"type": "object", "properties": {
             "path": {"type": "string", "description": "Absolute path of a card copy, a file in it, "
                      "or one of its sidecars."},
-            "squeeze": {"type": "number", "minimum": 1, "maximum": 2.5,
-                        "description": "The squeeze factor; 1 is spherical."},
+            "squeeze": {"type": "number", "minimum": 0.4, "maximum": 2.5,
+                        "description": "The squeeze factor; 1 is spherical. Below 1 is a squeeze "
+                        "in the height, 1 over the lens's factor (or give the lens's factor "
+                        "with axis 'height')."},
+            "axis": {"type": "string", "enum": ["width", "height"],
+                     "description": "Where the squeeze is. 'height' (a lens turned 90 degrees) "
+                     "records 1 / squeeze. Default 'width'."},
             "clips": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 500,
                       "description": "Clip ids (<CAM>-<id6>/<stem>) or file names the squeeze is "
                       "for. Omit it to answer for every clip not named."},
