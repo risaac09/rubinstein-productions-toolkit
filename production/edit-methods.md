@@ -269,6 +269,8 @@ The pick is built at 16:9 first and finished at 9:16 as a second step, on ` [aut
 
 ## What a method cannot carry yet
 
+Some short-form effects have only a hand recipe, in [short-form-techniques.md](short-form-techniques.md): white-matte flashes, gap text and a vortex transition among them.
+
 - A dip or a wipe between two shots is a UI step: FCPXML carries cuts, dissolves, static scales and lanes only. Retimes, words, the punch and the closing dip are `apply_effect` comps. Letterbox moves, typewriter text and the clone in `cutout-clones` (two takes of one locked-off frame, or a `cutout` layer, [reel.md](reel.md)) have no macro and no step yet.
 - An item holds one Fusion comp. A slot takes one effect, a retimed slot takes none, and a 9:16 moving pan cannot go on a slot that already has an effect.
 - `to_manifest` keeps the times of the method it is given. Laying slots on a track's beats is the planner's job: it hands `to_manifest` a copy of the method with each slot's `seconds` re-timed, and records where the music starts.
