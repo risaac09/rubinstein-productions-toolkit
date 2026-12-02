@@ -90,6 +90,7 @@
 #   FOOTAGE_PYTHON               footage_index/run-weekly.sh       python3 from PATH                         the interpreter with the indexer's packages is another one.
 #   FOOTAGE_LOG                  footage_index/run-weekly.sh       ~/.local/share/footage-index/footage-index.log   the scheduled run logs elsewhere.
 #   OLLAMA_HOST_URL              footage_index captions            http://127.0.0.1:11434                    Ollama listens elsewhere.
+#   FFMPEG_DEB_CACHE            scripts/ci-install-ffmpeg         unset (apt downloads every time)          CI: a directory that keeps the ffmpeg packages between runs.
 #
 # The tools do not find ffmpeg the same way. rpresolve reads RPRESOLVE_FFMPEG and RPRESOLVE_FFPROBE and
 # otherwise uses the Homebrew paths. lutlab and tools/vertcut call bare ffmpeg and ffprobe from PATH, so
