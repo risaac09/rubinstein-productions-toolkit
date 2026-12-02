@@ -262,6 +262,21 @@ def test_shoot_methods_plan(monkeypatch):
         assert abs((s["out_s"] - s["in_s"]) - slot["seconds"]) < 1e-6
         assert s["in_s"] >= 0 and s["out_s"] <= 13.0
     assert json.load(open(os.path.join(d, "fills.json")))["music"] == "/tmp/song.wav"
+    # a recipe path takes a method id's place: the same slot count, fills.json under the recipe's own id
+    rec = dict(m, id="recipe-dinner", name="Recipe dinner")
+    rpath = os.path.join(TMP, "recipe-dinner.json")
+    with open(rpath, "w") as fh:
+        json.dump(rec, fh)
+    got = edit.get_method(rpath)
+    assert got["id"] == "recipe-dinner"
+    rfills, rd, _ = edit.plan(c, got, dinner, gate=False)
+    assert len(rfills["slots"]) == len(m["slots"]) and rd.endswith("-recipe-dinner")
+    assert len(json.load(open(os.path.join(rd, "fills.json")))["slots"]) == len(m["slots"])
+    for bad in ({"edit_method": 1, "id": "x"}, [1]):
+        with open(rpath, "w") as fh:
+            json.dump(bad, fh)
+        with pytest.raises(ValueError):
+            edit.get_method(rpath)
     assert not any("V1-0003" in t for t in takes) or not any(t.endswith("P1900003.MOV") for t in takes)
     v1, p3, p2 = (c.execute("SELECT id FROM clips WHERE relpath LIKE ?", (f"%{x}",)).fetchone()[0]
                   for x in ("V1-0003_P1900003.mov", "/P1900003.MOV", "/P1900002.MOV"))
@@ -1916,3 +1931,18 @@ def test_speech_ingest_and_say(tmp_path):
     assert speech.say(c, "unscreened words") == []  # a transcript with no screening block is never stored
     store.prune(c, set())
     assert c.execute("SELECT count(*) FROM speech").fetchone()[0] == 0
+
+
+def test_a_shoot_prefix_without_its_volume_name_finds_the_shoot():
+    from footage_index import search, shoot
+    c = store.connect(os.path.join(TMP, "volume-prefix.db"))
+    for rel in ("Work:Active/test-shoot/a.mp4", "Work:Active/test-shoot-2/b.mp4", "Misc/Active/c.mp4"):
+        cid, _ = store.upsert_clip(c, rel, rel, 1, 1, client=0, project="x", fps=24, duration=5.0, status="done")
+        store.add_shot(c, cid, 2.0, 0.0, 4.0, f"/x/{cid}.jpg", motion=0.0, faces=0, face_max=0.0, luma=0.5)
+    c.commit()
+    assert search.shoot_prefix("Active/test-shoot", c) == "Work:Active/test-shoot/"
+    assert search.shoot_prefix("Work:Active/test-shoot", c) == "Work:Active/test-shoot/"
+    assert search.shoot_prefix("Active/nothing", c) == "Work:Active/nothing/"  # no clips either way
+    assert shoot.profile(c, "Active/test-shoot")["clips"] == 1
+    store.upsert_clip(c, "Other:Active/d.mp4", "d", 1, 1, client=0, project="x", fps=24, duration=5.0, status="done")
+    assert search.shoot_prefix("Active/d", c) == "Active/d/"  # two volumes named Active: no guess

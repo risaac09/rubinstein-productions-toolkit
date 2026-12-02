@@ -210,16 +210,16 @@ paths, so `--out` is refused inside this repository.
 ### MCP server
 
 [`resolve_mcp.py`](resolve-mcp.md) serves the same library to Claude Code
-as 51 tools: reads of the open project, the offline checks (detect,
+as 53 tools: reads of the open project, the offline checks (detect,
 survey, measure, endcheck, selects, reframe_plan, deliver_check,
 sync_measure, trim_review, shoot_table, qc, pipeline_proof,
 deliver_manifest, perceive, audio_report, overlay_check, ograf_template_check, edit_methods, notes, shotlist, watch, sheets), the card record (card_show, card_check, card_set), the offline caption conversion and loudness fix (deliver_captions, deliver_fix_loudness), and
 additive writes (ingest, cut, duplicate, make an `[auto]` timeline current, a timeline from clips in order,
 colour management set on a fresh project, grade onto `[auto]` timelines,
 auto captions on `[auto]` timelines, queue a render without starting it,
-stack dual-system sound on a new `[auto]` timeline, trim-review markers on
-`[auto]` timelines, Fusion effects onto `[auto]` timeline items, and stabilize
-and reframe-apply on `[auto]` timelines), and
+stack dual-system sound on a new `[auto]` timeline, camera sound under the picture of an `[auto]` timeline, trim-review markers on
+`[auto]` timelines, Fusion effects onto `[auto]` timeline items, and stabilize,
+reframe-apply and transform-apply on `[auto]` timelines), and
 one repair, relink, which points an offline clip at a
 file that verifies as the same take. Each write is shown as a plan before it runs. It is the only
 code that writes to Resolve.
@@ -609,6 +609,7 @@ rules under `deliver`. `queue_render` takes a destination and nothing else.
 | `linkedin_16x9` | mp4, H.264 | 1920x1080 | AAC 48 kHz stereo | -16 LUFS | sidecar .srt |
 | `linkedin_9x16` | mp4, H.264 | 1080x1920 | AAC 48 kHz stereo | -16 LUFS | burnt in |
 | `social_9x16` | mp4, H.264 | 1080x1920 | AAC 48 kHz stereo | -14 LUFS | burnt in |
+| `youtube_9x16` | mp4, H.265 | 2160x3840 | AAC 48 kHz stereo | -14 LUFS | burnt in |
 | `social_1x1` | mp4, H.264 | 1080x1080 | AAC 48 kHz stereo | -14 LUFS | burnt in |
 | `linkedin_1x1` | mp4, H.264 | 1080x1080 | AAC 48 kHz stereo | -16 LUFS | burnt in |
 | `substack_16x9` | mp4, H.264 | 1920x1080 | AAC 48 kHz stereo | -16 LUFS | sidecar .srt |
@@ -894,7 +895,9 @@ are still open.
 - Which fields `GetRenderJobList` reports. The queue result compares the
   ones it does report and lists the rest as unverified.
 - Channel count cannot be set through the API (the render takes the
-  timeline's output bus). `VideoQuality` (bit rate), `EncodingProfile`,
+  timeline's output bus). `VideoQuality` (bit rate) and `EncodingProfile`
+  are set only by the destinations whose `resolve` block names them (the
+  YouTube and social ones, platform-specs.md); elsewhere they,
   `MultiPassEncode`, `PixelAspectRatio`, `ExportAlpha`, `AlphaMode`,
   `UniqueFilenameStyle`, `UseFullExtents`, `AddFrameHandles`,
   `ClipStartFrame` and `TimelineStartTimecode` are not set, so they carry
@@ -1184,7 +1187,7 @@ beside them; over a whole source, times are source seconds.
 | Kind | Marker | From | Suggestion |
 |---|---|---|---|
 | `silence` | Blue | 10 ms windows below -45 dBFS (or `auto`: the quietest tenth of the windows plus 10 dB, within -70 to -30) for at least 0.8 s | cut-candidate from 2.5 s, tighten from 1.2 s, keep below |
-| `filler` | Yellow | um, uh, erm, er (high confidence); hmm, mm, mhm, ah (medium); with `--soft-fillers` also "like", "you know", "I mean" (low) | cut-candidate; keep for the low ones |
+| `filler` | Yellow | um, uh, erm, er (high confidence); hmm, mm, mhm, ah (medium); a take's opening "okay, so", a leading run of okay, ok and so that holds an okay or ok and starts in the first 10 s (high, one row, text ends "(opening)"); with `--soft-fillers` also "like", "you know", "I mean" (low) | cut-candidate; keep for the low ones |
 | `repeat` | Purple | a word or two said again back to back ("I I", "we were we were") | tighten; keep for an emphatic double ("very very", "no no", low) |
 | `asr-loop` | Red | a phrase Whisper wrote three times or more (`cutlist.repetition_loops`) | keep: re-transcribe first; rows inside it are dropped |
 

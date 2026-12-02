@@ -1,0 +1,45 @@
+#!/bin/sh
+# ci-install-ffmpeg: install ffmpeg on a CI runner (Ubuntu), bounded and retried.
+#
+# `apt-get update` sometimes hangs on a runner with no output, past apt's own
+# Acquire timeouts; a healthy update and install take under a minute together.
+# Each apt call gets a hard limit (SIGTERM, then SIGKILL), and a call that hangs or fails is tried
+# again, up to three times in all. A hang then costs two minutes, not the job.
+#
+# With FFMPEG_DEB_CACHE set to a directory, the .deb files apt downloaded are
+# kept there, and a later run that finds them installs with dpkg and no network.
+# Runners in one region took over four minutes to download the 100 packages, so
+# the install limit killed them just short of done (#572, 2026-12-01).
+set -eu
+show() { ffmpeg -version | sed -n 1p; ffprobe -version | sed -n 1p; }
+D=${FFMPEG_DEB_CACHE:-}
+if [ -n "$D" ] && ls "$D"/*.deb >/dev/null 2>&1; then
+  if sudo dpkg -i "$D"/*.deb >/dev/null; then
+    echo "ci-install-ffmpeg: installed from the cached packages, no download"
+    show
+    exit 0
+  fi
+  echo "ci-install-ffmpeg: the cached packages did not install; using apt" >&2
+  rm -f "$D"/*.deb   # a set that fails once is not saved again
+fi
+O='-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60 -o APT::Keep-Downloaded-Packages=true'
+try=1
+while :; do
+  # shellcheck disable=SC2086  # $O is a word list on purpose
+  if sudo timeout -k 10 120 apt-get $O update -qq && sudo timeout -k 10 240 apt-get $O install -y -qq ffmpeg; then
+    break
+  fi
+  if [ "$try" -ge 3 ]; then
+    echo "ci-install-ffmpeg: apt failed or hung $try times" >&2
+    exit 1
+  fi
+  echo "ci-install-ffmpeg: apt failed or hung (try $try of 3); trying again" >&2
+  try=$((try + 1))
+  sudo dpkg --configure -a || true   # an install killed at its limit leaves dpkg interrupted
+  sleep 5
+done
+if [ -n "$D" ]; then
+  mkdir -p "$D"
+  cp /var/cache/apt/archives/*.deb "$D"/ 2>/dev/null || echo "ci-install-ffmpeg: no packages to cache" >&2
+fi
+show

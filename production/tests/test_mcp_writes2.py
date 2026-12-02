@@ -575,6 +575,14 @@ class TestQueueRender(Base):
             call("queue_render", self.args(dry_run=False, plan_sha="0" * 64), self.resolve)
         self.assertEqual(self.project.jobs, [])
 
+    def test_a_stale_overlay_refuses_before_anything_is_queued(self):
+        with mock.patch.dict(os.environ, {"RPRESOLVE_OVERLAY_CHECK": "false"}):
+            with self.assertRaisesRegex(workflows.Refused, "overlay is stale"):
+                call("queue_render", self.args(), self.resolve)
+        with mock.patch.dict(os.environ, {"RPRESOLVE_OVERLAY_CHECK": "true"}):
+            call("queue_render", self.args(), self.resolve)
+        self.assertEqual(self.project.jobs, [])
+
     def test_unset_deliver_format_is_reported(self):
         self.project.fmt = {"format": "unknown", "codec": ""}
         dry, real = run_twice("queue_render", self.args(), self.resolve)
@@ -639,7 +647,7 @@ class TestQueueRenderIsDestinationOnly(Base):
     def test_the_listed_tool_has_no_preset(self):
         self.h.send({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in self.h.recv()["result"]["tools"]}
-        self.assertEqual(len(tools), 51)  # card_show, card_check, card_set and sheets, plus link_proxies, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist and watch
+        self.assertEqual(len(tools), 53)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply
         tool = tools["queue_render"]
         props = tool["inputSchema"]["properties"]
         self.assertEqual(sorted(props), ["destination", "dry_run", "name", "plan_sha", "project",

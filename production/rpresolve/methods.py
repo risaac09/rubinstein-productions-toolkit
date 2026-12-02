@@ -39,9 +39,15 @@ END = re.compile(r"^black:(\d+(?:\.\d+)?)$")
 
 TOP = {"edit_method", "id", "name", "summary", "fits", "aspect", "fps", "length_s", "bpm",
        "look", "rules", "slots"}
+TOP_OPTIONAL = {"titles", "sound", "steps"}   # read from a reference by decon (titles, sound map, screen steps)
+TITLE = {"text", "in_s", "out_s", "box", "animation", "animation_out"}
+TITLE_ANIMATIONS = ("cut", "fade", "slide", "word")
+TITLE_OPTIONAL = {"role"}   # decon_titles.ROLES; recipes from before roles have none
+TITLE_ROLES = ("caption", "title", "ui")
+SOUND_KINDS = ("speech", "sung", "music", "hallucination", "uncertain")
 RULES = {"reuse", "min_shot_s", "snap_to_beat", "end"}
 SLOT = {"role", "seconds", "query", "move", "speed", "transition_out", "effect", "scale", "text"}
-SLOT_OPTIONAL = {"secondaries"}
+SLOT_OPTIONAL = {"secondaries", "ramp", "freeze"}
 SECONDARY_KINDS = ("window", "qualifier", "magic-mask", "tracker", "resolvefx")
 SECONDARY = {"kind", "target", "why"}
 SECONDARY_PANEL = {"window": "Windows palette", "qualifier": "Qualifier palette",
@@ -65,7 +71,9 @@ def validate(m):
     if not isinstance(m, dict):
         return ["a method is a JSON object"]
     p = []
-    p += [f"unknown field '{k}'" for k in sorted(set(m) - TOP)]
+    p += [f"unknown field '{k}'" for k in sorted(set(m) - TOP - TOP_OPTIONAL)]
+    if "titles" in m:
+        p += _title_problems(m["titles"])
     p += [f"missing field '{k}'" for k in sorted(TOP - set(m))]
     if m.get("edit_method") != 1:
         p.append("edit_method must be 1")
@@ -114,6 +122,11 @@ def validate(m):
     slots = m.get("slots")
     if not isinstance(slots, list) or not slots:
         return p + ["slots must be a non-empty list"]
+    if "sound" in m:
+        p += _sound_problems(m["sound"], len(slots))
+    st = m.get("steps")
+    if "steps" in m and not (isinstance(st, list) and all(_num(x) and x >= 0 for x in st) and st == sorted(st)):
+        p.append("steps must be a sorted list of seconds (a screen recording's steps that are no cut)")
     for i, s in enumerate(slots, 1):
         p += [f"slot {i}: {x}" for x in _slot_problems(s, min_shot, i == len(slots))]
     if not p and fps:
@@ -131,6 +144,19 @@ def _slot_problems(s, min_shot, last):
     p += [f"missing field '{k}'" for k in sorted(SLOT - set(s))]
     if "secondaries" in s:
         p += _secondary_problems(s["secondaries"])
+    if "ramp" in s:
+        r = s["ramp"]
+        if not (isinstance(r, list) and len(r) == 2 and all(_num(x) and 0.1 <= x <= 10 for x in r)):
+            p.append("ramp must be [speed at the start, speed at the end], each 0.1 to 10")
+        if s.get("speed") != 1 or s.get("effect") is not None:
+            p.append("a ramp is the item's one retime comp: the slot's speed is 1 and its effect null")
+    if "freeze" in s:
+        f = s["freeze"]
+        if not (isinstance(f, dict) and set(f) == {"at", "seconds"} and _num(f["at"]) and _num(f["seconds"])
+                and f["at"] >= 0 and f["seconds"] > 0):
+            p.append("freeze must be {at, seconds}: seconds into the slot, and how long it holds")
+        elif _num(s.get("seconds")) and f["at"] + f["seconds"] > s["seconds"] + 1e-6:
+            p.append("a freeze must end inside its slot")
     if s.get("role") not in ROLES:  # roles any shoot can fill, never one video's subject
         p.append(f"role must be one of {', '.join(ROLES)}")
     if not isinstance(s.get("query"), str) or not s.get("query").strip():
@@ -167,6 +193,65 @@ def _slot_problems(s, min_shot, last):
         p.append("scale must be null or [start, end], each 0.1 to 10")
     if s.get("text") not in (None, "word"):
         p.append('text must be null or "word"')
+    return p
+
+
+def _title_problems(titles):
+    if not isinstance(titles, list):
+        return ["titles must be a list"]
+    p = []
+    for j, t in enumerate(titles, 1):
+        w = f"title {j}"
+        if not isinstance(t, dict):
+            p.append(f"{w}: a title is {{{', '.join(sorted(TITLE))}}}")
+            continue
+        p += [f"{w}: unknown field '{k}'" for k in sorted(set(t) - TITLE - TITLE_OPTIONAL)]
+        if "role" in t and t["role"] not in TITLE_ROLES:
+            p.append(f"{w}: role must be one of {', '.join(TITLE_ROLES)}")
+        p += [f"{w}: missing field '{k}'" for k in sorted(TITLE - set(t))]
+        if not (isinstance(t.get("text"), str) and t["text"].strip()):
+            p.append(f"{w}: text must be a non-empty string")
+        if not (_num(t.get("in_s")) and _num(t.get("out_s")) and 0 <= t["in_s"] < t["out_s"]):
+            p.append(f"{w}: in_s and out_s must be seconds with 0 <= in_s < out_s")
+        b = t.get("box")
+        if not (isinstance(b, dict) and set(b) == {"x", "y", "w", "h"} and all(map(_num, b.values()))
+                and b["w"] > 0 and b["h"] > 0 and b["x"] >= 0 and b["y"] >= 0
+                and b["x"] + b["w"] <= 1.001 and b["y"] + b["h"] <= 1.001):
+            p.append(f"{w}: box must be {{x, y, w, h}}, a share of the frame from its top left, inside it")
+        for k in ("animation", "animation_out"):
+            if k in t and t[k] not in TITLE_ANIMATIONS:
+                p.append(f"{w}: {k} must be one of {', '.join(TITLE_ANIMATIONS)}")
+    return p
+
+
+def _sound_problems(sd, n_slots):
+    """sound: {integrated_lufs, lra_lu, curve_db, spans, hits} from decon's sound map."""
+    if not isinstance(sd, dict):
+        return ["sound must be an object"]
+    keys = {"integrated_lufs", "lra_lu", "curve_db", "spans", "hits"}
+    p = [f"sound: unknown field '{k}'" for k in sorted(set(sd) - keys)]
+    p += [f"sound: missing field '{k}'" for k in sorted(keys - set(sd))]
+    for k in ("integrated_lufs", "lra_lu"):
+        if k in sd and sd[k] is not None and not _num(sd[k]):
+            p.append(f"sound.{k} must be a number or null")
+    c = sd.get("curve_db")
+    if "curve_db" in sd and not (isinstance(c, list) and all(x is None or _num(x) for x in c)):
+        p.append("sound.curve_db must be a list of numbers (null where a second has no reading)")
+    for j, x in enumerate(sd.get("spans") if isinstance(sd.get("spans"), list) else [], 1):
+        if not (isinstance(x, dict) and set(x) == {"start_s", "end_s", "kind"} and _num(x["start_s"])
+                and _num(x["end_s"]) and 0 <= x["start_s"] < x["end_s"] and x["kind"] in SOUND_KINDS):
+            p.append(f"sound.spans {j}: {{start_s, end_s, kind}}, start before end, kind one of "
+                     f"{', '.join(SOUND_KINDS)}")
+    if "spans" in sd and not isinstance(sd["spans"], list):
+        p.append("sound.spans must be a list")
+    h = sd.get("hits")
+    if "hits" in sd and not isinstance(h, list):
+        p.append("sound.hits must be a list")
+    for j, x in enumerate(h if isinstance(h, list) else [], 1):
+        if not (isinstance(x, dict) and set(x) == {"slot", "offset_frames"} and _num(x["offset_frames"])
+                and isinstance(x["slot"], int) and not isinstance(x["slot"], bool)
+                and 2 <= x["slot"] <= n_slots):
+            p.append(f"sound.hits {j}: {{slot, offset_frames}}, slot a whole number from 2 to {n_slots}")
     return p
 
 
@@ -335,6 +420,14 @@ def to_manifest(method, fills):
         spans.append(span)
         if entry:
             effects.append(entry)
+        if slot.get("ramp"):  # a linear speed change: the retime comp, as apply_effect builds it
+            effects.append({"span_index": i, "effect": "retime",
+                            "params": {"speed": slot["ramp"][0], "speed_to": slot["ramp"][1]}})
+        if slot.get("freeze"):
+            fz = slot["freeze"]
+            steps.append(ui_step(f"span {i}", "Edit", "right-click the clip > Retime Controls > Freeze Frame",
+                                 "Freeze Frame", f"at {fz['at']:g} s into the span, held {fz['seconds']:g} s",
+                                 "no macro or script holds a frame"))
         if slot["speed"] != 1:  # apply_effect builds it; FCPXML retimes import broken (21.2)
             effects.append({"span_index": i, "effect": "retime",
                             "params": {"speed": slot["speed"]}})

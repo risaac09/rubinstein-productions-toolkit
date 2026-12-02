@@ -321,7 +321,8 @@ def effect_filter(effect, seconds, fps, w, h, params=None, over=False):
         return flash_filter(float(p.get("gain", FLASH_GAIN)), fps)
     if effect == "text-word":  # a box where the word goes (drawtext is not in every ffmpeg)
         return (f"drawbox=x={int(w * 0.25)}:y={int(h * 0.34)}:w={int(w * 0.5)}:"
-                f"h={int(h * 0.08)}:color=white@0.75:t=fill")
+                f"h={int(h * 0.08)}:color=white@0.75:t=fill"
+                + (f":enable='lt(t,{float(p['out']):.4f})'" if p.get("out") else ""))
     if effect == "person-matte-text":  # the macro's title as a box, in front of the picture
         # Text1: Center 0.55/0.55 (Fusion's y counts from the bottom), Size 0.32 of the frame
         # height, red-orange. shortcut: cap height and a flat 0.72 em per letter stand in for
@@ -351,7 +352,8 @@ def span_filter(span, effects, w, h, fps, seconds, lut=None, back=None, cx=None,
     the window needs), and vf is a filter_complex graph (it starts with "[0:v]") instead
     of a plain chain. squeeze: the source's anamorphic factor; the picture is stretched
     to its real shape before anything is scaled or cropped, so cx and a pan stay shares
-    of the desqueezed width."""
+    of the desqueezed width. A factor below 1 (a squeeze in the height) narrows the width
+    by the same filter, which is the same shape as stretching the height."""
     ents = [e if isinstance(e, dict) else {"effect": e} for e in effects]
     params = {e["effect"]: e.get("params") or {} for e in ents}
     crop = f"crop={w}:{h}" if cx is None else centre_crop(w, h, cx)
@@ -566,7 +568,7 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
     wide = sorted({round(f, 3) for f in sq.values() if f})
     if wide:
         notes.append("desqueezed " + ", ".join(
-            f"{f:g}x: span(s) " + ", ".join(
+            f"{rpsqueeze.label(f)}: span(s) " + ", ".join(
                 str(i) for i, sp in enumerate(spans)
                 if round(sq.get(sp.get("source") or next(iter(srcs))) or 0, 3) == f)
             for f in wide) + " (the card's squeeze record, or the file's own tag)")
@@ -996,6 +998,7 @@ def build(plan_dirs, out, camera=None, lut_root=LUT_ROOT, proxy_dir=None, lanes=
             with open(os.path.join(out, name + ".notes.txt"), "w", encoding="utf-8") as f:
                 f.write("".join(n + "\n" for n in info["notes"]) or "everything drawn\n")
             drafts.append({"plan": name, "method": p["method"]["id"], "file": video,
+                           "manifest": os.path.abspath(os.path.join(p["dir"], "manifest.json")),
                            "seconds": round(info["frames"] / info["fps"], 3), **info})
         doc = {"drafts": drafts, "encoder": "h264_videotoolbox" if hw else "libx264",
                "lanes": lane["lanes"], "lane_probe": lane["probe"],
