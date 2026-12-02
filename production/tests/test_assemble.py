@@ -15,6 +15,7 @@ Run: /usr/bin/python3 -m unittest discover production/tests -v
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1365,6 +1366,52 @@ class TestTimelineColourAndCameraSound(Base):
                             for i in snd[:-1]))
         self.assertEqual(len(tl.GetItemListInTrack("audio", 2)), 1)
 
+    def test_music_lufs_sets_the_gain_in_the_plan_and_reads_the_bed_back(self):
+        self.manifest["music_lufs"] = -14
+        reads = []
+
+        def read(bed):
+            reads.append(bed["gain_db"])
+            return {"integrated_lufs": -19.0, "true_peak_dbtp": -9.0}
+        back = {"integrated_lufs": -14.1, "true_peak_dbtp": -4.0}
+        with mock.patch.object(a, "_read_bed", read), \
+                mock.patch.object(a.dc, "measure_loudness", lambda path: back):
+            dry, r, tl = self.built()
+        self.assertEqual(reads[0], 0.0)
+        self.assertEqual(dry["music_level"], {"target": -14.0, "measured_lufs": -19.0,
+                                              "true_peak_before": -9.0, "gain_db": 5.0,
+                                              "true_peak_after": -4.0, "ceiling": -2.0})
+        self.assertEqual(self.bake_kw[-1]["gain_db"], 5.0)
+        self.assertEqual(r["music_level"]["read_back"], back)
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+
+    def test_music_lufs_that_would_clip_is_refused_with_the_numbers_not_limited(self):
+        self.manifest["music_lufs"] = -14
+        with mock.patch.object(a, "_read_bed",
+                               lambda bed: {"integrated_lufs": -19.0, "true_peak_dbtp": -4.0}):
+            with self.assertRaisesRegex(Refused, r"\+5 dB would put the peak at 1 dBTP.*-2 dBTP"):
+                self.go()
+
+    def test_a_baked_bed_that_misses_the_target_is_refused_before_resolve(self):
+        self.manifest["music_lufs"] = -14
+        with mock.patch.object(a, "_read_bed",
+                               lambda bed: {"integrated_lufs": -19.0, "true_peak_dbtp": -9.0}), \
+                mock.patch.object(a.dc, "measure_loudness",
+                                  lambda path: {"integrated_lufs": -16.0, "true_peak_dbtp": -4.0}):
+            dry = self.go()
+            with self.assertRaisesRegex(Refused, "reads -16.0 LUFS"):
+                self.go(dry_run=False, expect_sha=dry["plan_sha"])
+
+    def test_music_lufs_is_checked(self):
+        for extra, msg in (({"music_lufs": "loud"}, "music_lufs is a number"),
+                           ({"music_lufs": -14, "music_gain_db": -3}, "give one"),
+                           ({"music_lufs": -14, "camera_sound": True}, "music alone")):
+            self.manifest.update(extra)
+            with self.assertRaisesRegex(Refused, msg):
+                self.go()
+            for k in extra:
+                self.manifest.pop(k)
+
     def test_a_music_only_boost_is_peak_checked_and_a_cut_is_not(self):
         self.manifest["music_gain_db"] = 3
         self.assertEqual(self.go()["mix"], self.mix)
@@ -1427,6 +1474,95 @@ class TestCameraSoundDetails(Base):
         snd = tl.GetItemListInTrack("audio", 1)
         self.assertEqual([(i.start, i.end) for i in snd], [(i.start, i.end) for i in pics])
         self.assertEqual(r["problems"], [])
+
+
+class TestSqueezeInTheHeight(Base):
+    """A source a person recorded with a factor below 1 (a lens turned 90 degrees): no pixel
+    aspect ratio is written, since the clip attribute has no setting for it; each item of that
+    source takes Zoom X = factor with Zoom Y at the span's scale, read back."""
+
+    def setUp(self):
+        super().setUp()
+        Path(os.path.dirname(self.one), "squeeze.json").write_text(
+            json.dumps({"default": 1, "clips": {"one.mov": 0.6667}}))
+        for p in (self.one, self.two):
+            rf.IMPORT_PROPS[p]["PAR"] = "Square"
+        self.addCleanup(lambda: [rf.IMPORT_PROPS[p].pop("PAR", None) for p in (self.one, self.two)])
+        dims = mock.patch.object(a.dc, "video_dims", lambda path: (6064, 4048))
+        dims.start()
+        self.addCleanup(dims.stop)
+
+    def summary(self, r):
+        from rpresolve.mcp import tools_write
+        return tools_write._squeeze_line(r)
+
+    def test_the_plan_gives_each_item_of_that_source_its_zoom_x_and_no_pixel_aspect_ratio(self):
+        dry = self.go(width=1080, height=1920)
+        self.assertEqual([s.get("zoom_x") for s in dry["plan"]["spans"]], [0.6667, 0.6667, None])
+        self.assertEqual(dry["plan"]["squeeze"],
+                         [{"path": self.one, "factor": 0.6667, "where": "record", "set": False}])
+        self.assertEqual(dry["desqueeze"], [])
+        self.assertIn("would set Zoom X on 2 item(s) squeezed in the height", self.summary(dry))
+        self.assertFalse([c for c in rf.CALLS if c[1] == "SetProperty"])
+
+    def test_the_real_run_sets_zoom_x_and_reads_it_back_and_leaves_the_clip_alone(self):
+        dry = self.go(width=1080, height=1920)
+        r = self.go(width=1080, height=1920, dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+        items = tl.GetItemListInTrack("video", 1)
+        # item 1: Zoom X alone; item 2 carries a static scale of 1.15 on both axes as well
+        self.assertEqual([(i.props.get("ZoomX"), i.props.get("ZoomY"), i.props.get("ZoomGang")) for i in items],
+                         [(0.6667, 1, False), (0.7667, 1.15, False), (None, None, None)])
+        self.assertEqual([(x.get("ZoomX"), x.get("ZoomY")) for x in r["items"]],
+                         [(0.6667, 1), (0.7667, 1.15), (None, None)])
+        self.assertFalse([c for c in rf.CALLS if c[1] == "SetClipProperty" and c[2][0] == "PAR"])
+        self.assertIn("Zoom X set on 2 of 2 item(s)", self.summary(r))
+
+    def test_a_zoom_that_does_not_land_is_a_problem(self):
+        dry = self.go(width=1080, height=1920)
+        real_set = rf.Item.SetProperty
+
+        def deaf(item, key, value):
+            return True if key == "ZoomX" else real_set(item, key, value)
+        with mock.patch.object(rf.Item, "SetProperty", deaf):
+            r = self.go(width=1080, height=1920, dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual([x for x in r["problems"] if "ZoomX" in x][0][:7], "item 1:")
+        self.assertEqual(r["exit_status"], 1)
+        self.assertEqual([x.get("ZoomY") for x in r["items"]], [1, 1.15, None])  # the other axis is still written
+        self.assertIn("Zoom X set on 0 of 2 item(s)", self.summary(r))
+
+    def test_a_plain_scale_is_written_as_it_is_on_both_axes(self):
+        self.manifest["clips"][0]["spans"][2]["scale"] = 1.23456  # two.mov: no squeeze
+        r = self.go(dry_run=False, expect_sha=self.go()["plan_sha"])
+        item = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]").GetItemListInTrack("video", 1)[2]
+        self.assertEqual((item.props["ZoomX"], item.props["ZoomY"], "ZoomGang" in item.props), (1.23456, 1.23456, False))
+        self.assertEqual(r["problems"], [])
+
+    def test_a_shape_a_hair_wider_than_the_picture_is_not_called_bars(self):
+        (row,) = self.go(width=1080, height=1080)["shape"]  # 1.00:1 over a 0.9987:1 picture
+        self.assertEqual((row.get("bars"), row["note"]), (None, ""))
+
+    def test_the_plan_hash_follows_the_factor(self):
+        before = self.go(width=1080, height=1920)["plan_sha"]
+        Path(os.path.dirname(self.one), "squeeze.json").write_text(
+            json.dumps({"default": 1, "clips": {"one.mov": 0.5}}))
+        self.assertNotEqual(before, self.go(width=1080, height=1920)["plan_sha"])
+
+    def test_a_shape_no_wider_than_the_picture_is_filled_and_says_what_it_crops(self):
+        (row,) = self.go(width=1080, height=1920)["shape"]  # a 1:1 picture in 9:16: full height
+        self.assertEqual(row["picture"], "6064x4048 at 1.5x in the height = 1.00:1")
+        self.assertEqual(row["crop"], {"axis": "width", "percent": 43.7})  # 56 percent of the width is kept
+        self.assertNotIn("bars", row)
+
+    def test_a_shape_wider_than_the_picture_says_it_leaves_black_and_how_to_fill(self):
+        r = self.go(width=3840, height=2160)
+        (row,) = r["shape"]
+        self.assertEqual((row["crop"], row["bars"]), (None, 33.3))
+        for bit in ("Zoom X 0.6667 leaves black on 33.3% of the width", "set Zoom X 1 and Zoom Y 1.5 by hand",
+                    "not measured live"):
+            self.assertIn(bit, row["note"])
+        self.assertIn("leaves black", self.summary(r))
 
 
 class TestDesqueeze(Base):
@@ -1861,3 +1997,44 @@ class TestAssembleReview2(Base):
         self.assertEqual(self.mapped(), [])
         self.assertEqual(len(r["camera_remap"]), 2)
         self.assertTrue(all("cannot be read" in x["result"] for x in r["camera_remap"]))
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class TestMusicLevelRealAudio(unittest.TestCase):
+    """A generated noise bed (no real media): the gain music_level finds lands the baked file
+    at the target and under the true-peak ceiling, read by ffmpeg."""
+
+    def make(self, d, amp):
+        src = os.path.join(d, "noise.wav")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"anoisesrc=d=20:c=pink:r=48000:a={amp}:seed=7", "-ac", "2", src], check=True)
+        return src
+
+    def level(self, d, amp, target):
+        src = self.make(d, amp)
+        bed = a.musicbed.spec(src, 2.0, 12.0, os.path.join(d, "beds"))
+        lvl = a.music_level({"music_lufs": target}, bed)
+        return bed, lvl
+
+    def test_the_baked_bed_lands_on_the_target_and_under_the_ceiling(self):
+        with tempfile.TemporaryDirectory() as d:
+            bed, lvl = self.level(d, 0.05, -14)
+            a.musicbed.bake(bed["src"], bed["in"], bed["seconds"], bed["fade_s"], bed["path"],
+                            gain_db=lvl["gain_db"])
+            a.read_back_music(lvl, bed["path"])
+            self.assertAlmostEqual(lvl["read_back"]["integrated_lufs"], -14.0, delta=0.3)
+            self.assertLessEqual(lvl["read_back"]["true_peak_dbtp"], -2.0)
+
+    def test_a_peaky_bed_is_refused_not_limited(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "clicks.wav")
+            # quiet noise with one full-scale click: loudness low, true peak high
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "anoisesrc=d=20:c=pink:r=48000:a=0.02:seed=3", "-f", "lavfi", "-i",
+                            "sine=f=1000:d=0.05:r=48000", "-filter_complex",
+                            "[1:a]volume=0.99,adelay=5000|5000,apad=whole_dur=20[c];"
+                            "[0:a][c]amix=inputs=2:normalize=0,pan=stereo|c0=c0|c1=c0", src],
+                           check=True)
+            bed = a.musicbed.spec(src, 2.0, 12.0, os.path.join(d, "beds"))
+            with self.assertRaisesRegex(Refused, "Nothing is limited silently"):
+                a.music_level({"music_lufs": -14}, bed)

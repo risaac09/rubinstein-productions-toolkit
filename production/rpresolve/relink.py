@@ -7,7 +7,11 @@ workflows.relink.
 A clip is relinked only to a file that verifies as the same take. For video
 that is four facts that must all be known on both sides and all agree:
 start timecode, frame count (one frame of slack), resolution and frame
-rate. A name is never enough, and a clip with no timecode on either side is
+rate. Timecodes are compared as a time, so a 119.88 fps file whose tag
+counts frames at 59.94 matches Resolve's three-digit count; a file with a
+90 or 270 degree display rotation may read as its coded or its displayed
+size; and frame rate is the nominal rate, not a variable-rate average.
+A name is never enough, and a clip with no timecode on either side is
 UNVERIFIABLE, not guessed. Stills and audio-only clips are not verified by
 this version and are never relinked (UNVERIFIABLE): Resolve's Date Created
 for a still is not known to be the capture time, and a burst shares its
@@ -81,6 +85,20 @@ def normalize_tc(value):
     return f"{int(h):02d}:{mi}:{s}:{int(f):02d}"
 
 
+def tc_base(fps, smpte=False):
+    """Frames per timecode second at this rate. A file's tag (smpte) counts at
+    most 60, so a 119.88 fps tag counts at 59.94; Resolve counts all 120."""
+    base = round(fps)
+    while smpte and base > 60:
+        base //= 2
+    return base
+
+
+def tc_seconds(tc, base):
+    h, m, s, f = (int(x) for x in tc.split(":"))
+    return h * 3600 + m * 60 + s + f / base
+
+
 def _int(value):
     try:
         return int(str(value).strip())
@@ -123,31 +141,47 @@ def probe_facts(info, start_tc):
     if not video:
         return {"kind": "audio", "tc": normalize_tc(start_tc), "frames": None,
                 "resolution": None, "fps": None}
-    fps = _ratio(video.get("avg_frame_rate")) or _ratio(video.get("r_frame_rate"))
-    frames = _int(video.get("nb_frames"))
+    avg = _ratio(video.get("avg_frame_rate"))
+    fps = _ratio(video.get("r_frame_rate")) or avg  # nominal: avg drifts on variable-rate files
+    vfr = bool(avg and fps and abs(avg - fps) > FPS_SLACK)
+    # Resolve counts a variable-rate file as duration x nominal rate, not frames stored
+    frames = None if vfr else _int(video.get("nb_frames"))
     if frames is None:
         dur = _float(video.get("duration")) or _float((info.get("format") or {}).get("duration"))
         frames = round(dur * fps) if dur and fps else None
     w, h = _int(video.get("width")), _int(video.get("height"))
     return {"kind": "video", "tc": normalize_tc(start_tc), "frames": frames,
-            "resolution": (w, h) if w and h else None, "fps": fps}
+            "resolution": (w, h) if w and h else None, "fps": fps, "rotation": _rotation(video)}
+
+
+def _rotation(video):
+    """The display-matrix rotation in degrees, 0..359 (0 when there is none)."""
+    for d in video.get("side_data_list") or []:
+        if d.get("rotation") is not None:
+            return int(float(d["rotation"])) % 360
+    return int(float((video.get("tags") or {}).get("rotate") or 0)) % 360
 
 
 def compare(clip, cand):
-    """(True, '') when the candidate verifies as the clip's file, else (False, reason).
+    """(True, '') when the candidate (a file's probe_facts) verifies as the clip's
+    file (Resolve's clip_facts), else (False, reason).
     Every fact must be known on both sides and agree."""
     missing = [k for k in ("tc", "frames", "resolution", "fps") if not clip.get(k) or not cand.get(k)]
     if missing:
         side = [k for k in missing if not clip.get(k)]
         return False, ("Resolve reports no " + ", ".join(side) if side
                        else "the file has no " + ", ".join(missing))
-    if cand["resolution"] != clip["resolution"]:
+    turned = cand.get("rotation") in (90, 270) and cand["resolution"][::-1] == clip["resolution"]
+    if cand["resolution"] != clip["resolution"] and not turned:
         return False, f"resolution {cand['resolution']} is not {clip['resolution']}"
     if abs(cand["fps"] - clip["fps"]) > FPS_SLACK:
         return False, f"frame rate {cand['fps']:.3f} is not {clip['fps']:.3f}"
     if abs(cand["frames"] - clip["frames"]) > FRAME_SLACK:
         return False, f"{cand['frames']} frames is not {clip['frames']}"
-    if cand["tc"] != clip["tc"]:
+    # the file's tag counts at most 60 a second, Resolve counts every frame: compare times,
+    # within half a frame of the tag's count (so exact at 60 fps and below)
+    tag, shown = tc_base(cand["fps"], smpte=True), tc_base(clip["fps"])
+    if abs(tc_seconds(cand["tc"], tag) - tc_seconds(clip["tc"], shown)) > 0.5 / tag + 1e-9:
         return False, f"start timecode {cand['tc']} is not {clip['tc']}"
     return True, ""
 
