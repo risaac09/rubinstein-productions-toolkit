@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -94,6 +95,56 @@ class TestDecon(unittest.TestCase):
         self.assertEqual(r["score"], 100.0)
         self.assertEqual(r["cut_error_frames"]["max"], 0.0)
 
+    def test_compare_key(self):
+        cuts = decon._bounds(self.report)
+        r = decon.compare_key(self.report, self.ref, {"steps_s": cuts})
+        self.assertEqual((r["score"], r["found"], r["missed_s"], r["extra_s"]), (100.0, len(cuts), [], []))
+        late = {"steps_s": [t + 0.3 for t in cuts[:5]] + [cuts[-1] + 5.0]}   # 5 found late, 1 missed
+        r = decon.compare_key(self.report, self.ref, late)
+        self.assertEqual((r["found"], r["missed_s"]), (5, [cuts[-1] + 5.0]))
+        self.assertEqual(r["parts"]["step_recall"], round(5 / 6, 3))
+        self.assertEqual(r["extra_s"], [round(t, 3) for t in cuts if decon._near(late["steps_s"], t) > decon.KEY_TOL_S])
+        self.assertTrue(r["extra_s"])
+        self.assertNotIn("titles", r["parts"])   # no detected titles given
+        key = {"steps_s": cuts, "titles": [{"text": "HELLO", "in_s": 1.0, "out_s": 2.0}]}
+        got = [{"text": "HELLO", "in_s": 1.0, "out_s": 2.0, "box": {"x": 0, "y": 0, "w": 1, "h": 1},
+                "animation": "cut", "animation_out": "cut"}]
+        self.assertEqual(decon.compare_key(self.report, self.ref, key, got)["parts"]["titles"], 1.0)
+        r = decon.compare_key(self.report, self.ref, {"steps_s": cuts + [cuts[-1] + 3.0]}, steps=[cuts[-1] + 3.1])
+        self.assertEqual((r["missed_s"], r["screen_steps"]), ([], 1))   # a screen step finds the step no cut has
+        r = decon.compare_key(self.report, self.ref, {"steps_s": cuts}, got)
+        self.assertNotIn("titles", r["parts"])
+        self.assertIn("the key has no titles", decon.summary_key(r))
+        for bad in ({"steps_s": [True]}, {"steps_s": "1"}, {"steps_s": [], "titles": [{"text": "A", "in_s": 2, "out_s": 1}]}, {"steps": []}):
+            with self.assertRaises(decon.DeconError):
+                decon.compare_key(self.report, self.ref, bad)
+
+    def test_cli_compare_key(self):
+        key = os.path.join(self.tmp.name, "k.json")
+        Path(key).write_text(json.dumps({"steps_s": decon._bounds(self.report)}))
+        out = os.path.join(self.tmp.name, "kc.json")
+        code, err = self._cli(["compare", self.ref, "--key", key, "--out", out, "--no-dissolves"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(Path(out).read_text())["score"], 100.0)
+        code, err = self._cli(["compare", self.ref, "--out", out, "--no-dissolves"])
+        self.assertEqual(code, 1)
+        self.assertIn("--key", err)
+        code, err = self._cli(["compare", self.ref, self.ref, "--screen", "--out", out, "--no-dissolves"])
+        self.assertEqual(code, 1)
+        self.assertIn("--key only", err)
+        code, err = self._cli(["compare", self.ref, "--key", key, "--screen", "--out", out, "--no-dissolves"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("screen_steps", json.loads(Path(out).read_text()))
+        rec = os.path.join(self.tmp.name, "screen.json")
+        code, err = self._cli(["recipe", self.ref, "--screen", "--out", rec, "--no-dissolves"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(Path(rec).read_text())
+        self.assertIsInstance(doc["steps"], list)
+        self.assertEqual(methods.validate(doc), [])
+        code, err = self._cli(["compare", self.ref, "--key", key, "--out", key, "--no-dissolves"])
+        self.assertEqual(code, 1)   # would overwrite the key
+        self.assertEqual(json.loads(Path(key).read_text()), {"steps_s": decon._bounds(self.report)})
+
     def test_compare_shuffled_scores_low(self):
         shuf = os.path.join(self.tmp.name, "shuf.mkv")
         order = list(range(len(self.method["slots"])))
@@ -104,6 +155,18 @@ class TestDecon(unittest.TestCase):
         self.assertLess(r["score"], 60)
         self.assertLess(r["cut_error_frames"]["recall"], 0.5)
         self.assertTrue(os.path.getsize(sheet) > 0)
+
+    def test_compare_builds_both_sides_adaptive_and_records_the_detector(self):
+        out = os.path.join(self.tmp.name, "cmp.json")
+        with mock.patch.object(shots, "build", wraps=shots.build) as spy:
+            code, err = self._cli(["compare", self.ref, self.ref, "--out", out, "--no-dissolves"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.kwargs.get("adaptive") for c in spy.call_args_list], [True, True])
+        with open(out, encoding="utf-8") as f:
+            det = json.load(f)["detector"]
+        for side in ("reference", "rebuild"):
+            self.assertEqual(set(det[side]), {"backend", "threshold_used", "low_contrast", "black_and_white"})
+            self.assertIsNotNone(det[side]["threshold_used"])
 
     def test_cli_recipe_against(self):
         out = os.path.join(self.tmp.name, "recipe.json")

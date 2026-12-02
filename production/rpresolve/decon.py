@@ -27,7 +27,7 @@ import os
 import statistics
 import subprocess
 
-from . import beats, cutlist, delivercheck as dc, methods, musicmap, paths, rhythm
+from . import audioreport as ar, beats, cutlist, decon_effects, decon_sound, delivercheck as dc, methods, musicmap, paths, rhythm
 
 CUT_TOL_FRAMES = 2
 DE_SCALE = 20.0      # a median CIEDE2000 this large scores zero for colour
@@ -105,8 +105,11 @@ def check_outputs(inputs, outputs):
         seen.append(o)
 
 
-def recipe(report, video, ident, name=None, fits=("motion",), beats_path=None):
-    """An edit method from a shots.build report. Raises DeconError when it would not validate."""
+def recipe(report, video, ident, name=None, fits=("motion",), beats_path=None, titles=None, found=None, sound=None,
+           steps=None):
+    """An edit method from a shots.build report, with titles (decon_titles.detect) when given and sound (a decon_sound.build map) as its `sound` field. `found`
+    (decon_effects.detect) puts its flashes, freezes and ramps on the slots, and gets a `placed` list back.
+    Raises DeconError when it would not validate."""
     shots, fps = list(report["shots"]), report.get("fps")
     if not fps:
         raise DeconError(f"{video} has no frame rate")
@@ -127,6 +130,8 @@ def recipe(report, video, ident, name=None, fits=("motion",), beats_path=None):
                       "query": f"shot {s['shot']} of the reference, {s['in']:.2f} to {s['out']:.2f} s",
                       "move": "static", "speed": 1.0, "transition_out": out, "effect": None,
                       "scale": None, "text": None})
+    if found is not None:
+        found.update(decon_effects.place(slots, report["shots"], found))
     durs = [s["seconds"] for s in slots]
     bpm, snap = None, False
     if beats_path:
@@ -146,6 +151,12 @@ def recipe(report, video, ident, name=None, fits=("motion",), beats_path=None):
          "rules": {"reuse": False, "min_shot_s": max(0.001, math.floor(min(durs) * 1000) / 1000),
                    "snap_to_beat": snap, "end": end},
          "slots": slots}
+    if titles is not None:
+        m["titles"] = titles
+    if sound:
+        m["sound"] = decon_sound.for_recipe(sound, len(slots))
+    if steps is not None:
+        m["steps"] = sorted(steps)
     problems = methods.validate(m)
     if problems:
         raise DeconError("the recipe does not validate: " + "; ".join(problems))
@@ -171,9 +182,10 @@ def _near(xs, t):
     return min((abs(x - t) for x in xs), default=math.inf)
 
 
-def compare(ref, rb, ref_video, rb_video, sheet=None):
+def compare(ref, rb, ref_video, rb_video, sheet=None, titles=None):
     """Score a rebuild's shots.build report against the reference's. Writes the side-by-side
-    sheet (PNG) when sheet is a path."""
+    sheet (PNG) when sheet is a path. titles: (reference titles, rebuild titles) from
+    decon_titles.detect, to score title timing."""
     import numpy as np
     from . import color
     fps = ref.get("fps") or rb.get("fps")
@@ -212,12 +224,24 @@ def compare(ref, rb, ref_video, rb_video, sheet=None):
     shares, skipped = _beat_shares(ref_video, rb_video, d_ref, d_rb, fps)
     if shares:
         parts["beats"] = max(0.0, 1 - abs(shares[0] - shares[1]))
+    title_score = None
+    if titles is not None:
+        from . import decon_titles
+        title_score = decon_titles.score(titles[0], titles[1], fps)
+        part = title_score.pop("part")
+        if part is not None:
+            parts["titles"] = part
+    snd, snd_skipped = _sound_parts(ref, rb, ref_video, rb_video)
+    if snd is not None:
+        parts["sound"] = snd
     if sheet:
         _sheet(pairs, sheet, np)
     return {"reference": os.path.basename(ref_video), "rebuild": os.path.basename(rb_video), "fps": fps,
-            "timing_only_parts": list(TIMING_PARTS) + (["beats"] if "beats" in parts else []),
+            "timing_only_parts": list(TIMING_PARTS) + [k2 for k2 in ("beats", "titles", "sound") if k2 in parts],
             "picture_differs": bool(parts["colour"] < 0.5 or parts["picture"] < 0.5),
             "shots": [len(d_ref), len(d_rb)],
+            "detector": {side: {k2: r.get(k2) for k2 in ("backend", "threshold_used", "low_contrast", "black_and_white")}
+                         for side, r in (("reference", ref), ("rebuild", rb))},
             "cut_error_frames": {"median": round(statistics.median(err), 2) if err else 0.0,
                                  "max": round(max(err), 2) if err else 0.0,
                                  "recall": round(recall, 3), "extra": round(extra, 3)},
@@ -227,8 +251,88 @@ def compare(ref, rb, ref_video, rb_video, sheet=None):
             "delta_e": {"median": round(statistics.median(de), 2), "max": round(max(de), 2)},
             "parts": {k2: round(v, 3) for k2, v in parts.items()},
             "on_beat": {"share": shares, "skipped": skipped},
+            "title_timing": title_score,
+            "sound": {"part": parts.get("sound"), "skipped": snd_skipped},
             "score": round(100 * statistics.fmean(parts.values()), 1),
             "matched": [{k2: v for k2, v in p.items() if k2 not in ("a", "b")} for p in pairs]}
+
+
+KEY_TOL_S = 0.5     # a detected cut this near a key step finds it (a step is read by eye from frames)
+
+
+def key_problems(key):
+    """Problems with a measured key: {"steps_s": [seconds], "titles": [{text, in_s, out_s}]}, titles optional."""
+    if not isinstance(key, dict):
+        return ["a key is an object"]
+    p = [f"unknown field '{k}'" for k in sorted(set(key) - {"steps_s", "titles", "note"})]
+    sec = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    st = key.get("steps_s")
+    if not (isinstance(st, list) and all(sec(x) and x >= 0 for x in st)):
+        p.append("steps_s must be a list of seconds")
+    for j, t in enumerate(key.get("titles", []), 1):
+        if not (isinstance(t, dict) and isinstance(t.get("text"), str) and t["text"].strip()
+                and all(sec(t.get(k)) for k in ("in_s", "out_s")) and 0 <= t["in_s"] < t["out_s"]):
+            p.append(f"title {j} must be {{text, in_s, out_s}} with 0 <= in_s < out_s")
+    return p
+
+
+def compare_key(ref, ref_video, key, titles=None, steps=()):
+    """Score a reference's shots.build report (and its detected titles, when given) against a measured key
+    (key_problems says its shape). A step is found by a cut, or one of `steps` (decon_steps.find on a screen
+    recording), within KEY_TOL_S; a cut or step near no key step is extra."""
+    fps = ref.get("fps")
+    if not fps:
+        raise DeconError(f"{ref_video} has no frame rate")
+    bad = key_problems(key)
+    if bad:
+        raise DeconError("key: " + "; ".join(bad))
+    found_steps = list(steps)
+    cuts, steps = sorted(_bounds(ref) + found_steps), sorted(key["steps_s"])
+    tol = KEY_TOL_S + 1e-6
+    err = [_near(cuts, t) for t in steps]
+    found = [e for e in err if e <= tol]
+    parts = {"step_recall": len(found) / len(steps) if steps else 1.0,
+             "no_extra_cuts": 1 - (sum(_near(steps, t) > tol for t in cuts) / len(cuts) if cuts else 0.0)}
+    title_score = None if titles is None else {"titles": [0, len(titles)], "matched": 0, "skipped": "the key has no titles"}
+    if titles is not None and "titles" in key:
+        from . import decon_titles
+        title_score = decon_titles.score([dict(t, animation=None) for t in key["titles"]], titles, fps)
+        part = title_score.pop("part")
+        if part is not None:
+            parts["titles"] = part
+    return {"reference": os.path.basename(ref_video), "fps": fps, "steps": len(steps), "cuts": len(cuts),
+            "screen_steps": len(list(found_steps)),
+            "found": len(found), "missed_s": [t for t, e in zip(steps, err) if e > tol],
+            "extra_s": [round(t, 3) for t in cuts if _near(steps, t) > tol],
+            "step_error_frames": {"median": round(statistics.median(found) * fps, 2) if found else None,
+                                  "max": round(max(found) * fps, 2) if found else None},
+            "title_timing": title_score, "parts": {k: round(v, 3) for k, v in parts.items()},
+            "score": round(100 * statistics.fmean(parts.values()), 1)}
+
+
+def summary_key(r):
+    e = r["step_error_frames"]
+    return "\n".join([
+        f"Score {r['score']} of 100 against the key ({', '.join(f'{k} {v}' for k, v in r['parts'].items())})",
+        f"Steps: {r['found']} of {r['steps']} found by a cut within {KEY_TOL_S} s (error median {e['median']} frames, "
+        f"max {e['max']}); {len(r['extra_s'])} of {r['cuts']} cuts near no step"
+        + (f" ({r['screen_steps']} of them screen or motion steps)" if r.get("screen_steps") else ""),
+        f"Missed steps (s): {', '.join(f'{t:g}' for t in r['missed_s']) or 'none'}",
+        _title_line(r.get("title_timing")),
+    ])
+
+
+def _sound_parts(ref, rb, ref_video, rb_video):
+    """(part, None), or (None, why) when a file has no audio or cannot be read. Both files'
+    loudness and hit shares go through decon_sound.compare_part."""
+    maps = []
+    for r, v in ((ref, ref_video), (rb, rb_video)):
+        try:
+            maps.append(decon_sound.build(v, r, kinds=False))
+        except (decon_sound.SoundError, ar.ReportError, cutlist.CutlistError, dc.CheckError) as e:
+            return None, f"{os.path.basename(v)}: {e}"
+    part = decon_sound.compare_part(*maps)
+    return part, (None if part is not None else "silent audio or a file with no cuts")
 
 
 def _beat_shares(ref_video, rb_video, d_ref, d_rb, fps):
@@ -268,6 +372,17 @@ def _sheet(pairs, out, np):
             raise DeconError(f"could not write {out}: {proc.stderr.decode(errors='replace')[-200:]}")
 
 
+def _title_line(t):
+    if t is None:
+        return "Titles: not scored (pass --titles)"
+    if t.get("skipped"):
+        return f"Titles: not scored ({t['skipped']})"
+    if not t["titles"][0] and not t["titles"][1]:
+        return "Titles: none in either file"
+    return (f"Titles: reference {t['titles'][0]}, rebuild {t['titles'][1]}, matched {t['matched']}; "
+            f"in and out error median {t['median_frames']} frames, max {t['max_frames']}")
+
+
 def summary_compare(r):
     c, rh = r["cut_error_frames"], r["rhythm"]
     return "\n".join([
@@ -278,8 +393,11 @@ def summary_compare(r):
         f"Rhythm: ASL {rh['asl'][0]} vs {rh['asl'][1]} s, CV {rh['cv'][0]} vs {rh['cv'][1]}, "
         f"histogram distance {rh['histogram_distance']}, shot length at matched shots {rh['shot_length_ratio']}",
         f"Colour: CIEDE2000 median {r['delta_e']['median']}, max {r['delta_e']['max']}",
+        (f"Sound: part {r['sound']['part']:.3f}" if r["sound"]["part"] is not None
+         else f"Sound: not scored ({r['sound']['skipped']})"),
         (f"Beats: on-beat share {r['on_beat']['share'][0]} vs {r['on_beat']['share'][1]} (within 1 frame)"
          if r["on_beat"]["share"] else f"Beats: not scored ({r['on_beat']['skipped']})"),
+        _title_line(r.get("title_timing")),
         f"Timing only: {', '.join(r['timing_only_parts'])}. The picture is read by colour and picture "
         "(a coarse 8 x 8 thumbnail per shot); this is not a proof the videos match.",
     ] + (["Picture differs: colour or picture is under 0.5, so the matching timing is not the same video."]
