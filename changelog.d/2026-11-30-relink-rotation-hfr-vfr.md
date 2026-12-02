@@ -1,0 +1,1 @@
+relink: a take now verifies when the file carries a 90 or 270 degree display rotation (Resolve reports the turned size), when a high-frame-rate file's timecode tag counts frames at half Resolve's rate, and when a variable-rate file's average rate and stored frame count differ from Resolve's nominal rate and duration-based count.

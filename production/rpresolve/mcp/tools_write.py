@@ -28,7 +28,7 @@ from .. import cli
 from .. import api, cmd_assemble, cmd_effect, cmd_vertical, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import proxies as rpproxies, relink as rprelink, trimreview
+from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .registry import WRITE, Tool
 
@@ -463,6 +463,36 @@ def reframe_apply(args, ctx):
         return run() if args["dry_run"] else _journalled("reframe_apply", args, run)
 
 
+def transform_apply(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = workflows.transform_apply(ctx.session.get(), args["project"], args["timeline"],
+                                      args["items"], track=args["track"],
+                                      dry_run=args["dry_run"], project_id=args.get("project_id"),
+                                      check_cancel=ctx.check_cancel,
+                                      expect_sha=args.get("plan_sha"))
+        tl, n = r["timeline"]["name"], len(r["targets"])
+        rest = (f"; {len(r['unchanged'])} unchanged" if r["unchanged"] else "") + \
+               (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
+        if r["dry_run"]:
+            r["summary"] = (f"would set the transform of {n} item(s) on '{tl}' V"
+                            f"{r['timeline']['track']}{rest}" + _how(r))
+        elif not n:
+            r["summary"] = f"nothing to write on '{tl}'{rest}"
+        else:
+            ok = sum(1 for x in r["results"] if x["ok"])
+            r["applied"] = ok
+            r["summary"] = (f"set and read back the transform of {ok} of {len(r['results'])} "
+                            f"item(s) on '{tl}'{rest}" +
+                            (f"; TRANSFORM LEAKED to {len(r['leaks'])} item(s) elsewhere"
+                             if r["leaks"] else "; no other timeline changed"))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return run() if args["dry_run"] else _journalled("transform_apply", args, run)
+
+
 def stabilize(args, ctx):
     _require_sha(args)
 
@@ -499,6 +529,32 @@ def stabilize(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return run() if args["dry_run"] else _journalled("stabilize", args, run)
+
+
+def camera_sound(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = workflows.camera_sound(ctx.session.get(), args["project"], args["timeline"],
+                                   track=args["track"], dry_run=args["dry_run"],
+                                   project_id=args.get("project_id"),
+                                   check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        tl, n = r["timeline"]["name"], len(r["targets"])
+        skip = f"; {len(r['skipped'])} item(s) skipped (no media pool clip)" if r["skipped"] else ""
+        if r["dry_run"]:
+            r["summary"] = (f"would place the camera sound of {n} item(s) on V"
+                            f"{r['timeline']['track']} of '{tl}' onto A1, each under its "
+                            f"picture{skip}" + _how(r))
+        else:
+            r["applied"] = len(r["placed"])
+            r["summary"] = (f"placed the camera sound of {len(r['placed'])} of {n} item(s) on A1 "
+                            f"of '{tl}', read back against each picture{skip}"
+                            + (f"; {len(r['problems'])} problem(s): {r['problems'][0]}"
+                               if r["problems"] else "; the picture did not change") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return run() if args["dry_run"] else _journalled("camera_sound", args, run)
 
 
 def _skipped_note(r):
@@ -689,6 +745,7 @@ def vertical_apply(args, ctx):
 def queue_render(args, ctx):
     _require_sha(args)
     config = deliver_config()
+    overlay_fresh.refuse_if_stale()
     target = _abs(args["target_dir"], "target_dir") if args.get("target_dir") else None
     ctx.check_cancel()
 
@@ -1604,6 +1661,44 @@ def register(registry):
          "required": ["project", "timeline", "plan"], "additionalProperties": False},
         reframe_apply, title="Apply a framing plan", annotations=DESTRUCTIVE))
     registry.add(Tool(
+        "transform_apply",
+        "Set Rotation Angle, Zoom (X and Y together), Pan and Tilt on named video items of "
+        "one track of an ' [auto]' timeline, from an explicit list, and read each back: the "
+        "fix for a clip filmed sideways (rotation 90 or -90 and zoom to fill) or upside down "
+        "(rotation 180). Pan and Tilt are the Inspector's Position X and Y in the timeline's "
+        "pixels; a negative Tilt moves the picture down. A quarter turn with a zoom below "
+        "the frame's long side over its short side (1.778 on 16:9) is warned: black shows "
+        "at the sides. Refused: a timeline not ending ' [auto]', an index not on the track "
+        "or given twice, an entry with nothing to set. An entry the item already carries "
+        "writes nothing. After the real run every item on other timelines using the same "
+        "media, and every other item of the track, is compared and any change is reported "
+        "as a leak. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string",
+                         "description": "An ' [auto]' timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "The video track (default V1)."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "description": "One entry per item: its raw track position (timeline_items "
+                                     "index, from 1, a dissolve counted) and at least one value.",
+                      "items": {"type": "object", "properties": {
+                          "index": {"type": "integer", "minimum": 1},
+                          "rotation": {"type": "number", "minimum": -360, "maximum": 360,
+                                       "description": "Rotation Angle in degrees; positive "
+                                                      "turns counter-clockwise."},
+                          "zoom": {"type": "number", "minimum": 0.01, "maximum": 100,
+                                   "description": "Zoom X and Y together."},
+                          "pan": {"type": "number", "minimum": -100000, "maximum": 100000,
+                                  "description": "Position X in timeline pixels."},
+                          "tilt": {"type": "number", "minimum": -100000, "maximum": 100000,
+                                   "description": "Position Y in timeline pixels; negative "
+                                                  "moves the picture down."}},
+                                "required": ["index"], "additionalProperties": False}},
+            **DRY_RUN},
+         "required": ["project", "timeline", "items"], "additionalProperties": False},
+        transform_apply, title="Rotate, zoom and position items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "
         "timeline only (any other timeline is refused). It makes the timeline current, opens "
@@ -1636,6 +1731,27 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         stabilize, title="Stabilize items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "camera_sound",
+        "Place each clip's own camera sound on A1 of an ' [auto]' timeline (any other is "
+        "refused), under its picture on one video track: the same media pool clip, source "
+        "frames and record frame as the picture item, so a picture a person has rotated, "
+        "cropped or trimmed keeps its sound in step. Refused unless A1 exists and is empty. "
+        "Nothing that existed changes: the video items are read before and after, and every "
+        "placed item is read back for start and length against its picture. An item with no "
+        "media pool clip (a dissolve, title, generator) is skipped and listed. Audio streams a "
+        "source spills onto new tracks are reported as a problem, never deleted. The current "
+        "timeline, page and playhead are put back. Dry run first; the real run needs its "
+        "plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string",
+                         "description": "An ' [auto]' timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "The video track whose clips get their sound (default V1)."},
+            **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        camera_sound, title="Place camera sound under the picture", annotations=WRITE))
     registry.add(Tool(
         "queue_render",
         "Queue one render job for an ' [auto]' timeline for a delivery destination (with name and "

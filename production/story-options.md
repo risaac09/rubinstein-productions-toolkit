@@ -143,7 +143,7 @@ When the editor chooses between reel options, log the answer with the matching q
 Practitioners report these; test them against the brief instead of applying them.
 
 - Open on a concrete image in the middle of an action, never a logo or title card.
-- Open one question and close it before the end.
+- Open a question early. In a talking piece, open the next one before answering the current one, so the viewer meets no clean place to leave; keep two or three pending and answer them all by the end. An unanswered one reads as a cheat.
 - Stop on the payoff.
 - Make it work with the sound off.
 - A clean loop can lift the share of the piece people watch; nobody has shown it helps every piece.
