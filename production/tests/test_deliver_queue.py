@@ -126,7 +126,8 @@ class TestQueueDestination(Base):
         self.assertNotIn("StartRendering", [c[1] for c in rf.CALLS])
         self.assertEqual(len(self.project.jobs), 1)
         self.assertEqual(rs["DataBurnIn"], "None")
-        self.assertIn("VideoQuality", r["carried_over"])
+        self.assertNotIn("VideoQuality", r["carried_over"])
+        self.assertEqual(rs["VideoQuality"], 60000)
         self.assertIn("render mode Single clip (put back)", r["deliver_changed"])
 
     def test_the_job_is_queued_in_single_clip_mode_and_the_mode_put_back(self):
@@ -239,6 +240,23 @@ class TestQueueDestination(Base):
         with self.assertRaisesRegex(workflows.Refused, "plan changed"):
             self.queue(expect_sha="0" * 64)
         self.assertEqual(self.project.jobs, [])
+
+
+class TestYoutubeMusicDestination(Base):
+    """youtube_16x9_music: youtube_16x9 for a music-only montage, as social_9x16_music is social_9x16's."""
+
+    def test_it_validates_and_differs_from_youtube_16x9_only_in_captions_naming_and_tail(self):
+        d = deliver.destination(self.config, "youtube_16x9_music")
+        self.assertEqual(deliver.destination_problems(d), [])
+        self.assertEqual((d["captions"], d["naming"], d["tail_fade"]), ("none", "montage", True))
+        yt = deliver.destination(self.config, "youtube_16x9")
+        same = {k for k in d if k not in ("name", "naming", "captions", "key", "subfolder", "tail_fade")}
+        self.assertEqual({k: d[k] for k in same}, {k: yt[k] for k in same})
+
+    def test_the_repo_config_and_the_built_in_default_agree(self):
+        repo = rpconfig.load_config(rpconfig.CONFIG_PATH_DEFAULT, strict=True)
+        self.assertEqual(repo["destinations"]["youtube_16x9_music"],
+                         rpconfig.DEFAULT_CONFIG["destinations"]["youtube_16x9_music"])
 
 
 class TestMusicDestination(Base):
@@ -719,7 +737,7 @@ class TestMCP(Base):
 
     def test_the_tool_list(self):
         names = [t.name for t in REG.list()]
-        self.assertEqual(len(names), 52)  # card_show, card_check, card_set and sheets, plus link_proxies, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist and watch
+        self.assertEqual(len(names), 54)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords
         for name in ("deliver_check", "deliver_captions", "deliver_fix_loudness", "create_captions", "reframe_plan"):
             self.assertIn(name, names)
         for name in ("deliver_captions", "create_captions"):

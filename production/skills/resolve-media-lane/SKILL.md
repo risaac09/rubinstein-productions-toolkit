@@ -13,7 +13,7 @@ Answer these before a grade is called done, a title is placed or a build plan is
 
 Per shot:
 1. Does part of the frame need its own exposure or colour (a face under, a sky clipped, a lamp of another colour)? Yes or no, and why. If yes, name a window shape or a qualifier, on its own node after the correction node.
-2. Does that area move? If yes, track the window forward and back, or use Magic Mask for a person or object. Say which, and why.
+2. Does that area move, or will the shot be repositioned or reframed after masking (`reframe_apply`, `vertical_apply`, an Edit-page transform)? If it moves, track the window forward and back, or use Magic Mask for a person or object. If it will be reframed, mask in Fusion, since a Color-page window follows the frame, not the subject (`resolve-traps.md`, T47; tutorial claim, not yet measured here). Say which, and why.
 3. Should the look stay off skin or off the sky? If yes, key the look node, or use a layer mixer with the matte.
 4. Would one ResolveFX do it better (vignette, glow, grain, Film Look Creator, noise reduction, deflicker)? Name it, or write none.
 
@@ -23,7 +23,7 @@ Per title:
 6. Should it stick to a surface (Tracker or Planar Tracker)?
 7. Does it have a motion spec that passes `python3 -m rpresolve.motionlint SPEC.json`?
 
-A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-mcp.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade with windows built once can travel to other shots as a `.drx` through `apply_grade`.
+A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-mcp.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade or comp built once on screen is saved as a `.drx`, `.comp` or `.setting` and reapplied by API (`resolve-traps.md`, T19, T45, T46): a `.drx` with a tracked window goes in mode 1 or 2, and a Magic Mask never travels, so draw it again per clip.
 
 ## Route the task
 
@@ -50,14 +50,15 @@ Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `notes`, `shotlist`, `watch`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`.
 
 Which to reach for:
 
 - New project: a person makes it; `set_color_management`, then `ingest`.
 - Know the footage before touching it: `detect`, `measure`, `sync_measure`.
 - Build a timeline: `timeline_from_clips` for an ordered pull, `cut` for a manifest, `duplicate_timeline_auto` for a safe copy, `sync` for dual-system sound.
-- Grade and frame: `apply_grade`, `reframe_plan` then `reframe_apply`, `stabilize` on a sample first.
+- Grade and frame: `apply_grade`, `reframe_plan` then `reframe_apply`, `transform_apply` for a clip filmed sideways or upside down (check each on a rendered frame), `stabilize` on a sample first.
+- Step 0 before `queue_render`: if the server runs with `RPRESOLVE_OVERLAY_CHECK`, a stale overlay refuses the queue; rebuild the overlay with the tool that wrote it, then retry.
 - Captions and delivery: `create_captions`, `queue_render`, then after a person renders, `deliver_captions`, `deliver_fix_loudness` and `deliver_check` (its `ear_check` row stays owed until the reviewer logs it).
 - Trim review: `trim_review`, then `trim_review_markers`.
 - Offline clips: `relink`.
@@ -66,7 +67,7 @@ Which to reach for:
 
 1. **Dry run, then `plan_sha`.** Every write defaults to a dry run. Show the plan, then run for real with the `plan_sha` it returned. A changed plan is refused.
 2. **Name the project.** `project` must match the open project exactly, so switching projects mid-run stops the write.
-3. **Additive only.** Nothing that existed is modified. Grades go only onto timelines whose name ends ` [auto]`. Four tools change something in place, each inside a fence: `set_color_management` (a fresh, empty project only), `relink` (an offline clip, to a file that verifies as the same take), and `stabilize` and `reframe_apply` (items on an ` [auto]` timeline only). `resolve-mcp.md` has the details.
+3. **Additive only.** Nothing that existed is modified. Grades go only onto timelines whose name ends ` [auto]`. Five tools change something in place, each inside a fence: `set_color_management` (a fresh, empty project only), `relink` (an offline clip, to a file that verifies as the same take), and `stabilize`, `reframe_apply` and `transform_apply` (items on an ` [auto]` timeline only). `resolve-mcp.md` has the details.
 4. **Renders are queued, never started.** A person starts them. Only an `[auto]` timeline can be queued.
 5. **Outputs never go inside a git repository.** Most tools here refuse such a folder (`media-lane.md` lists which); give every one an output path outside any clone.
 6. **Tool results stay private.** They name media, people and transcripts. Never paste them into a commit, a pull request, an issue or anything public.
