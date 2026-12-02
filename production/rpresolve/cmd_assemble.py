@@ -12,7 +12,9 @@ timeline frames, and the music. `apply_assemble`, the work behind the MCP tool, 
 guarded write. It makes one new timeline and nothing else that could be mistaken for
 someone's work: the clips it needs are imported into a bin named 'methods [auto]' (made
 when missing), the timeline takes the project's frame rate (T2) and gets its own size
-and fill-and-crop scaling, a span's static scale becomes the item's zoom, and the
+and fill-and-crop scaling, a span's static scale becomes the item's zoom, a source a person
+recorded as squeezed in the height (a factor below 1, squeeze.py) gets that factor as its
+item's Zoom X with Zoom Y left at the scale, and the
 manifest's `music` {path, in} is cut by ffmpeg into a bed (musicbed.py: the in point and
 the length of the picture plus the end black, a one second fade out baked into a 24-bit
 48 kHz WAV) and the bed goes on A1 from the first frame. SetFades is not used: it reads back
@@ -147,9 +149,15 @@ def plan(manifest, exclude=None):
         raise Refused(str(e))
     # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: only
     # from a person's record, and never on a BRAW file, which Resolve desqueezes by its own tag.
+    # A factor below 1 is a squeeze in the height. The clip's pixel aspect ratio has no setting
+    # for that, so it is never written; each item of that source takes Zoom X = factor instead.
     squeeze = [{"path": p, "factor": f, "where": where,
-                "set": where == "record" and not p.lower().endswith(".braw")}
-               for p, (f, where) in wide.items() if f and f > 1]
+                "set": f > 1 and where == "record" and not p.lower().endswith(".braw")}
+               for p, (f, where) in wide.items() if f and f != 1]
+    for row in spans:
+        f = wide[row["path"]][0]
+        if f and f < 1:
+            row["zoom_x"] = f
     sound = manifest.get("camera_sound", False)
     if not isinstance(sound, bool):
         raise Refused("camera_sound is true or false")
@@ -168,6 +176,17 @@ def plan(manifest, exclude=None):
             raise Refused("music_gain_db is the level of the music bed: set music")
         if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not -40 <= gain <= 12:
             raise Refused("music_gain_db is a number from -40 to 12 (dB)")
+    mlufs = manifest.get("music_lufs")
+    if mlufs is not None:
+        if not music:
+            raise Refused("music_lufs is the level of the music bed: set music")
+        if sound:
+            raise Refused("music_lufs sets the music alone; with camera_sound the mix is "
+                          "levelled by camera_sound_lufs and music_gain_db and checked as `mix`")
+        if gain is not None:
+            raise Refused("music_lufs and music_gain_db both set the bed's gain: give one")
+        if isinstance(mlufs, bool) or not isinstance(mlufs, (int, float)) or not -40 <= mlufs <= -5:
+            raise Refused("music_lufs is a number from -40 to -5 (LUFS)")
     fade = manifest.get("camera_sound_fade_s")
     if fade is not None:
         if not sound:
@@ -181,7 +200,7 @@ def plan(manifest, exclude=None):
             "music": {"path": music["path"], "in": float(music.get("in") or 0)} if music else None,
             "track": 2 if any(r.get("plate") for r in spans) else 1,
             "sound": sound, "sound_lufs": lufs, "music_gain_db": float(gain or 0),
-            "sound_fade_s": fade, "squeeze": squeeze,
+            "music_lufs": mlufs, "sound_fade_s": fade, "squeeze": squeeze,
             "not_built": not_built, "exclude": ex,
             "exclude_note": cutlist.exclude_note(ex)}
 
@@ -243,6 +262,7 @@ def colour_plan(project, root, p):
     notes, err = [], ""
     try:
         rows, _ = rpdetect.detect_paths(paths)
+        rows = rpingest.with_answers(rows)
     except rpdetect.DetectError as e:
         rows, err = [], f"detect did not run: {e}"
         notes.append(err)
@@ -453,17 +473,20 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     streams = camera_streams(p, {c.GetClipProperty("File Path") for c in
                                  folder.GetClipList() or []} if folder else ()) if p["sound"] else []
     tl_colour = {k: str(project.GetSetting(k) or "") for k in cm.TIMELINE_COLOUR_KEYS}
+    music_lvl = music_level(p, bed_plan(p, manifest, bed_dir, tl_fps)) if p["music_lufs"] is not None else None
+    if music_lvl:
+        p["music_gain_db"] = music_lvl["gain_db"]
     bed = bed_plan(p, manifest, bed_dir, tl_fps)
     tail = tail_plan(p, bed_folder(manifest, bed_dir), tl_fps) if p["sound_fade_s"] else None
     mix = (mix_peak(p, bed, level, tail) if bed and p["sound"]
            else bed_peak(bed) if bed and p["music_gain_db"] > 0 else None)
     plates = plate_handles(p)
     sha = plan_sha("assemble", pin.unique_id, name, rate, width, height, p, colour, bed, plates,
-                   report, tl_colour, desqueeze, level, tail, mix, fps is not None)
+                   report, tl_colour, desqueeze, level, tail, mix, music_lvl, fps is not None)
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "timeline": name, "rate": rate,
            "size": [width, height], "track": p["track"], "plan": p, "colour": colour,
            "timeline_colour": tl_colour, "desqueeze": desqueeze, "shape": shape,
-           "camera_level": level, "camera_streams": streams, "camera_tail": tail, "mix": mix, "plates": plates, "exclude": p["exclude"], "exclude_note": p["exclude_note"],
+           "camera_level": level, "camera_streams": streams, "music_level": music_lvl, "camera_tail": tail, "mix": mix, "plates": plates, "exclude": p["exclude"], "exclude_note": p["exclude_note"],
            "bed": bed and {**bed, "result": "would reuse" if os.path.isfile(bed["path"])
                            else "would bake"},
            "plan_sha": sha, "ledger": report,
@@ -479,6 +502,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                       "again and review it")
     if bed:
         out["bed"]["result"] = _bake(bed)
+        if music_lvl:
+            read_back_music(music_lvl, bed["path"])
     if tail:
         out["camera_tail"]["result"] = _bake(tail, camera=True)
     snap = api.UISnapshot(resolve, project)
@@ -590,12 +615,7 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             if track > 1 and it.GetStart() != info["recordFrame"]:
                 problems.append(f"item {r['index']} sits at frame {it.GetStart() - tl.GetStartFrame()}, "
                                 f"planned {info['recordFrame'] - tl.GetStartFrame()}")
-            if r["scale"]:
-                for k in ("ZoomX", "ZoomY"):
-                    try:
-                        row[k] = api.set_property_checked(it, k, r["scale"])
-                    except api.WriteNotApplied as e:
-                        problems.append(f"item {r['index']}: {e}")
+            row.update(_zoom(it, r["scale"], r.get("zoom_x"), problems, f"item {r['index']}"))
             out["items"].append(row)
         if p["sound"]:
             check()
@@ -622,6 +642,28 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
         problems.append(f"stopped, the open project changed: {e}")
     except api.ResolveAPIError as e:
         problems.append(f"{type(e).__name__}: {e}")
+
+
+def _zoom(it, scale, zoom_x, problems, who):
+    """Set an item's zoom through the checked write and return what was read back: a span's
+    static scale on both axes, times zoom_x across the width for a source squeezed in the
+    height (Zoom X 0.6667 with Zoom Y 1 measured right against a source frame on a 1080x1920
+    fill timeline, 2026-11-24). An unequal zoom needs the link between the axes off first.
+    Each axis is tried on its own and a write that does not land goes to problems under `who`.
+    Nothing is written for a plain item."""
+    if not scale and not zoom_x:
+        return {}
+    want = {"ZoomX": scale, "ZoomY": scale}
+    if zoom_x:
+        it.SetProperty("ZoomGang", False)  # proven by the unequal read-backs below
+        want = {"ZoomX": round((scale or 1) * zoom_x, 4), "ZoomY": scale or 1}
+    got = {}
+    for k, v in want.items():
+        try:
+            got[k] = api.set_property_checked(it, k, v)
+        except api.WriteNotApplied as e:
+            problems.append(f"{who}: {e}")
+    return got
 
 
 def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
@@ -664,12 +706,8 @@ def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
                 api._safe_call(info["mediaPoolItem"], "GetUniqueId"):
             problems.append(f"the plate under item {row['into']} is {it.GetName()}, not the "
                             "outgoing shot")
-        if scale:
-            for key in ("ZoomX", "ZoomY"):
-                try:
-                    api.set_property_checked(it, key, scale)
-                except api.WriteNotApplied as e:
-                    problems.append(f"the plate under item {row['into']}: {e}")
+        _zoom(it, scale, p["spans"][row["into"] - 2].get("zoom_x"), problems,
+              f"the plate under item {row['into']}")
 
 
 PAR = "PAR"  # the clip property Clip Attributes' Pixel Aspect Ratio reads and writes
@@ -742,9 +780,19 @@ def shape_plan(p, width, height):
             continue
         pic = dims[0] * r["factor"] / dims[1]
         shape = width / height
-        row = {"source": base, "picture": f"{dims[0]}x{dims[1]} at {r['factor']:g}x = {pic:.2f}:1",
+        row = {"source": base, "picture": f"{dims[0]}x{dims[1]} at {rpsqueeze.label(r['factor'])} = {pic:.2f}:1",
                "crop": None, "fits": None, "note": ""}
-        if shape > pic * (1 + 1e-9):
+        if r["factor"] < 1 and shape > pic * 1.005:  # a gap under half a percent is rounding, not bars
+            # Zoom X narrows the filled picture and Zoom Y stays 1, so a frame wider than the
+            # real picture is not covered. Only the covered case was measured live.
+            fill = max(width, height * dims[0] / dims[1])  # the stored picture's width after fill
+            k = width / (r["factor"] * fill)
+            row["bars"] = round(100 * (1 - 1 / k), 1)
+            row["note"] = (f"the {width}x{height} shape ({shape:.2f}:1) is wider than the picture: "
+                           f"Zoom X {r['factor']:g} leaves black on {row['bars']:g}% of the width, "
+                           f"where a draft fills. To fill, set Zoom X {r['factor'] * k:.4g} and "
+                           f"Zoom Y {k:.4g} by hand (arithmetic, not measured live)")
+        elif shape > pic * (1 + 1e-9):
             row["crop"] = {"axis": "height", "percent": round(100 * (1 - pic / shape), 1)}
         elif shape < pic / (1 + 1e-9):
             row["crop"] = {"axis": "width", "percent": round(100 * (1 - shape / pic), 1)}
@@ -967,9 +1015,9 @@ def mix_peak(p, bed, level, tail=None):
             "ceiling": PEAK_CEILING_DBTP}
 
 
-def bed_peak(bed):
-    """mix_peak for a bed alone: a music bed with a gain above 0 dB and no camera sound. The
-    bed is a 24-bit PCM file, so a boost past full scale would be baked in as clipping."""
+def _read_bed(bed):
+    """{integrated_lufs, true_peak_dbtp} of the bed as bake() would write it: the span's source
+    range, its gain and its fade, read by ffmpeg's ebur128. Raises Refused."""
     try:
         dc.check_tools()
         proc = dc._run([dc.FFMPEG, "-hide_banner", "-nostats", "-nostdin", "-ss", f"{bed['in']:.4f}",
@@ -978,9 +1026,15 @@ def bed_peak(bed):
                         + ",ebur128=peak=true:framelog=quiet", "-f", "null", "-"], dc.READ_TIMEOUT_S)
         if proc.returncode != 0:
             raise dc.CheckError(proc.stderr.strip()[-300:])
-        m = dc.parse_ebur128(proc.stderr)
+        return dc.parse_ebur128(proc.stderr)
     except (dc.ToolMissing, dc.CheckError) as e:
         raise Refused(f"the music bed could not be measured: {e}")
+
+
+def bed_peak(bed):
+    """mix_peak for a bed alone: a music bed with a gain above 0 dB and no camera sound. The
+    bed is a 24-bit PCM file, so a boost past full scale would be baked in as clipping."""
+    m = _read_bed(bed)
     tp = m["true_peak_dbtp"]
     if tp is None or tp > PEAK_CEILING_DBTP:
         raise Refused(f"music_gain_db {bed['gain_db']:+g}: the bed peaks at {tp} dBTP, above the "
@@ -990,6 +1044,46 @@ def bed_peak(bed):
 
 
 PEAK_CEILING_DBTP = -1.5  # the camera bed, after its gain, stays under this true peak
+MUSIC_PEAK_CEILING_DBTP = -2.0  # delivery: the music bed, after music_lufs' gain
+READ_BACK_TOLERANCE_LU = 0.5
+
+
+def music_level(p, bed):
+    """The one gain that puts the music bed (alone on A1) at the manifest's music_lufs, over
+    the span used, with its fade: {target, measured_lufs, true_peak_before, gain_db,
+    true_peak_after, ceiling}. Never limits: a gain that would put the true peak above
+    MUSIC_PEAK_CEILING_DBTP is refused with the numbers, so the plan says so."""
+    m = _read_bed({**bed, "gain_db": 0.0})
+    i, tp = m["integrated_lufs"], m["true_peak_dbtp"]
+    if i is None or i == float("-inf") or tp is None:
+        raise Refused("music_lufs: the music is silent over the span used")
+    gain = round(float(p["music_lufs"]) - i, 2)
+    after = round(tp + gain, 2)
+    if after > MUSIC_PEAK_CEILING_DBTP:
+        raise Refused(f"music_lufs {p['music_lufs']:g}: the bed measures {i:g} LUFS with a true "
+                      f"peak of {tp:g} dBTP, so {gain:+g} dB would put the peak at {after:g} dBTP, "
+                      f"above the {MUSIC_PEAK_CEILING_DBTP:g} dBTP ceiling. Nothing is limited "
+                      "silently: pick a flatter section of music, lower music_lufs, or limit it by hand.")
+    return {"target": float(p["music_lufs"]), "measured_lufs": i, "true_peak_before": tp,
+            "gain_db": gain, "true_peak_after": after, "ceiling": MUSIC_PEAK_CEILING_DBTP}
+
+
+def read_back_music(level, path):
+    """Measure the baked bed file and record it as level['read_back']. Refused, before
+    anything goes into Resolve, when it is unreadable, misses the target by more than
+    READ_BACK_TOLERANCE_LU or peaks above MUSIC_PEAK_CEILING_DBTP."""
+    try:
+        m = dc.measure_loudness(path)
+    except (dc.ToolMissing, dc.CheckError) as e:
+        raise Refused(f"the baked music bed could not be read back: {e}")
+    level["read_back"] = {"integrated_lufs": m["integrated_lufs"],
+                          "true_peak_dbtp": m["true_peak_dbtp"]}
+    got = m["integrated_lufs"]
+    if got is None or abs(got - level["target"]) > READ_BACK_TOLERANCE_LU \
+            or (m["true_peak_dbtp"] or 0) > MUSIC_PEAK_CEILING_DBTP:
+        raise Refused(f"the baked bed reads {got} LUFS / {m['true_peak_dbtp']} dBTP, target "
+                      f"{level['target']:g} LUFS, {MUSIC_PEAK_CEILING_DBTP:g} dBTP max; nothing "
+                      "was written to Resolve")
 
 
 def measure_bed(p):
@@ -1152,6 +1246,7 @@ def run(args):
         win = f"  {r['window']}, {r['plate']} f of #{r['index'] - 1} playing on" if r.get("plate") else ""
         print(f"#{r['index']:<3} {r['frames']:>4} f  in {r['in']:9.3f} s"
               f"{'  scale ' + format(r['scale'], 'g') if r['scale'] else ''}"
+              f"{'  Zoom X ' + format(r['zoom_x'], 'g') + ' (squeezed in the height)' if r.get('zoom_x') else ''}"
               f"{'  (same take, continued)' if r['continues'] else ''}{win}  "
               f"{os.path.basename(r['path'])}")
     if p["track"] > 1:

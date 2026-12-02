@@ -42,6 +42,7 @@
 #   BRAW2PPM                     lutlab braw-proxy.sh              braw2ppm beside the script                the decoder lives elsewhere.
 #   BRAW_PROXY_LANES             lutlab braw-proxy.sh              2                                         you want more or fewer clips at once.
 #   RPRESOLVE_CONFIG             Resolve MCP deliver_check         none (resolve-config.json alone)          you keep a local overlay of the config.
+#   RPRESOLVE_OVERLAY_CHECK      Resolve MCP queue_render          none (no check)                           your config overlay is derived and a command can say if it is stale.
 #   RPRESOLVE_LOCK               rpresolve ResolveLock             ~/Library/Caches/rpresolve/resolve.lock   the lock file needs another place.
 #   RP_PIPELINE_CONFIG           rpresolve project                 none (paths on the command line)         you keep the landing, work, sheets and indexer settings in a JSON file.
 #   RPRESOLVE_MCP_OUT            Resolve MCP server                ~/Library/Caches/rpresolve/mcp            tool output needs another folder.
@@ -71,10 +72,12 @@
 #   CHROME                       tools/ograf-render                Google Chrome, then chromium on PATH      Chrome is elsewhere (or --chrome PATH).
 #   OGRAF_LINT                   tools/ograf-render --lint         Resolve's lint-ograf.py                   Resolve's OGraf linter is elsewhere.
 #   RCLONE_BIN                   production/offload.sh safe        rclone from PATH                          rclone has another name or path.
+#   FFMPEG_BIN                   production/offload.sh lite        ffmpeg from PATH                          ffmpeg has another name or path; tests: a stand-in. It must be a real ffmpeg: it makes the lite files the manifest vouches for.
 #   CI                           tools/ograf-render                unset                                     set by CI runners: Chrome starts with --no-sandbox.
 #   BURST_GATE_DENYLIST          scripts/burst-gate                unset (no extra patterns)                 you keep private regexes for the G2 privacy scan.
 #   DD_BIN, DF_BIN               production/offload.sh             dd, df from PATH                          tests: stand-ins for the system tools.
 #   DISKUTIL_BIN                 production/offload.sh             diskutil from PATH                        tests: a stand-in for diskutil.
+#   STAT_BIN                     production/offload.sh lite        stat from PATH                            tests: a stand-in for stat (the card-volume refusal compares device numbers).
 #   OFFLOAD_NOW                  production/offload.sh             unset (the clock)                         tests: a fixed UTC time stamp.
 #   SMBUTIL_BIN                  production/offload.sh             smbutil from PATH                         tests: a stand-in for smbutil.
 #   OFFLOAD_SMB_ROOT             production/offload.sh             /Volumes                                  shares mount elsewhere; tests: a temp root.
@@ -87,6 +90,7 @@
 #   FOOTAGE_PYTHON               footage_index/run-weekly.sh       python3 from PATH                         the interpreter with the indexer's packages is another one.
 #   FOOTAGE_LOG                  footage_index/run-weekly.sh       ~/.local/share/footage-index/footage-index.log   the scheduled run logs elsewhere.
 #   OLLAMA_HOST_URL              footage_index captions            http://127.0.0.1:11434                    Ollama listens elsewhere.
+#   FFMPEG_DEB_CACHE            scripts/ci-install-ffmpeg         unset (apt downloads every time)          CI: a directory that keeps the ffmpeg packages between runs.
 #
 # The tools do not find ffmpeg the same way. rpresolve reads RPRESOLVE_FFMPEG and RPRESOLVE_FFPROBE and
 # otherwise uses the Homebrew paths. lutlab and tools/vertcut call bare ffmpeg and ffprobe from PATH, so
