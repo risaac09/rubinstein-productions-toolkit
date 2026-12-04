@@ -292,7 +292,7 @@ if [ "$(uname)" = Darwin ]; then
 fi
 
 # 14. safe --lite: the full copy verifies, a lite copy of each video is offsite.
-# lcard NAME: videos at several shapes, a BRAW with a camera proxy, a shared stem, a non-video.
+# lcard NAME: videos at several shapes, a BRAW with a camera proxy, a shared stem, non-video files.
 lcard() {
   c="$T/$1"; mkdir -p "$c/DCIM/A" "$c/DCIM/B/Proxy" "$c/DCIM/C"
   head -c 5000 /dev/urandom > "$c/DCIM/A/C0001.MOV"
@@ -302,6 +302,11 @@ lcard() {
   head -c 5000 /dev/urandom > "$c/DCIM/C/X1.mov"
   head -c 5000 /dev/urandom > "$c/DCIM/C/X1.mxf"
   echo meta > "$c/DCIM/A/C0001.XML"
+  # Panasonic card index files: not video, so they need no lite copy.
+  mkdir -p "$c/PRIVATE/PANA_GRP/PAVC/LUMIX/TEMP"
+  for f in CONTENTS.B00 CONTENTS.D00 FILEINFO.TBL TEMP/0d7a0f50.CPC TEMP/0d7a0f50.CPG; do echo idx > "$c/PRIVATE/PANA_GRP/PAVC/LUMIX/$f"; done
+  # DJI sidecars beside a clip: the .LRF low-res copy, .SCR, and the card database.
+  head -c 500 /dev/urandom > "$c/DCIM/A/C0001.LRF"; echo s > "$c/DCIM/A/C0001.SCR"; echo d > "$c/DCIM/A/DJI_001.db"
 }
 # make_lite DIR COPY: the lite copy for COPY, made by the tool into the new folder DIR.
 make_lite() { "$O" lite "$1" "$2" > /dev/null; }
