@@ -1,44 +1,50 @@
-"""A story from one shoot's pictures alone (no speech): what the gate's passing shots, in capture order, can carry.
+"""A story from one shoot's pictures alone (no speech): what the passing shots of every camera-original colour state, in
+capture order, can carry.
 
 Measured: scenes (runs of takes split at a long pause or a change of picture), six story shapes each with a 0-1 strength and
 its evidence, a mode (energy and tone) that sets pacing, how well one shot follows another (join), and the order of picks
 that fits a shape best. Four shapes are "found": the gradient exists in capture order and beats shuffled scene orders
 (journey: the pictures drift; approach: the framing moves between wide and close; day-arc: the light rises and falls;
 transformation: a before and an after). Two are "built": the supply exists and an editor could impose the shape (return,
-parallel). Nothing is stored per shot and no schema changes; find and plan write only under <edits_dir>.
+parallel). Nothing is stored per shot; the clock reads clips.captured_at where the index holds it; find and plan write
+only under <edits_dir>.
 
-Every constant below is a starting value: none has been read on a real shoot yet. Re-read each one on the first real shoots."""
+The constants are starting values. The scene split (GAP_MIN_S, MAD_K), the clock's overlap bar, the duplicate bar and
+the tone, return and thread values were moved after one read of ten real shoots; the rest have been read on none."""
 import json
 import os
 import re
 
 import numpy as np
 
-from . import edit, gate as G, look, search, sheet, shoot
+from . import edit, gate as G, look, search, sheet, shoot, store
 
 MIN_SHOTS = 12          # gated shots a shoot needs before anything is tested
-TIME_SHARE = 0.5        # capture times are trusted when they span at least this share of the takes' summed length
-CLOCK_TRUST = 0.9       # ... and this share of takes has a camera original as its earliest copy
-GAP_MIN_S = 120.0       # a pause shorter than this never starts a scene
-MAD_K = 3.0             # a boundary is a gap, or a change of picture, this many scaled MADs over the shoot's median
+CLOCK_TRUST = 0.9       # the clock is "capture" when this share of takes has a stored capture time; file times are tried
+                        # when this share has a camera original as its earliest copy
+OVERLAP_MAX = 0.05      # ... and under this share of takes starts before the one before it ended: one camera cannot overlap
+                        # itself (real clocks read 0 to 1 percent, copy times 27 to 100)
+GAP_MIN_S = 300.0       # a pause shorter than this never starts a scene
+MAD_K = 0.0             # a boundary is a gap, or a change of picture, this many scaled MADs over the shoot's median (0: over the median)
 WIN = 3                 # takes each side of a boundary that are averaged to measure the change of picture
 EMB_MIN = 0.15          # 1 - cosine across a boundary must be at least this
 SCENE_MIN = 2           # takes in a scene; a smaller one joins the neighbour it looks more like
 MAX_SCENES = 24         # more scenes than this are merged, the most alike neighbours first
-THREAD_COS, THREAD_SCENES = 0.75, 3   # takes this alike are one recurring picture; it is reported when in this many scenes
+THREAD_COS, THREAD_SCENES = 0.85, 3   # takes this alike are one recurring picture; it is reported when in this many scenes
 N_PERM, ALPHA = 2000, 0.05 / 4      # shuffled scene orders per test; four order tests share the 5 percent
 NEED = {"journey": 6, "approach": 6, "day-arc": 7, "transformation": 10, "return": 4, "parallel": 6}   # scenes
 EFFECT_MIN = {"journey": 0.3, "approach": 0.5, "day-arc": 0.6, "transformation": 0.4}   # a found shape's effect floor
 ARM, SIDE = 3, 4        # scenes each side of a day arc's apex, and of a transformation's split
-RETURN_COS, RETURN_HI, RETURN_MARGIN = 0.75, 0.90, 0.10   # a return's cosine: floor, full strength, lead over the scenes between
+RETURN_COS, RETURN_HI, RETURN_MARGIN = 0.85, 0.95, 0.10   # a return's cosine: floor, full strength, lead over the scenes between
 PARALLEL_LO, PARALLEL_HI = 0.08, 0.25   # within-kind minus across-kind cosine: no parallel under LO, full strength at HI
 BUILT_MIN = 0.5         # a built shape is offered at this strength or more
 DAY, NIGHT = "bright midday daylight", "a night scene"   # text probes; their difference is the picture's own word on light
 ENERGY_HI, ENERGY_LO = 0.6, 0.35    # energy at HI or more is kinetic, at LO or less quiet
 SLOT_S = {"quiet": 3.5, "even": 2.2, "kinetic": 1.2}   # seconds a slot runs in each energy
-WARM_MIN, SAT_MIN, STARK_CONTRAST, SAT_LOW = 8.0, 12.0, 60.0, 8.0     # Lab units
+WARM_MIN, SAT_MIN, STARK_CONTRAST, SAT_LOW = 12.0, 12.0, 60.0, 5.0     # Lab units
 MIN_SHOT_S = 0.8        # the shortest slot a story plan lays
-POOL_K = 3              # takes per scene offered to the order search
+POOL_K = 3              # takes per scene offered to the order search (more when fewer cannot fill the slots)
+DUP_COS = 0.93          # two shots this alike are near-copies (frames of one take read 0.93 and up): the join is 0 whatever their scale
 MIN_SLOTS = 4           # an order of fewer picks than this is not offered
 JOIN_W, BASE_W = 1.0, 0.15   # the weight of a join, and of a pick's gate score, against a slot's fit
 WEIGHT_CONF = 0.5       # both shots' visual weight must be this sure before its position counts in a join
@@ -88,14 +94,76 @@ def _size(s):
     return "wide" if s < 0.25 else "medium" if s < 0.75 else "close"
 
 
+class Pool:
+    """Story's population: every camera-original colour state of a shoot, each gated against its own state's statistics
+    (one Gate per state), one copy per take across states; a render or a proxy comes in only for a take that has no
+    original. A named state gives that state alone, as a Gate would. Every gate holds the same rows in the same order, so
+    an index into the pool is an index into each; the pool presents what story and look read of a Gate (rows, V, ok, base,
+    take, state_of, dur, size, zt, summary), plus captured, {clip id: stored capture time}."""
+
+    def __init__(self, c, prefix, state=None, exclude=None):
+        first = G.Gate(c, prefix, state, exclude)
+        self.prefix, self.n, self.rows, self.V, self.take, self.dur = first.prefix, first.n, first.rows, first.V, first.take, first.dur
+        self.state_of, self.zcache = np.array(first.state_of, object), {}
+        # camera originals first, the state with the most shots leading; then the rest, for takes no original holds
+        names = [first.state] if state or not first.n else sorted(
+            first.states, key=lambda k: (not k.startswith("original:"), -first.states[k]["unique"], k))
+        rank, own = {k: q for q, k in enumerate(names)}, {}  # own: the state each take is drawn from
+        for i in range(self.n):
+            k, t = first.state_of[i], first.take[i]
+            if first.reason[i] != "excluded" and k in rank and rank[k] < rank.get(own.get(t), len(rank)):
+                own[t] = k
+        takes = {r["clip_id"]: t for r, t in zip(first.rows, first.take)}  # worked out once: same_take is the slow part
+        self.gates = {k: first if k == first.state else G.Gate(c, prefix, k, exclude, takes) for k in names if k in own.values()}
+        self.first, self.reason = first, list(first.reason)
+        self.ok, self.base, self.size = np.zeros(self.n, bool), np.array(first.base, np.float64), np.array(first.size)
+        for k, g in self.gates.items():
+            m = self.state_of == k
+            self.ok[m], self.base[m], self.size[m] = g.ok[m], g.base[m], g.size[m]
+            for i in np.flatnonzero(m):
+                self.reason[i] = g.reason[i] if own.get(self.take[i]) == k else self.reason[i] or "other_state"
+        self.ok &= np.array([r is None for r in self.reason], bool)
+        self.states = {k: n for k in self.gates if (n := int(self.ok[self.state_of == k].sum()))}  # gated shots each state gives
+        self.state = "mixed" if len(self.states) > 1 else next(iter(self.states), first.state)
+        self.captured = {cid: t for cid, (t, _) in store.capture_times(c, self.prefix).items()}
+
+    def gate(self, i):
+        """The Gate that row i was judged by (the first one, for a row of a state no take is drawn from)."""
+        return self.gates.get(self.state_of[i], self.first)
+
+    def zt(self, text):
+        """Each row's z-scored similarity to a text probe, against its own state's population."""
+        if text not in self.zcache:
+            z = np.array(self.first.zt(text), np.float64)
+            for k, g in self.gates.items():
+                z[self.state_of == k] = g.zt(text)[self.state_of == k]
+            self.zcache[text] = z
+        return self.zcache[text]
+
+    def summary(self):
+        rej = {}
+        for r in self.reason:
+            if r:
+                rej[r] = rej.get(r, 0) + 1
+        return {"prefix": self.prefix, "shots": self.n, "passes": int(self.ok.sum()), "state": self.state,
+                "rejects": dict(sorted(rej.items(), key=lambda kv: -kv[1])), "states": self.states}
+
+
 def _takes(g):
-    """(takes in order, clock). A take is a gate take key with at least one gated shot. Its time is its EARLIEST copy's
-    mtime among all the gate's rows: the gate keeps the newest copy, the one most likely to carry a copy time. clock is
-    "capture" when those times can be trusted, else "names" (file-name order, gaps unknown)."""
-    first, by = {}, {}
+    """(takes in order, clock). A take is a take key with at least one gated shot (g: a Pool, or a Gate, which has no
+    stored capture times). clock is "capture" when CLOCK_TRUST of the takes have a stored capture time (the earliest among
+    a take's copies that are not renders: a render's container says when it was rendered); else "file times" when the
+    files' own times can be trusted (a take's time is its EARLIEST copy's mtime among all rows, less its length: the gate
+    keeps the newest copy, the one most likely to carry a copy time; CLOCK_TRUST of those earliest copies must be camera
+    originals, and under OVERLAP_MAX of the takes may start before the one before it ended); else "names" (file-name
+    order, gaps unknown)."""
+    first, shot, by, cap = {}, {}, {}, getattr(g, "captured", {})
     for i, r in enumerate(g.rows):
-        if r["mtime"] is not None and (g.take[i] not in first or r["mtime"] < g.rows[first[g.take[i]]]["mtime"]):
-            first[g.take[i]] = i
+        k, t = g.take[i], cap.get(r["clip_id"])
+        if r["mtime"] is not None and (k not in first or r["mtime"] < g.rows[first[k]]["mtime"]):
+            first[k] = i
+        if t is not None and g.state_of[i] != "graded":
+            shot[k] = min(shot.get(k, t), t)
     for i in np.flatnonzero(g.ok):
         by.setdefault(g.take[i], []).append(int(i))
     takes = []
@@ -104,13 +172,26 @@ def _takes(g):
         best, e = max(idx, key=lambda i: g.base[i]), first.get(key)
         dur = float(g.dur[best])
         takes.append({"key": key, "shots": idx, "vec": _unit(g.V[idx].mean(axis=0)), "dur": dur, "best": best,
-                      "rel": g.rows[best]["relpath"], "start": None if e is None else g.rows[e]["mtime"] - dur,
+                      "rel": g.rows[best]["relpath"], "start": shot.get(key), "file": None if e is None else g.rows[e]["mtime"] - dur,
                       "trusted": e is not None and g.state_of[e].startswith("original:")})
-    if takes and all(t["start"] is not None for t in takes) and sum(t["trusted"] for t in takes) >= CLOCK_TRUST * len(takes):
-        span = max(t["start"] + t["dur"] for t in takes) - min(t["start"] for t in takes)
-        if span >= TIME_SHARE * sum(t["dur"] for t in takes):  # files copied together carry one time and span next to nothing
-            return sorted(takes, key=lambda t: (t["start"], _natural(t["rel"]))), "capture"
-    return sorted(takes, key=lambda t: _natural(t["rel"])), "names"
+    takes.sort(key=lambda t: _natural(t["rel"]))
+    timed = lambda: sorted(takes, key=lambda t: (t["start"], _natural(t["rel"])))
+    if takes and sum(t["start"] is not None for t in takes) >= CLOCK_TRUST * len(takes):
+        for q, t in enumerate(takes):  # a take with no capture time sits right after the one before it by file name
+            if t["start"] is None and q and takes[q - 1]["start"] is not None:
+                t["start"] = takes[q - 1]["start"] + takes[q - 1]["dur"]
+        for q in range(len(takes) - 2, -1, -1):  # ... or right before the one after it, at the head of the list
+            if takes[q]["start"] is None:
+                takes[q]["start"] = takes[q + 1]["start"] - takes[q]["dur"]
+        return timed(), "capture"
+    if takes and all(t["file"] is not None for t in takes) and sum(t["trusted"] for t in takes) >= CLOCK_TRUST * len(takes):
+        for t in takes:
+            t["start"] = t["file"]
+        out = timed()
+        early = sum(b["start"] < a["start"] + a["dur"] for a, b in zip(out, out[1:]))
+        if early < OVERLAP_MAX * max(len(out) - 1, 1):  # files copied together carry the copy's times, and those overlap
+            return out, "file times"
+    return takes, "names"
 
 
 def _over(x):
@@ -144,7 +225,7 @@ def scenes(g, F, S, caps=None):
     n = len(takes)
     cut = np.zeros(max(n - 1, 0), bool)  # cut[k]: a scene ends after take k
     if n > 1:
-        if clock == "capture":
+        if clock != "names":
             gap = np.array([max(0.0, takes[k + 1]["start"] - (takes[k]["start"] + takes[k]["dur"])) for k in range(n - 1)])
             cut |= (gap >= GAP_MIN_S) & (np.log1p(gap) > _over(np.log1p(gap)))
         V = np.stack([t["vec"] for t in takes])
@@ -182,8 +263,8 @@ def scenes(g, F, S, caps=None):
             vals = [v for i in idx if (v := ((caps or {}).get(g.rows[i]["id"]) or {}).get(key))]
             words[key] = max(dict.fromkeys(vals), key=vals.count) if vals else None
         out.append({"n": k + 1, "takes": [t["key"] for t in grp], "shots": idx,
-                    "t0": float(grp[0]["start"]) if clock == "capture" else None,
-                    "t1": float(max(t["start"] + t["dur"] for t in grp)) if clock == "capture" else None,
+                    "t0": float(grp[0]["start"]) if clock != "names" else None,
+                    "t1": float(max(t["start"] + t["dur"] for t in grp)) if clock != "names" else None,
                     "centroid": c0, "luma": med(g.rows[i]["luma"] for i in idx),
                     **{key: med(F[i][key] if F[i] else None for i in idx) for key in ("sat", "warm", "contrast")},
                     "scale": float(np.median(scale[idx])), "scale_mix": mix, "words": words,
@@ -257,7 +338,7 @@ def shapes(g, sc, info, S):
         put(name, effect, f"{said} ({what} {effect:.2f}; {tally}).", p, detail)
 
     why = {k: f"untested: {n} scenes, needs {NEED[k]}" for k in NEED if n < NEED[k]}
-    if info["clock"] != "capture":
+    if info["clock"] == "names":
         why.setdefault("day-arc", "untested: capture times are not trusted")
     if not S["measurable"]:
         why.setdefault("approach", f"untested: shot scale is not measurable here ({S['note']})")
@@ -283,6 +364,8 @@ def shapes(g, sc, info, S):
         test("approach", np.abs(rho), "rank correlation",
              f"the framing moves from {'wide to close' if d == 'approach' else 'close to wide'} across {n} scenes",
              {"direction": d})
+        if S["agree"] is None:  # too few captions to check the probe: the test ran on its word alone
+            out["approach"]["evidence"][0] += " Shot scale is unchecked here: too few captions to test the size probe against."
     if "day-arc" not in why:
         dn = g.zt(DAY) - g.zt(NIGHT)
         light = _z(_col(sc, "luma")) + _z([float(np.median(dn[s["shots"]])) for s in sc])
@@ -362,9 +445,10 @@ def mode(g, F):
 def join(i, j, g, F, S, boundary):
     """How well shot j follows shot i (indices into g.rows), 0 to 1. Each term is a sameness in 0..1 and is skipped when its
     inputs are missing. Inside a scene the join is the terms' weighted mean; at a boundary it may instead be a contrast (two
-    terms opposed while one holds). A jump cut (the same scale class of a like picture) and two shots of one take score 0."""
-    si, sj = float(S["scale"][i]), float(S["scale"][j])
-    if g.take[i] == g.take[j] or (si == sj and float(g.V[i] @ g.V[j]) >= edit.MAX_COS):
+    terms opposed while one holds). A jump cut (the same scale class of a like picture), a near-copy (DUP_COS, whatever the
+    scale: scale flips between its sources inside one framing) and two shots of one take score 0."""
+    si, sj, cos = float(S["scale"][i]), float(S["scale"][j]), float(g.V[i] @ g.V[j])
+    if g.take[i] == g.take[j] or cos >= DUP_COS or (si == sj and cos >= edit.MAX_COS):
         return 0.0
     a, b, t, col = F[i], F[j], {}, []
     if a and b and min(a["weight_conf"], b["weight_conf"]) >= WEIGHT_CONF:
@@ -403,17 +487,22 @@ def _spine(sc, option):
 
 def order(g, sc, F, S, option, n=8):
     """The picks for one option ({"shape", "detail"}), one dict per slot: {"i" (index into g.rows), "shot_id", "scene", "fit",
-    "join_in" (None for the first)}. Each scene offers the best shot of its POOL_K best takes that are long enough; an exact
+    "join_in" (None for the first)}. Each scene offers the best shot of its POOL_K best takes that are long enough (of more
+    when that cannot fill the slots, so a shoot of one scene or a few takes is still laid in order); an exact
     search over rising candidate indices (so no take twice, and the spine's order kept) maximises the slots' fit plus the
     joins between them. ValueError when fewer than MIN_SLOTS picks can be laid."""
     shape, d, spine = option["shape"], option.get("detail") or {}, _spine(sc, option)
-    pool = []  # (shot index, scene n, pos in 0..1 along the spine)
-    for si, s in enumerate(spine):
+    pool, bests = [], []  # (shot index, scene n, pos in 0..1 along the spine); each spine scene's usable takes' best shots
+    for s in spine:
         by = {}
         for i in s["shots"]:
             by.setdefault(g.take[i], []).append(i)
-        best = [b for b in (max(v, key=lambda i: g.base[i]) for v in by.values()) if g.dur[b] >= MIN_SHOT_S + edit.LEN_MARGIN]
-        keep = sorted(sorted(range(len(best)), key=lambda q: -g.base[best[q]])[:POOL_K])  # the best takes, in capture order
+        bests.append([b for b in (max(v, key=lambda i: g.base[i]) for v in by.values()) if g.dur[b] >= MIN_SHOT_S + edit.LEN_MARGIN])
+    per = POOL_K
+    while sum(min(per, len(b)) for b in bests) < n and any(len(b) > per for b in bests):
+        per += 1
+    for si, (s, best) in enumerate(zip(spine, bests)):
+        keep = sorted(sorted(range(len(best)), key=lambda q: -g.base[best[q]])[:per])  # the best takes, in capture order
         for q, b in enumerate(keep):
             pos, cut = (si + (q + 0.5) / len(keep)) / len(spine), d.get("after_scene")
             if shape == "transformation":  # the split sits at the middle of the cut
@@ -482,9 +571,11 @@ def _captions(c, g):
 def _analyse(c, prefix, state=None):
     """find's result, and what plan needs to lay an option: (gate, scenes, F, S, captions, mode), None under MIN_SHOTS."""
     prefix = search.shoot_prefix(prefix, c)
-    g = edit.build_gate(c, prefix, state)
+    if not c.execute("SELECT 1 FROM clips WHERE substr(relpath, 1, ?) = ? LIMIT 1", (len(prefix), prefix)).fetchone():
+        raise ValueError(f"no clip in the index is under {prefix}")
+    g = Pool(c, prefix, state, edit.load_exclude(prefix))
     d, gated, ctx = edit.out_dir("story", prefix), int(g.ok.sum()), None
-    res = {"story": 1, "prefix": prefix, "state": g.state, "clock": None, "gated": gated, "dropped": g.summary()["rejects"],
+    res = {"story": 1, "prefix": prefix, "state": g.state, "states": g.states, "clock": None, "gated": gated, "dropped": g.summary()["rejects"],
            "scale": None, "scenes": [], "thread": None, "shapes": {}, "found": False, "mode": None, "options": [], "skipped": [],
            "dir": d, "note": None}
     os.makedirs(d, exist_ok=True)
@@ -511,6 +602,10 @@ def _analyse(c, prefix, state=None):
             except ValueError as e:
                 res["skipped"].append(f"{shape}: {e}")
                 continue
+            same = next((p["letter"] for p in res["options"] if p["picks"] == [q["shot_id"] for q in picks]), None)
+            if same:  # shapes that share a spine can lay the same shots: one cut is one option, under its stronger name
+                res["skipped"].append(f"{shape}: same cut as {same}")
+                continue
             o.update(line=_line(shape, o["detail"], len(sc), found), picks=[p["shot_id"] for p in picks],
                      sheet=os.path.join(d, f"option-{o['letter']}.jpg"))
             G.contact([(g.rows[p["i"]]["thumb"], f"{k} s{p['scene']}") for k, p in enumerate(picks, 1)], o["sheet"],
@@ -529,16 +624,19 @@ def _analyse(c, prefix, state=None):
 
 def find(c, prefix, state=None):
     """Scenes, shapes, mode and lettered options for one shoot, also written to <edits_dir>/<shoot>-story/ (scene-NN.jpg,
-    option-<letter>.jpg, story.json). found is True only when a found shape has strength. The last option is always the
-    shoot in order, and says so when nothing was found; a built shape of BUILT_MIN or more is offered either way. Shot ids
-    in the result are database shot ids."""
+    option-<letter>.jpg, story.json). found is True only when a found shape has strength. The last option is the shoot in
+    order, and says so when nothing was found; a built shape of BUILT_MIN or more is offered either way. An option that
+    lays the same shots as a stronger one is listed under skipped instead. "states" counts the gated shots each colour
+    state gave ("state" is that state, or "mixed"). ValueError when no clip is under the prefix. Shot ids in the result
+    are database shot ids."""
     return _analyse(c, prefix, state)[0]
 
 
 def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
     """(fills, folder, what was written) for one option of find, named by its letter or shape: a generated edit method (cuts
     only, no look, no beats) with its fills, written as edit.plan writes any plan, so check, swap and the draft renderer take
-    it. The story's facts for each pick sit in fills["story"], keyed by shot id (edit.swap rebuilds a slot and would drop them)."""
+    it. The story's facts for each pick sit in fills["story"], keyed by shot id (edit.swap rebuilds a slot and would drop them).
+    fills["state"] is "mixed" when the picks come from more than one colour state."""
     res, ctx = _analyse(c, prefix, state)
     prefix, want = res["prefix"], str(pick).strip().lower()
     o = next((o for o in res["options"] if want in (o["letter"].lower(), o["shape"])), None)
@@ -547,7 +645,7 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
         raise ValueError(f"no story option {pick!r} for {prefix}; offered: {offered}")
     g, sc, F, S, caps, md = ctx
     picks = order(g, sc, F, S, o, n)
-    rows, slots = [edit.gate_row(c, g, p["i"], 0.0, g.base[p["i"]]) for p in picks], []
+    rows, slots = [edit.gate_row(c, g.gate(p["i"]), p["i"], 0.0, g.base[p["i"]]) for p in picks], []
     for k, (p, r) in enumerate(zip(picks, rows)):
         size, ends = _size(float(S["scale"][p["i"]])), k in (0, len(picks) - 1)
         moving, faces, cap = (r["motion"] or 0) >= shoot.MOVING, r["faces"] or 0, caps.get(r["id"]) or {}
@@ -571,7 +669,9 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
     for k, (r, slot) in enumerate(zip(rows, slots), 1):
         handle = edit._handle(m, k)
         filled.append(edit.fill(m, slot, k, r, edit._span(r, slot["seconds"], trim_mode, handle), slot["seconds"], handle))
-    fills = {"fills": 1, "method": m["id"], "shoot": prefix, "music": music, "slots": filled, "state": g.state,
+    used = sorted({r["state"] for r in rows})  # the states in this cut, which may be fewer than the shoot's
+    fills = {"fills": 1, "method": m["id"], "shoot": prefix, "music": music, "slots": filled,
+             "state": used[0] if len(used) == 1 else "mixed",
              "story": {"shape": o["shape"], "kind": o["kind"], "strength": o["strength"], "mode": md["name"], "line": o["line"],
                        "picks": {str(p["shot_id"]): {key: p[key] for key in ("scene", "fit", "join_in")} for p in picks}}}
     d = edit.out_dir(m["id"], prefix)

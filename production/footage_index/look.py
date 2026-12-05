@@ -4,7 +4,8 @@ dominant line and how coherent it is), visual weight (where the busiest region s
 space (how much of the frame is flat, and on which side). Shot scale comes in three classes, wide, medium and close,
 from the caption, else the face box, else the gate's size probe, and the probe is checked against the captions.
 
-Every constant below is a starting value, read on no real shoot yet."""
+Every constant below is a starting value. SCALE_AGREE was moved after one read of ten real shoots; the rest were left
+where they were by that read or have been read on none."""
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +27,7 @@ WEIGHT_RMS_MIN = 0.1             # RMS Lab distance over the frame under this is
 FLAT_MAX = 1.0                   # a 5x5 box mean of edge strength under this is empty space
 CLOSE_FACE = 0.08                # largest face box, as a share of the frame, that makes a close shot
 SCALE_MIN_CAPS = 10              # captioned shots needed before the probe's scale is checked against captions
-SCALE_AGREE = 0.5                # the probe must match the captions' shot size this often, or scale is not measurable
+SCALE_AGREE = 0.6                # the probe must match the captions' shot size this often, or scale is not measurable
 SCALE_SPREAD_MIN = 0.01          # std of (close probe - wide probe) cosine over the shoot; under it the probe cannot tell sizes apart
 
 _memo = {}  # thumbnail path -> (mtime, measures): a thumbnail redrawn in place is measured again
@@ -151,5 +152,5 @@ def scale(c, g):
     why = ([f"the probe agrees with {agree:.0%} of captions"] if agree is not None and agree < SCALE_AGREE else []) + \
         ([f"the probe cannot tell shot sizes apart here (spread {spread:.3f})"] if spread < SCALE_SPREAD_MIN else [])
     note = "; ".join(why) or (f"checked against {len(capped)} captions" if agree is not None
-                              else f"not checked: fewer than {SCALE_MIN_CAPS} captions")
+                              else f"unchecked: fewer than {SCALE_MIN_CAPS} captions")
     return {"scale": out, "source": source, "agree": agree, "spread": spread, "measurable": not why, "note": note}

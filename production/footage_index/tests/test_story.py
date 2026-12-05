@@ -28,7 +28,7 @@ ORDER = {"shape": "order", "detail": {}}
 def lab(monkeypatch, tmp_path):
     """build(scenes, ...) makes a shoot under SH in a fresh database and returns (c, ids): ids[scene][take] is that take's
     shot ids. Every shot passes the gate: the vectors carry nothing on the gate's probe axes, and the sharpness and motion
-    percentiles are off. build.clip adds one more clip (a copy, a render)."""
+    percentiles are off. build.clip adds one more clip (a copy, a render, a proxy, a second camera's take)."""
     monkeypatch.setattr(embed, "text", tf.fake_text)
     monkeypatch.setattr(tf, "_dims", {})
     for k, v in {"_pv": {}, "_sharp": {}, "PROBE_CACHE": None, "SHARP_PCT": 0, "MOTION_PCT": 100}.items():
@@ -38,9 +38,13 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(edit, "TOOLKIT", str(tmp_path / "no-toolkit"))
     rng, count = np.random.default_rng(7), [0]
 
-    def clip(c, rel, mtime, vec, dur=10.0, shots=2, luma=0.5, state="original", motion=0.0, faces=0, face_max=0.0, caption=None):
-        prof = dict(camera="Cam", profile="V-Log", color_space="VG") if state == "original" else dict(camera="Render", profile="derived")
+    def clip(c, rel, mtime, vec, dur=10.0, shots=2, luma=0.5, state="original", motion=0.0, faces=0, face_max=0.0, caption=None,
+             captured=None):
+        prof = {"original": dict(camera="Cam", profile="V-Log", color_space="VG"), "second": dict(camera="Cam B", profile="Natural", color_space="709"),
+                "proxy": dict(camera="Cam", profile="proxy"), "graded": dict(camera="Render", profile="derived")}[state]
         cid, _ = store.upsert_clip(c, rel, rel, 1, int(mtime), fps=24, duration=dur, status="done", **prof)
+        if captured is not None:
+            store.set_clip(c, cid, captured_at=captured, captured_from="container")
         out = []
         for q in range(shots):
             count[0] += 1
@@ -55,10 +59,10 @@ def lab(monkeypatch, tmp_path):
                 store.set_caption(c, out[-1], caption, "test")
         return out
 
-    def build(scenes, takes=3, gap=600.0, copied=False, rel=lambda k: f"P{1000000 + k}.MOV", **kw):
+    def build(scenes, takes=3, gap=600.0, copied=False, stamped=False, rel=lambda k: f"P{1000000 + k}.MOV", **kw):
         """scenes: one dict per scene: vec (its picture), and optionally takes, day (weight on the DAY probe), size (a gate
         size probe to lean on) and anything clip takes. Takes run 5 s apart, scenes `gap` seconds apart; copied gives every
-        file a copy time instead (all within a minute, in no order)."""
+        file a copy time instead (all within a minute, in no order); stamped stores each take's capture time in the index."""
         c = store.connect(str(tmp_path / f"s{len(os.listdir(tmp_path))}.db"))
         t, k, ids = float(T0), 0, []
         for s in scenes:
@@ -69,7 +73,8 @@ def lab(monkeypatch, tmp_path):
             ids.append([])
             for _ in range(s.pop("takes", takes)):
                 k += 1
-                ids[-1].append(clip(c, f"{SH}/{rel(k)}", T0 + (k * 7) % 19 if copied else t + s.get("dur", 10.0), vec, **s))
+                ids[-1].append(clip(c, f"{SH}/{rel(k)}", T0 + (k * 7) % 19 if copied else t + s.get("dur", 10.0), vec,
+                                    captured=t if stamped else None, **s))
                 t += s.get("dur", 10.0) + 5.0
             t += gap
         c.commit()
@@ -86,7 +91,7 @@ def feat(sat=20.0, warm=0.0, contrast=40.0, cx=0.5, cy=0.5, conf=0.0, hue=None, 
             "coherence": 0.0, "cx": cx, "cy": cy, "weight_conf": conf, "empty": 0.0, "empty_side": 0.0}
 
 
-def scale_of(values, measurable=True, note="not checked: fewer than 10 captions"):
+def scale_of(values, measurable=True, note="unchecked: fewer than 10 captions"):
     """Shot scale, shaped like look.scale's return."""
     return {"scale": np.asarray(values, np.float64), "source": ["probe"] * len(values), "agree": None, "spread": 0.05,
             "measurable": measurable, "note": note}
@@ -100,8 +105,8 @@ def hand(g, ids, feats=None, scale=None, **kw):
 
 
 def read(c, ids, feats=None, scale=None, state=None, **kw):
-    """(g, F, S, scenes, info, shapes) for a built shoot."""
-    g = G.load(c, SH, state)
+    """(g, F, S, scenes, info, shapes) for a built shoot, through the pool story itself builds."""
+    g = story.Pool(c, SH, state)
     F, S = hand(g, ids, feats, scale, **kw)
     sc, info = story.scenes(g, F, S)
     return g, F, S, sc, info, story.shapes(g, sc, info, S)
@@ -126,9 +131,53 @@ def test_copy_times_fall_back_to_file_names(lab):
     # digit runs compare as numbers: card2 comes before card10, as it was shot
     assert [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 19)]
     c, ids = lab([place(k) for k in range(6)])
-    assert read(c, ids)[4]["clock"] == "capture"  # control: the same shoot with its own times
+    assert read(c, ids)[4]["clock"] == "file times"  # control: the same shoot with its own times
     c, ids = lab([place(k) for k in range(6)], state="graded")  # renders only: a render's time is when it was rendered
     assert read(c, ids)[4]["clock"] == "names"
+    c, ids = lab([place(k) for k in range(6)], state="graded", stamped=True)  # ... and so is the time in a render's container
+    assert read(c, ids)[4]["clock"] == "names"
+
+
+def test_a_stored_capture_time_is_the_clock(lab):
+    by_card = lambda k: f"card{(k * 7) % 19}/P{1000000 + k}.MOV"  # file names in no order either
+    c, ids = lab([place(k) for k in range(7)], copied=True, stamped=True, rel=by_card)  # copied files, capture times in the index
+    g, _, _, sc, info, sh = read(c, ids)
+    assert info["clock"] == "capture" and [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 22)]
+    assert [len(s["takes"]) for s in sc] == [3] * 7 and sc[0]["t0"] == T0 and sc[1]["t0"] - sc[0]["t1"] == 605.0  # gaps from it
+    assert not sh["day-arc"]["evidence"][0].startswith("untested: capture times")
+    assert story.scenes(G.load(c, SH), *hand(g, ids))[1]["clock"] == "names"  # a bare Gate holds no capture times
+    # CLOCK_TRUST of the takes is enough: two of twenty-one without one sit beside their neighbours by file name. P1000001
+    # (card7) goes right after card6's P1000009; P1000019 (card0, first by name) right before card1's P1000011
+    c.execute("UPDATE clips SET captured_at = NULL WHERE relpath LIKE '%P1000019.MOV' OR relpath LIKE '%P1000001.MOV'")
+    sc, info = read(c, ids)[3:5]
+    order = [t for s in sc for t in s["takes"]]
+    assert info["clock"] == "capture" and sorted(order) == [f"P{1000000 + k}" for k in range(1, 22)] and sc[0]["t0"] is not None
+    assert order.index("P1000001") == order.index("P1000009") + 1 and order.index("P1000019") == order.index("P1000011") - 1
+    c.execute("UPDATE clips SET captured_at = NULL WHERE relpath LIKE '%P100000_.MOV'")  # half of them gone: not a clock
+    assert read(c, ids)[4]["clock"] == "names"
+    # a proxy written by the camera carries the take's time; the original beside it has none
+    c, ids = lab([place(k) for k in range(6)], copied=True)
+    for k in range(1, 19):
+        lab.clip(c, f"{SH}/Proxy/P{1000000 + k}.mp4", T0 + 50, place((k - 1) // 3)["vec"], state="proxy", captured=T0 + 100.0 * k)
+    g, _, _, sc, info, _ = read(c, ids)
+    assert info["clock"] == "capture" and g.states == {"original:Cam/V-Log/VG": 36} and sc[0]["t0"] == T0 + 100.0
+
+
+def test_file_times_need_takes_that_do_not_overlap(lab):
+    """The fallback when the index holds no capture times. One camera cannot overlap itself; files copied in a session do."""
+    c, ids = lab([place(k) for k in range(10)])
+    stamp = lambda times: [c.execute("UPDATE clips SET mtime = ? WHERE relpath = ?", (int(t), f"{SH}/P{1000001 + k}.MOV"))
+                           for k, t in enumerate(times)]
+    assert read(c, ids)[4]["clock"] == "file times"
+    # a copy session about as long as the footage (30 takes of 10 s, one written every 6 s): the old span test passed it
+    stamp(T0 + 6 * k for k in range(30))
+    sc, info = read(c, ids)[3:5]
+    assert info["clock"] == "names" and all(s["t0"] is None for s in sc)
+    # one take of thirty that starts 2 s before the last one ended is under OVERLAP_MAX: still a clock
+    stamp(T0 + 20 * k - 12 * (k == 7) for k in range(30))
+    assert 1 / 29 < story.OVERLAP_MAX and read(c, ids)[4]["clock"] == "file times"
+    stamp(T0 + 20 * k - 12 * (k in (7, 19)) for k in range(30))  # two of them is over it
+    assert 2 / 29 >= story.OVERLAP_MAX and read(c, ids)[4]["clock"] == "names"
 
 
 def test_a_take_keeps_its_earliest_copys_time(lab):
@@ -140,7 +189,7 @@ def test_a_take_keeps_its_earliest_copys_time(lab):
     kept = [g.rows[i]["relpath"] for i in range(g.n) if g.ok[i] and g.take[i] == "P1000002"]
     assert kept and all("/backup/" in r for r in kept)
     sc, info = story.scenes(g, *hand(g, ids))
-    assert info["clock"] == "capture" and [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 13)]
+    assert info["clock"] == "file times" and [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 13)]
     assert sc[0]["takes"] == ["P1000001", "P1000002", "P1000003"] and sc[0]["t1"] - sc[0]["t0"] == 40.0
     # a graded render of every take, made a week later in the reverse order: the cut is drawn from the renders and the
     # clock still runs on the camera originals
@@ -150,7 +199,7 @@ def test_a_take_keeps_its_earliest_copys_time(lab):
     g = G.load(c, SH, state="graded")
     assert g.state == "graded" and all("/graded/" in g.rows[i]["relpath"] for i in np.flatnonzero(g.ok))
     sc, info = story.scenes(g, *hand(g, ids))
-    assert info["clock"] == "capture" and [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 13)]
+    assert info["clock"] == "file times" and [t for s in sc for t in s["takes"]] == [f"P{1000000 + k}" for k in range(1, 13)]
     assert len(sc) == 4 and sc[0]["t0"] == T0
 
 
@@ -174,9 +223,15 @@ def test_scenes_split_on_a_gap_and_on_a_change_of_picture(lab, monkeypatch):
     F[sc[0]["shots"][0]] = None
     words = story.scenes(g, F, S, caps)[0][0]
     assert words["words"] == {"setting": "a barn", "time_of_day": None, "light": "soft"} and words["sat"] == 20.0
-    # a pause under GAP_MIN_S never starts a scene
-    c, ids = lab([place(0), place(0)], takes=4, gap=60.0)
+    # a pause under GAP_MIN_S never starts a scene, though it is far over the shoot's median pause
+    c, ids = lab([place(0), place(0)], takes=4, gap=story.GAP_MIN_S - 10)
     assert len(read(c, ids)[3]) == 1
+    # the bar is the shoot's median, not an outlier test: of pauses spread over orders of magnitude (5 s inside a scene, then
+    # 6 minutes, an hour, a night, three days between them) every one over the median and GAP_MIN_S starts a scene
+    c, ids = lab([place(0)] * 5, takes=2, gap=0.0)
+    for k, t in enumerate(np.repeat(np.cumsum([0, 360, 3600, 50000, 260000]), 2) + np.tile([10, 25], 5)):
+        c.execute("UPDATE clips SET mtime = ? WHERE relpath = ?", (int(T0 + t), f"{SH}/P{1000001 + k}.MOV"))
+    assert [len(s["takes"]) for s in read(c, ids)[3]] == [2] * 5 and story.MAD_K == 0
     # a change of picture under EMB_MIN (the same place reframed) starts nothing, however far it stands out of a steady shoot
     c, ids = lab([place(0), {"vec": E[0] + 0.3 * E[5]}], takes=8, gap=0.0)
     assert [len(s["takes"]) for s in read(c, ids)[3]] == [16]
@@ -211,19 +266,20 @@ def test_small_scenes_merge_and_the_cap_holds(lab, monkeypatch):
 
 
 def test_a_recurring_picture_is_reported_as_a_thread(lab):
-    # the same framed picture (medium or closer) comes back in four of six scenes, once per scene, among other takes
-    scenes = [{"vec": E[10 * k], "takes": 2} for k in range(6)]
+    # the same framed picture (medium or closer) comes back four times among eight scenes of other takes. It is unlike the
+    # takes around it, so each time it joins the scene before it or the one after: four scenes either way
+    scenes = [{"vec": E[10 * k], "takes": 2} for k in range(8)]
     c, ids = lab(scenes)
-    for k in (0, 2, 3, 5):  # one more take inside each of those scenes' time (a scene starts every 630 s)
+    for k in (0, 2, 4, 6):  # one more take at the end of each of those scenes' time (a scene starts every 630 s)
         ids[k].append(lab.clip(c, f"{SH}/P{2000000 + k}.MOV", T0 + k * 630.0 + 40, E[200]))
     c.commit()
     g = G.load(c, SH)
-    back = {sid for k in (0, 2, 3, 5) for sid in ids[k][-1]}
+    back = {sid for k in (0, 2, 4, 6) for sid in ids[k][-1]}
     F, S = hand(g, ids)
     S["scale"] = np.array([0.5 if r["id"] in back else 0.0 for r in g.rows])
     sc, info = story.scenes(g, F, S)
-    assert len(sc) == 6
-    assert info["thread"]["scenes"] == 4 and info["thread"]["of"] == 6 and set(info["thread"]["shots"]) <= back
+    assert len(sc) == 8
+    assert info["thread"]["scenes"] == 4 and info["thread"]["of"] == 8 and set(info["thread"]["shots"]) <= back
     S["scale"] = np.zeros(g.n)  # the same takes framed wide are places, not a recurring picture
     assert story.scenes(g, F, S)[1]["thread"] is None
 
@@ -253,6 +309,11 @@ def test_planted_approach(lab):
     sh = read(c, ids, scale=wide_to_close)[5]
     assert tops(sh, "approach") and sh["approach"]["detail"] == {"direction": "approach"} and sh["approach"]["strength"] > 0.9
     assert "wide to close" in sh["approach"]["evidence"][0]
+    # under look.SCALE_MIN_CAPS captions the probe went unchecked, and the evidence says so
+    assert sh["approach"]["evidence"][0].endswith(" Shot scale is unchecked here: too few captions to test the size probe against.")
+    g, F, S, sc, info, _ = read(c, ids, scale=wide_to_close)
+    checked = story.shapes(g, sc, info, {**S, "agree": 0.9, "note": "checked against 40 captions"})["approach"]
+    assert checked["strength"] == sh["approach"]["strength"] and "unchecked" not in checked["evidence"][0]
     sh = read(c, ids, scale=wide_to_close[::-1])[5]
     assert tops(sh, "approach") and sh["approach"]["detail"] == {"direction": "withdrawal"}
     assert "close to wide" in sh["approach"]["evidence"][0]
@@ -331,6 +392,9 @@ def test_return_and_parallel_are_built_not_found(lab):
     r = sh["return"]
     assert r["kind"] == "built" and r["p"] is None and r["strength"] >= story.BUILT_MIN and r["detail"] == {"open": 1, "close": 6}
     assert r["evidence"][0].startswith("scene 6 looks like scene 1 (cosine 0.9")
+    # a scene as like the first as two scenes of one shoot usually are (cosine 0.80) is under RETURN_COS: no return
+    c, ids = lab([place(0), place(1), place(2), place(3), place(4), {"vec": E[0] + 0.75 * E[77]}])
+    assert 0.75 < 0.80 < story.RETURN_COS and read(c, ids)[5]["return"]["strength"] == 0
     assert r["evidence"][0].endswith("This is a picture that comes back, not an order the day had.")
     assert all(sh[k]["strength"] == 0 for k in story.FOUND) and sh["parallel"]["strength"] < story.BUILT_MIN
     c, ids = lab([place(0), place(1), {"vec": E[0] + 0.2 * E[77]}, place(3), place(4), place(5)])  # it comes back too soon
@@ -401,7 +465,9 @@ def test_structureless_shoots_rarely_find_a_story():
     """NULL B: shoots with no structure, all four order tests run on each; a found shape is a false alarm. The bar is one
     alarm in twenty shoots (the 5 percent the four tests share). Seeds 0 to 199 alone give 11 alarms, one over that bar for
     200; the count is too noisy at 200 to sit on a bar at the rate itself (3.3 percent measured over seeds 0 to 1999), so
-    this runs 400 at the same rate."""
+    this runs 400 at the same rate: 17 shoots of the 400 raise an alarm. The constants moved after the first real shoots
+    (the scene split, the clock, tone, return, thread, the duplicate bar) are not read by the four order tests, so the
+    count did not move with them."""
     alarms = []
     for seed in range(400):
         g, sc = structureless(seed)
@@ -430,6 +496,9 @@ def test_mode_is_deterministic_and_sets_slot_seconds(lab):
     assert story.mode(g, F) == m and "0% of shots moving" in m["evidence"][0] and "30.0 s" in m["evidence"][0]
     assert "warmth 12.0" in m["evidence"][1] and json.dumps(m)
     assert story.mode(g, hand(g, ids, feats=[{"warm": 12.0, "sat": 4.0}] * 4)[0])["tone"] == "plain"  # warm and grey is not a warm tone
+    assert story.mode(g, hand(g, ids, feats=[{"warm": 10.0, "sat": 20.0}] * 4)[0])["tone"] == "plain"  # sunlit foliage reads this warm
+    # ordinary overcast daylight (contrast 70, colour 6) is not stark: SAT_LOW is under it
+    assert story.mode(g, hand(g, ids, feats=[{"contrast": 70.0, "sat": 6.0}] * 4)[0])["tone"] == "plain"
     c, ids = lab([place(k) for k in range(4)], dur=3.0, shots=1, motion=0.5)  # short takes, everything moving, hard and grey
     g = G.load(c, SH)
     m = story.mode(g, hand(g, ids, feats=[{"contrast": 70.0, "sat": 4.0}] * 4)[0])
@@ -473,6 +542,15 @@ def test_jump_cut_scores_zero():
     assert story.join(0, 1, like, F, scale_of([0.5, 1.0]), False) > 0.5    # a step of scale on the like picture is a cut-in
     assert story.join(0, 1, pair(cos=edit.MAX_COS - 0.05), F, scale_of([0.5, 0.5]), False) > 0  # an unlike picture at one scale
     assert story.join(0, 1, pair(takes=("a", "a")), F, scale_of([0.0, 0.5]), True) == 0.0       # two shots of one take
+
+
+def test_a_near_copy_scores_zero_whatever_its_scale():
+    F = [feat(), feat()]
+    for S in (scale_of([0.5, 1.0]), scale_of([0.0, 1.0]), scale_of([0.5, 0.5]), scale_of([0.0, 0.5], measurable=False)):
+        assert story.join(0, 1, pair(cos=story.DUP_COS), F, S, False) == story.join(0, 1, pair(cos=0.96), F, S, True) == 0.0
+    # just under the bar a step of scale is still a cut-in (the jump-cut rule alone, as before)
+    assert edit.MAX_COS < 0.86 < story.DUP_COS and story.join(0, 1, pair(cos=0.86), F, scale_of([0.5, 1.0]), False) > 0.5
+    assert story.join(0, 1, pair(cos=0.86), F, scale_of([0.5, 0.5]), False) == 0.0
 
 
 def test_contrast_needs_a_boundary_and_a_held_axis():
@@ -573,6 +651,28 @@ def test_order_uses_no_take_twice(lab, monkeypatch):
         story.order(g, story.scenes(g, F, S)[0], F, S, ORDER)
 
 
+def test_a_one_scene_shoot_is_still_laid_in_order(lab):
+    c, ids = lab([place(0)], takes=7)  # one place, no pause: one scene of seven takes
+    g = G.load(c, SH)
+    F, S = hand(g, ids)
+    sc, _ = story.scenes(g, F, S)
+    assert len(sc) == 1 and story.POOL_K == 3
+    picks = story.order(g, sc, F, S, ORDER)  # three takes a scene cannot fill MIN_SLOTS: the scene offers more
+    assert len(picks) == 7 and len({g.take[p["i"]] for p in picks}) == 7 and [p["scene"] for p in picks] == [1] * 7
+    assert len(story.order(g, sc, F, S, ORDER, n=5)) == 5
+    res = story.find(c, SH)
+    assert [(o["shape"], len(o["picks"])) for o in res["options"]] == [("order", 7)] and res["skipped"] == []
+    # two scenes of five takes fill eight slots with four takes a scene, and no more than they need
+    c, ids = lab([place(0), place(1)], takes=5)
+    g = G.load(c, SH)
+    F, S = hand(g, ids)
+    sc, _ = story.scenes(g, F, S)
+    assert [p["scene"] for p in story.order(g, sc, F, S, ORDER)] == [1] * 4 + [2] * 4
+    # under MIN_SLOTS usable takes there is still nothing to lay
+    c, ids = lab([place(0)], takes=3, shots=4)
+    assert story.find(c, SH)["skipped"] == ["order: 3 take(s) long enough in 1 scene(s) for 8 slot(s); an order needs 4 or more"]
+
+
 # ---- find and plan, end to end ----
 
 def test_find_writes_sheets_and_json(lab):
@@ -585,15 +685,17 @@ def test_find_writes_sheets_and_json(lab):
     with open(os.path.join(d, "story.json")) as f:
         assert json.load(f) == res  # every value a plain JSON type, and the file is the return value
     assert res["dir"] == d and res["story"] == 1 and res["prefix"] == SH + "/" and res["state"] == "original:Cam/V-Log/VG"
-    assert res["clock"] == "capture" and res["gated"] == 54 and res["dropped"] == {} and res["skipped"] == [] and res["note"] is None
+    assert res["clock"] == "file times" and res["gated"] == 54 and res["dropped"] == {} and res["note"] is None
+    assert res["states"] == {"original:Cam/V-Log/VG": 54}  # the gated shots each colour state gave
     assert set(res["scale"]) == {"agree", "measurable", "note"} and res["mode"]["name"] == "quiet-plain"
     assert res["found"] is True
-    assert [(o["letter"], o["shape"], o["kind"]) for o in res["options"]] == [("A", "journey", "found"), ("B", "order", "order")]
-    a, b = res["options"]
-    assert a["strength"] == res["shapes"]["journey"]["strength"] > 0 and b["strength"] == 0
+    # a journey and the shoot in order share a spine and lay the same eight shots: one cut, offered once, under the stronger name
+    assert [(o["letter"], o["shape"], o["kind"]) for o in res["options"]] == [("A", "journey", "found")]
+    assert res["skipped"] == ["order: same cut as A"]
+    a, = res["options"]
+    assert a["strength"] == res["shapes"]["journey"]["strength"] > 0
     assert a["line"] == "The pictures change steadily from the first scene to the last across 9 scenes."
-    assert b["line"] == "The shoot in order, with the best joins."
-    assert sorted(os.listdir(d)) == ["option-A.jpg", "option-B.jpg"] + [f"scene-{n:02d}.jpg" for n in range(1, 10)] + ["story.json"]
+    assert sorted(os.listdir(d)) == ["option-A.jpg"] + [f"scene-{n:02d}.jpg" for n in range(1, 10)] + ["story.json"]
     assert a["sheet"] == os.path.join(d, "option-A.jpg") and Image.open(a["sheet"]).size == (8 * 192, 108)
     # shot ids are database ids, never the gate's row indices (which start at 0)
     every = [sid for scene in ids for take in scene for sid in take]
@@ -605,6 +707,92 @@ def test_find_writes_sheets_and_json(lab):
     few = story.find(c, SH)
     assert few["found"] is False and few["scenes"] == [] and few["options"] == [] and few["note"].startswith("8 shot(s) passed the gate")
     assert sorted(os.listdir(d)) == ["story.json"]
+    # a prefix no clip is under: an error that says so, and no folder
+    with pytest.raises(ValueError, match="^no clip in the index is under Shoots/harvest-night/$"):
+        story.find(c, "Shoots/harvest-night")
+    with pytest.raises(ValueError, match="no clip in the index is under"):
+        story.plan(c, "Shoots/harvest-night", "A")
+    assert os.listdir(edit.EDITS) == ["harvest-day-story"]
+
+
+def fake_absheet(paths, out, title=None):
+    """Seals a key as rpstills.absheet does."""
+    labels = {k: {"source": os.path.abspath(p)} for k, p in zip("ABCDE", paths)}
+    os.makedirs(out + ".key", exist_ok=True)
+    with open(out + ".key/key.json", "w") as f:
+        json.dump({"labels": labels}, f)
+    return {"labels": labels}
+
+
+def test_a_cut_draws_on_every_camera_original_state(lab, monkeypatch):
+    both = {"original:Cam/V-Log/VG": 30, "original:Cam B/Natural/709": 24}
+    c, ids = lab([{**drift(k), "state": ("original", "second")[k % 2]} for k in range(9)])  # two cameras, scene about
+    one = G.load(c, SH)
+    assert one.state == "original:Cam/V-Log/VG" and int(one.ok.sum()) == 30 and one.summary()["rejects"] == {"other_state": 24}  # a gate keeps one
+    P = story.Pool(c, SH)
+    assert P.states == both and P.state == "mixed" and int(P.ok.sum()) == 54 and P.summary()["rejects"] == {}
+    assert all(P.gate(i).state == P.state_of[i] == G.state_key(P.rows[i]) for i in range(P.n))  # each row by its own state's gate
+    for k, g in P.gates.items():  # ... and scored against that state's own statistics
+        m = P.state_of == k
+        assert np.array_equal(P.base[m], g.base[m]) and np.array_equal(P.zt(story.DAY)[m], g.zt(story.DAY)[m])
+    res = story.find(c, SH)
+    assert res["state"] == "mixed" and res["states"] == both and res["gated"] == 54 and len(res["scenes"]) == 9
+    assert res["options"][0]["shape"] == "journey"
+    fills, d, _ = story.plan(c, SH, "A", trim_mode="centre")
+    assert fills["state"] == "mixed" and {s["state"] for s in fills["slots"]} == set(both) and len(fills["slots"]) == 8
+    by_cam = {s["relpath"]: s["state"] for s in fills["slots"]}
+    assert all(G.state_key(c.execute("SELECT camera, profile, color_space FROM clips WHERE relpath = ?", (rel,)).fetchone()) == st
+               for rel, st in by_cam.items())
+    short, _, _ = story.plan(c, SH, "A", n=4, trim_mode="centre")  # "mixed" is about the cut: one that uses one state names it
+    used = {s["state"] for s in short["slots"]}
+    assert short["state"] == ("mixed" if len(used) > 1 else used.pop())
+    # a named state is that state alone, as before
+    alone = story.find(c, SH, "original:Cam B/Natural/709")
+    assert alone["state"] == "original:Cam B/Natural/709" and alone["states"] == {"original:Cam B/Natural/709": 24}
+    assert alone["dropped"] == {"other_state": 30}
+    with pytest.raises(ValueError, match="no colour state 'original:nobody'"):
+        story.find(c, SH, "original:nobody")
+    # a mixed plan still swaps: the candidates come from the gate's own choice of state
+    story.plan(c, SH, "A", trim_mode="centre")
+    monkeypatch.setattr(edit, "_absheet", fake_absheet)
+    offer = edit.swap(c, edit.get_method(os.path.join(d, "method.json")), SH, 2)
+    assert len(offer["letters"]) >= 2
+
+
+def test_a_take_is_drawn_once_and_a_proxy_only_when_it_has_no_original(lab):
+    c, ids = lab([place(k) for k in range(4)])  # twelve takes, two shots each
+    for k in range(1, 13):  # the camera's own proxy of every take, sampled more densely
+        lab.clip(c, f"{SH}/Proxy/P{1000000 + k}.mp4", T0 + 5000 + k, place((k - 1) // 3)["vec"], state="proxy", shots=3)
+    lone = lab.clip(c, f"{SH}/Proxy/P1000099.mp4", T0 + 9000, place(3)["vec"], state="proxy")  # a take whose original is not indexed
+    c.commit()
+    assert G.load(c, SH).state == "proxy"  # one gate takes the state with the most shots: the proxies, over the originals
+    P = story.Pool(c, SH)
+    assert P.states == {"original:Cam/V-Log/VG": 24, "proxy": 2} and P.summary()["rejects"] == {"other_state": 36}
+    kept = {P.rows[i]["id"] for i in np.flatnonzero(P.ok)}
+    assert kept == {sid for scene in ids for take in scene for sid in take} | set(lone)
+    takes = [P.take[i] for i in np.flatnonzero(P.ok)]
+    assert len(set(takes)) == 13 and all(takes.count(t) == 2 for t in set(takes))  # one copy of each take
+    # the same take shot by two original states (an external recorder beside the camera): the larger state's copy
+    lab.clip(c, f"{SH}/recorder/P1000001.MOV", T0 + 10, place(0)["vec"], state="second")
+    c.commit()
+    P = story.Pool(c, SH)
+    assert P.states == {"original:Cam/V-Log/VG": 24, "proxy": 2} and "original:Cam B/Natural/709" not in P.gates
+    # renders only: they are all there is, so they are the population
+    c, ids = lab([place(k) for k in range(4)], state="graded")
+    assert story.Pool(c, SH).states == {"graded": 24}
+
+
+def test_find_reads_a_database_that_predates_the_capture_columns(lab):
+    c, ids = lab([drift(k) for k in range(9)], stamped=True)
+    assert story.find(c, SH)["clock"] == "capture"
+    path = c.execute("PRAGMA database_list").fetchone()[2]
+    c.execute("ALTER TABLE clips DROP COLUMN captured_at")
+    c.execute("ALTER TABLE clips DROP COLUMN captured_from")
+    c.commit(); c.close()
+    ro = store.connect(path, readonly=True)  # opened as it is: no column is added
+    res = story.find(ro, SH)
+    assert res["clock"] == "file times" and len(res["scenes"]) == 9 and res["options"][0]["shape"] == "journey"
+    assert "captured_at" not in {r[1] for r in ro.execute("PRAGMA table_info(clips)")}
 
 
 def planned(lab):
@@ -671,8 +859,10 @@ def test_story_plan_validates_and_writes_a_manifest(lab):
 
 def test_plan_refuses_an_option_not_offered(lab):
     c, ids = lab([drift(k) for k in range(9)])
-    with pytest.raises(ValueError, match=r"^no story option 'return' for Shoots/harvest-day/; offered: A journey, B order$"):
+    with pytest.raises(ValueError, match=r"^no story option 'return' for Shoots/harvest-day/; offered: A journey$"):
         story.plan(c, SH, "return", trim_mode="centre")
+    with pytest.raises(ValueError, match="no story option 'order'"):  # the same cut as A, so not an option of its own
+        story.plan(c, SH, "order", trim_mode="centre")
     with pytest.raises(ValueError, match="no story option 'C'"):
         story.plan(c, SH, "C", trim_mode="centre")
     assert os.listdir(edit.EDITS) == ["harvest-day-story"]  # the analysis folder only: no plan folder was written
@@ -687,14 +877,7 @@ def test_swap_takes_a_story_plan_by_its_method_path(lab, monkeypatch):
     m = edit.get_method(os.path.join(d, "method.json"))  # the generated method is in no methods folder: it is named by its path
     assert m["id"] == "story-journey"
 
-    def absheet(paths, out, title=None):  # seals a key as rpstills.absheet does
-        labels = {k: {"source": os.path.abspath(p)} for k, p in zip("ABCDE", paths)}
-        os.makedirs(out + ".key", exist_ok=True)
-        with open(out + ".key/key.json", "w") as f:
-            json.dump({"labels": labels}, f)
-        return {"labels": labels}
-
-    monkeypatch.setattr(edit, "_absheet", absheet)
+    monkeypatch.setattr(edit, "_absheet", fake_absheet)
     offer = edit.swap(c, m, SH, 3)
     assert offer["sheet"] == os.path.join(d, "swap-3", "sheet.jpg") and len(offer["letters"]) >= 2
     out = edit.swap(c, m, SH, 3, "A", trim_mode="centre")
@@ -728,13 +911,14 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     from footage_index import __main__ as cli
     c, ids = lab([drift(k) for k in range(9)])
     few, _ = lab([place(0), place(1)], takes=2)  # a second shoot, too small to test (built first: lab opens its own database)
+    two, _ = lab([{**drift(k), "state": ("original", "second")[k % 2]} for k in range(9)])  # a third, shot on two cameras
     db, asked = [c], []
     monkeypatch.setattr(store, "connect", lambda *a, **k: asked.append(k) or db[0])
     d = edit.out_dir("story", SH)
     cli.main(["story", SH])
     out = capsys.readouterr().out
     assert asked == [{"readonly": True}]  # finding only reads, so it is safe beside a running indexer
-    assert out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), clock capture, 9 scenes\n")
+    assert out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), clock file times, 9 scenes\n")
     assert "  scene  1: 3 takes, 6 shots; wide " in out and "  scene  9: 3 takes" in out
     with open(os.path.join(d, "story.json")) as f:
         res = json.load(f)
@@ -743,8 +927,8 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     assert "mode quiet-plain, 3.5 s a slot: " in out
     a = res["options"][0]
     assert f"A. journey        found {a['strength']:.2f}  The pictures change steadily from the first scene to the last across 9 scenes.\n" in out
-    assert "B. order          order 0.00  The shoot in order, with the best joins.\n" in out
-    assert os.path.join(d, "option-A.jpg") in out and out.rstrip().endswith(f"2 option(s); sheets and story.json in {d}; plan one with --pick LETTER")
+    assert "not offered: order: same cut as A\n" in out and "B. " not in out
+    assert os.path.join(d, "option-A.jpg") in out and out.rstrip().endswith(f"1 option(s); sheets and story.json in {d}; plan one with --pick LETTER")
     assert '"story": 1' not in out  # the JSON is asked for
     cli.main(["story", SH, "--json", "--state", "original:Cam/V-Log/VG"])
     out = capsys.readouterr().out
@@ -752,7 +936,7 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     # a pick that is not offered: the message, a non-zero exit and no plan folder
     with pytest.raises(SystemExit) as e:
         cli.main(["story", SH, "--pick", "return", "--trim", "centre"])
-    assert e.value.code == "no story option 'return' for Shoots/harvest-day/; offered: A journey, B order"  # a string exits 1, on stderr
+    assert e.value.code == "no story option 'return' for Shoots/harvest-day/; offered: A journey"  # a string exits 1, on stderr
     assert os.listdir(edit.EDITS) == ["harvest-day-story"] and capsys.readouterr().out == ""
     # a letter plans that option, with the caller's slots, music and trim
     cli.main(["story", SH, "--pick", "a", "--slots", "5", "--music", "/music/track.wav", "--trim", "centre"])
@@ -771,3 +955,11 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     out = capsys.readouterr().out
     assert out == (f"Shoots/harvest-day/: 8 shots pass the gate (colour state original:Cam/V-Log/VG)\n"
                    f"8 shot(s) passed the gate; a story needs 12 or more\n0 option(s); sheets and story.json in {d}\n")
+    with pytest.raises(SystemExit) as e:  # a prefix that matches no clip
+        cli.main(["story", "Shoots/harvest-night"])
+    assert e.value.code == "no clip in the index is under Shoots/harvest-night/"
+    # two cameras: the first line says how many shots each colour state gave
+    db[0] = two
+    cli.main(["story", SH])
+    assert capsys.readouterr().out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour states: original:Cam/V-Log/VG 30, "
+                                              "original:Cam B/Natural/709 24), clock file times, 9 scenes\n")

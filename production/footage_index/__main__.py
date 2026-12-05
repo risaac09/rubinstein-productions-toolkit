@@ -2,6 +2,7 @@
 
   python -m footage_index [--root DIR] index [--limit N] [--only PREFIX] [--lanes 6] [--retry-errors] [--card PATH]
   python -m footage_index rekey   [--apply]        # clip keys from the card records; dry run unless --apply
+  python -m footage_index capture-times [--prefix P] [--apply]   # fill clips.captured_at from the files; dry run unless --apply
   python -m footage_index cameras                  # JSON: camera strings per card folder, writes nothing
   python -m footage_index embed   [--batch 32]
   python -m footage_index caption [--limit N] [--prefix PREFIX [--redo]]   # --redo replaces the captions under PREFIX: back the db up first
@@ -25,7 +26,7 @@
   python -m footage_index slots-sheet METHOD Shoots/river-walk [--state NAME]   # a lettered sheet per slot (10 slots or fewer)
   python -m footage_index compose     METHOD Shoots/river-walk PICKS.json       # {"1": "B", "2": "A"}: slot to letter
   python -m footage_index slots-sheet|compose|plan --swap ... [--variant v2 | --plan-dir PATH]   # act on a variants plan
-  python -m footage_index story   Shoots/harvest-day [--state NAME] [--json]   # scenes, six story shapes, a mode, lettered options
+  python -m footage_index story   Shoots/harvest-day [--state NAME] [--json]   # scenes, six story shapes, a mode, lettered options (every camera-original state unless --state)
   python -m footage_index story   Shoots/harvest-day --pick LETTER|SHAPE [--slots 8] [--music PATH] [--state NAME] [--trim motion|centre]
 """
 import argparse
@@ -320,6 +321,64 @@ def cmd_rekey(a):
         _restore(bak, store.DB)
         sys.exit(f"counts moved, restored {bak}")
     print(f"rekey: {len(plan)} clip key(s) updated, counts equal")
+
+
+def cmd_capture_times(a):
+    """Fill clips.captured_at and captured_from (sample.capture_time) for the clips that have none and whose file can be
+    reached. Dry run unless --apply: it prints the counts by source and writes nothing. --apply backs the db up first,
+    writes only those two columns, and restores the copy if the row counts of clips, shots or captions move. A second run
+    finds nothing left to write (a file that gave no time is read again and still gives none)."""
+    c = store.connect(readonly=not a.apply)
+    try:
+        _capture_times(a, c)
+    finally:  # closed on every path: a connection left open holds the WAL a later restore would replace
+        c.close()
+
+
+def _capture_times(a, c):
+    from . import sample, search
+    prefix = search.shoot_prefix(a.prefix, c) if a.prefix else ""
+    have = store.capture_times(c, prefix)
+    todo = [(r["id"], p) for r in c.execute("SELECT id, relpath FROM clips WHERE substr(relpath, 1, ?) = ? ORDER BY id",
+                                            (len(prefix), prefix)).fetchall()
+            if r["id"] not in have and (p := _abspath_of(r["relpath"])) and os.path.exists(p)]
+    total = c.execute("SELECT count(*) FROM clips WHERE substr(relpath, 1, ?) = ?", (len(prefix), prefix)).fetchone()[0]
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda x: sample.capture_time(x[1]), todo))
+    plan = [(t, src, cid) for (cid, _p), (t, src) in zip(todo, got) if t is not None]
+    by = {src: sum(1 for _t, s_, _c in plan if s_ == src) for src in ("container", "name")}
+    print(json.dumps({"clips": total, "already_set": len(have), "unreachable": total - len(have) - len(todo), **by,
+                      "no_time_in_file": len(todo) - len(plan), "applied": bool(a.apply and plan)}, indent=1))
+    if not a.apply:
+        print("dry run: nothing written; --apply to write")
+        return
+    if not plan:
+        print("capture-times: nothing to write")
+        return
+    bak = f"{store.DB}.bak-capture-times-{a.date}"
+    if os.path.exists(bak):
+        sys.exit(f"{bak} exists; move it aside first")
+    count = lambda: {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("clips", "shots", "captions")}
+    before = count()
+    dst = sqlite3.connect(bak)
+    with contextlib.closing(sqlite3.connect(store.DB)) as src:  # closed now: left to gc, it checkpoints its WAL onto a restore
+        src.backup(dst)
+    dst.close()
+    print(f"backup {bak}\nbefore {before}")
+    try:
+        c.executemany("UPDATE clips SET captured_at=?, captured_from=? WHERE id=? AND captured_at IS NULL", plan)
+        c.commit()
+        after = count()
+    except BaseException:  # Ctrl-C too: a half-applied run goes back to the backup
+        c.close()
+        _restore(bak, store.DB)
+        raise
+    print(f"after  {after}")
+    if after != before:
+        c.close()
+        _restore(bak, store.DB)
+        sys.exit(f"counts moved, restored {bak}")
+    print(f"capture-times: {len(plan)} clip(s) updated, counts equal")
 
 
 def _stretch(thumb, width, height):
@@ -699,7 +758,8 @@ def cmd_story(a):
         return _print_fills(*story.plan(store.connect(), a.prefix, a.pick, n=a.slots, music=a.music, state=a.state,
                                         trim_mode=a.trim))
     r = story.find(store.connect(readonly=True), a.prefix, a.state)
-    print(f"{r['prefix']}: {r['gated']} shots pass the gate (colour state {r['state']})"
+    states = ", ".join(f"{k} {n}" for k, n in r["states"].items())
+    print(f"{r['prefix']}: {r['gated']} shots pass the gate ({'colour states: ' + states if len(r['states']) > 1 else 'colour state ' + str(r['state'])})"
           + (f", clock {r['clock']}, {len(r['scenes'])} scenes" if r["clock"] else ""))
     if r["note"]:
         print(r["note"])
@@ -751,6 +811,7 @@ def main(argv=None):
     s = sub.add_parser("refresh-squeeze"); s.add_argument("--apply", action="store_true"); s.add_argument("--lanes", type=int, default=4)
     s.add_argument("--backup", default=store.DB + ".bak-refresh-squeeze")
     s = sub.add_parser("rekey"); s.add_argument("--apply", action="store_true"); s.add_argument("--date", default=datetime.date.today().isoformat())
+    s = sub.add_parser("capture-times"); s.add_argument("--prefix"); s.add_argument("--apply", action="store_true"); s.add_argument("--date", default=datetime.date.today().isoformat())
     s = sub.add_parser("migrate"); s.add_argument("--date", default=datetime.date.today().isoformat())
     s = sub.add_parser("shoot"); s.add_argument("prefix"); s.add_argument("--refresh", action="store_true"); s.add_argument("--json", action="store_true")
     s = sub.add_parser("methods"); s.add_argument("prefix"); s.add_argument("--sheet")
@@ -786,7 +847,7 @@ def main(argv=None):
         print(json.dumps(store.stats(store.connect()), indent=1))
     else:
         try:
-            {"index": cmd_index, "embed": cmd_embed, "caption": cmd_caption, "recaption-fts": cmd_recaption_fts, "migrate": cmd_migrate, "rekey": cmd_rekey, "refresh-squeeze": cmd_refresh_squeeze, "cameras": cmd_cameras, "find": cmd_find, "speech": cmd_speech, "say": cmd_say,
+            {"index": cmd_index, "embed": cmd_embed, "caption": cmd_caption, "recaption-fts": cmd_recaption_fts, "migrate": cmd_migrate, "rekey": cmd_rekey, "capture-times": cmd_capture_times, "refresh-squeeze": cmd_refresh_squeeze, "cameras": cmd_cameras, "find": cmd_find, "speech": cmd_speech, "say": cmd_say,
              "shoot": cmd_shoot, "methods": cmd_methods, "plan": cmd_plan, "gate": cmd_gate, "check": cmd_check, "sheet": cmd_sheet,
              "slots-sheet": cmd_slots_sheet, "compose": cmd_compose, "story": cmd_story}[a.cmd](a)
         except ValueError as e:

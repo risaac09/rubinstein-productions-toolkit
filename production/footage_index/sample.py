@@ -1,7 +1,11 @@
 """Per-clip pass: metadata from rpresolve.detect, keyframe thumbnails (log footage shown
 through a colour-space transform to Rec.709), a motion cue and face counts. Read-only on the footage."""
+import calendar
+import datetime
+import json
 import math
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -21,6 +25,67 @@ STEP_S, MIN_N, MAX_N = 4.0, 3, 40
 _CST_LOCK = threading.Lock()
 # detect profile -> lutlab cst space; anything else is shown as decoded
 LOG_SPACES = {"V-Log": "vlog", "Film Gen 5": "bmdfilm5", "LogC3": "logc3", "LogC4": "logc4"}  # substring of detect's profile
+
+
+# A capture time written in a file name, where a camera writes one. Both forms were read beside their own container
+# times on real files: an action camera's DJI_YYYYMMDDHHMMSS_nnnn (the name led the container by one second), and a
+# cinema camera's roll_MMDDHHMM_clip (gate.TAKE_ID's second form; no year, no seconds; the container's time fell in the
+# name's minute). Both are the camera's wall clock with no zone: on those files the container sat a whole number of hours
+# away. The P1234567 and IMG_1234 forms of gate.TAKE_ID are counters and carry no time.
+NAME_FULL = re.compile(r"DJI_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_")
+NAME_NO_YEAR = re.compile(r"A\d{3}_(\d{2})(\d{2})(\d{2})(\d{2})_C\d{3}", re.I)
+EPOCH_MIN = 946684800   # 2000-01-01: a container time before it is a camera clock that was never set
+
+
+def name_time(name, mtime=None):
+    """Seconds since the epoch from a time in a file name, read as UTC (the name carries no zone), or None. A name with no
+    year takes the year of the file's mtime, or the year before when that would put the take more than a day after the
+    file was last written (a December take copied in January); with no mtime it gives None."""
+    try:
+        if m := NAME_FULL.search(name):
+            return float(calendar.timegm(tuple(map(int, m.groups()))))
+        if (m := NAME_NO_YEAR.search(name)) and mtime:
+            year = datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).year
+            t = calendar.timegm((year, *map(int, m.groups()), 0))
+            return float(t if t <= mtime + 86400 else calendar.timegm((year - 1, *map(int, m.groups()), 0)))
+    except (ValueError, OverflowError):  # digits that are no date
+        pass
+    return None
+
+
+def capture_time(path):
+    """(seconds since the epoch, "container" | "name") for when a take started, as its camera recorded it; (None, None)
+    when neither the container nor the file name says. Read-only."""
+    # creation_time in the format tags, then in the first stream that has one. Checked with ffprobe on six files from four
+    # cameras (an action camera's MP4, three MOV files from mirrorless bodies, a cinema camera's raw file and its in-camera
+    # proxy): all six carry the tag in the format tags and again in every stream, with one value; on none is it the file's
+    # mtime (their copies were days later). On the action camera and the cinema camera it is the START of the take: it
+    # sits within a second of the time in the file name and, on the cinema camera, on the seconds of the time-of-day
+    # timecode. On the mirrorless files nothing else in the file says start or end, so that is not verified there. ffprobe
+    # reads the raw file's container although ffmpeg cannot decode its picture, so a raw file falls to its name only when
+    # ffprobe fails. The stream tag never differed from the format tag; it is read for a container that has only that.
+    # shortcut: a name's time is the camera's wall clock and a container's is UTC, so two cameras read from different
+    # sources can sit hours apart; store the camera's zone when a shoot mixes the two (captured_from says which was read)
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time:stream_tags=creation_time",
+                              "-of", "json", "file:" + path], capture_output=True, text=True, timeout=120).stdout
+        d = json.loads(out or "{}")
+        for tags in [d.get("format") or {}, *(d.get("streams") or [])]:
+            stamp = (tags.get("tags") or {}).get("creation_time")
+            if stamp:
+                t = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                t = (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+                if t >= EPOCH_MIN:
+                    return float(t), "container"
+                break
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    t = name_time(os.path.basename(path), mtime)
+    return (t, "name") if t is not None else (None, None)
 
 
 def sample_times(duration):
@@ -215,7 +280,7 @@ def process(root, relpath, cid):
         s["faces"] = None if b is None else len(b)
         s["face_max"] = max((x["w"] * x["h"] for x in b), default=0.0) if b else (None if b is None else 0.0)
     clip_meta = {"camera": d.get("camera"), "profile": profile or None, "color_space": d.get("input_color_space"),
-                 **meta}
+                 **meta, **dict(zip(("captured_at", "captured_from"), capture_time(path)))}
     if not shots:  # both decode routes failed at every keyframe: the caller names it undecodable, with the last reason
         clip_meta["undecodable"] = why[-1] if why else "no frames"
     return clip_meta, shots

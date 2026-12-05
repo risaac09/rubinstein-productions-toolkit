@@ -158,7 +158,7 @@ def test_scale_caption_then_face_then_probe(lot):
     # too few captions: the probe goes unchecked and is still taken at its word
     c, g, _ = lot([_shot("wide")] * 6 + [_shot("close", "close-up")] * 6)
     S = look.scale(c, g)
-    assert S["agree"] is None and S["measurable"] is True and S["note"] == "not checked: fewer than 10 captions"
+    assert S["agree"] is None and S["measurable"] is True and S["note"] == "unchecked: fewer than 10 captions"
 
 
 def test_scale_not_measurable_when_probe_disagrees_with_captions(lot):
@@ -166,6 +166,10 @@ def test_scale_not_measurable_when_probe_disagrees_with_captions(lot):
     S = look.scale(c, g)
     assert S["agree"] == 0 and S["measurable"] is False and S["note"] == "the probe agrees with 0% of captions"
     assert set(S["source"]) == {"caption"} and sorted(S["scale"]) == [0.0] * 6 + [1.0] * 6   # the captions still answer
+    # half right is no better than calling every shot wide: SCALE_AGREE is over it
+    c, g, _ = lot([_shot("wide", "wide")] * 6 + [_shot("close", "wide")] * 6)
+    S = look.scale(c, g)
+    assert S["agree"] == 0.5 < look.SCALE_AGREE and S["measurable"] is False and S["note"] == "the probe agrees with 50% of captions"
     # nor when the size probes read every picture the same
     c, g, _ = lot([_shot(None)] * 12)
     S = look.scale(c, g)

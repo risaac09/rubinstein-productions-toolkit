@@ -138,7 +138,8 @@ def excluded(rows, take, ex):
 class Gate:
     """Everything the gate knows about one shoot, as arrays aligned with V (one row per embedded shot)."""
 
-    def __init__(self, c, prefix, state=None, exclude=None):
+    def __init__(self, c, prefix, state=None, exclude=None, takes=None):
+        """takes: {clip id: take key} already worked out for these clips, by a caller that builds several gates on one shoot."""
         self.prefix = p = search.shoot_prefix(prefix, c)
         ids, self.V = search.prefix_vectors(c, p)
         pos = {s: i for i, s in enumerate(ids)}
@@ -160,7 +161,7 @@ class Gate:
             return
         rows = self.rows
         clips = {r["clip_id"]: (r["relpath"], r["duration"]) for r in rows}
-        tk = take_keys(c, clips)
+        tk = takes or take_keys(c, clips)
         self.take = [tk[r["clip_id"]] for r in rows]
         self.state_of = [state_key(r) for r in rows]
         self.dur = np.array([r["duration"] or 0.0 for r in rows])

@@ -87,12 +87,14 @@ def plan_variants(prefix: str, n: int = 6, music: str | None = None) -> dict:
 
 @mcp.tool()
 def find_story(prefix: str, state: str | None = None) -> dict:
-    """Find a story in one shoot's pictures alone (no speech needed): scenes in order, six story shapes each with a 0-1
+    """Find a story in one shoot's pictures alone (no speech needed), over every camera-original colour state unless one is
+    named ("states" counts the shots each gave): scenes in order, six story shapes each with a 0-1
     strength and its evidence (journey, approach, day-arc, transformation are found only when capture order beats shuffled
     orders; return and parallel are shapes an editor could build), a mode that sets pacing, and lettered options, each with
     a strip of the shots it would use. Writes scene-NN.jpg, option-<letter>.jpg and story.json to <edits_dir>/<shoot>-story/.
     Read the sheets before rewriting an option's one-line story; a person picks the letter. found false means capture order
-    showed no shape: the options are then any built shape strong enough to offer, and last the shoot in order."""
+    showed no shape: the options are then any built shape strong enough to offer, and last the shoot in order. An option
+    that would lay the same shots as a stronger one is under "skipped"."""
     return story.find(store.connect(), prefix, state)
 
 

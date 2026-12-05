@@ -954,7 +954,8 @@ def _short(method):
 
 def _gate_once(c, prefix, gate, state):
     """_gate_arg resolved once for a run of calls: a Gate, or False for ungated (None would mean build it again)."""
-    g = _gate_arg(c, prefix, gate, state)
+    # a story plan cut from several colour states says "mixed": its swaps draw from the gate's own choice of state
+    g = _gate_arg(c, prefix, gate, None if state == "mixed" else state)
     return False if g is None else g
 
 
