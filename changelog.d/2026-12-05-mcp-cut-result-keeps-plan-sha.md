@@ -1,0 +1,1 @@
+An MCP tool result over 60,000 characters now starts with its summary, plan_sha, dry_run, exit_status, applied, problems, skipped and journal ahead of the truncated full result, so a long dry run (camera_sound on a 315-item timeline) keeps the plan_sha its real run needs. (#591)
