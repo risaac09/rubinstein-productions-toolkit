@@ -18,6 +18,7 @@ import re
 import subprocess
 
 import numpy as np
+from PIL import Image
 from rpresolve import delivercheck as dc, shots as shotlist, vision
 
 from . import config, edit, embed, gate as G, look, sample, shoot
@@ -130,7 +131,7 @@ def pacing(seconds):
 
 
 def _luma(path):
-    return float(np.asarray(sample.Image.open(path).convert("L"), np.float32).mean() / 255.0)
+    return float(np.asarray(Image.open(path).convert("L"), np.float32).mean() / 255.0)
 
 
 def features(rows, vectors=True):
