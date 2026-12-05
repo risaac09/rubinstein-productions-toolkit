@@ -113,6 +113,38 @@ A shoot is a relpath prefix. `shoot` scores travel, event, outdoor, people, food
 - **Per-slot sheets.** For methods of ten slots or fewer, `slots-sheet METHOD PREFIX` makes a lettered sheet per slot with its key sealed beside it, and `compose METHOD PREFIX PICKS.json` (`{"1": "B", "2": "A"}`) writes the chosen plan once. `--variant vK` or `--plan-dir PATH` acts on a variants plan.
 - **Minors.** Each plan folder gets `minors.jpg`, every pick ordered by a SigLIP "young child" minus "adult" probe, for a person to read. The probe only ranks; it never clears a shot.
 
+### Camera movement and screen direction
+
+The stored motion cue is one number with no direction. `motion.shot(row)` reads about a second around a shot's keyframe (the trim curve's own decode, 160 x 90 grey at 12 fps) and returns the move in the method format's words, the way the picture moves, and the numbers behind both. It is a library call: nothing is stored in the database, no command or MCP tool uses it yet, and `motion.direction_term(a, b)` is ready to be a term of a join score.
+
+```python
+from footage_index import motion
+a = motion.shot({"relpath": "Shoots/harvest-day/A001.mov", "duration": 12.0, "t": 6.0})
+# {"move": "pan", "class": "pan", "direction": "left", "confidence": 0.75,
+#  "pan": -0.20, "tilt": 0.0, "zoom": 0.0, "shake": 0.0002}
+motion.direction_term(a, b)   # 1.0 the same direction, 0.0 opposed, 0.6 when either rests; None when either is unmeasured
+```
+
+- **How.** Each frame is matched to a key frame by phase correlation in numpy: a Hann window, the whitened spectrum under a Gaussian weight, and a Gaussian through the peak for the fraction of a pixel (0.03 px median error on synthetic shifts, against 0.15 px for a parabola on the bare peak). A 3 x 3 grid of half-frame tiles votes. The zoom is the median slope of tile shift on tile position, read across and down the frame and believed only when the two agree; the shift is the median of what is left. So a figure crossing a locked frame, or outweighing the wall behind it, does not move the reading. When fewer than five tiles agree (a whip pan, a picture with no texture) the whole picture's shift is used and the zoom is unknown.
+- **Why tiles for the zoom.** On synthetic zooms of 0.5 to 5 percent between two frames the tile fit read the scale within 0.002. A log-polar correlation of the same frames was off by 0.004 to 0.02: at this size one of its radial bins is about 3 percent of scale.
+- **Numbers.** `pan` and `tilt` are shares of the frame a second as the picture moves (right and down positive), `zoom` is log scale a second, `shake` is the RMS of each step's shift less its 5-step running mean as a share of the width, and `confidence` is the share of the picture that agreed.
+- **Words.** The fastest of the moves that clear their own line names the shot: `pan` or `tilt` at 0.1 of the frame a second, a zoom at 0.04 (`push-in`; `forward` from 0.07, the camera travelling). A move that covers less than 1.5 times the shake each step is the hand, not a move: `handheld` when the shake reaches 0.0025, else `static`. The vocabulary has no pull and one tilt word, so `class` keeps `pull` and `tilt` apart from `move` (`static`, `tilt-up`), as `rpresolve.decon_moves` does. `direction` is the way the picture moves (`left`, `right`, `up`, `down`, `in`, `out`), so a camera panning right reads `left`.
+- **None.** The file is offline, ffmpeg cannot read it (it has no BRAW decoder) or does not come back, or the confidence is under 0.4.
+- **Cache.** `motion-cache/` beside the database holds the numbers before any threshold, so a changed constant needs no second decode.
+
+Every constant is a starting value at the top of `motion.py`. What they were read on: 410 gated shots from nine of the author's shoots (phone, action camera, gimbal, mirrorless), two of the shoots used to set the constants and seven held back. A known pan of 0.2 of the frame a second and a known zoom of 0.14 a second, drawn on one real frame of each shot, came back with the right class and direction on all 410 (the pan within 0.001, the zoom within 0.008); a slower zoom of 0.048 on 403. Of the shots whose stored motion cue was under 0.005, all 38 read `static`. By eye, on three frames a shot with the class hidden: `static` 18 of 20, `handheld` 16 of 19, `pan` 19 of 25, and too few of the rest to give a rate (`tilt` 3 of 6, `forward` 8 of 15, `pull` 1 of 5, `push-in` 0 of 3), with the caution that three frames hide a slow zoom: a brute-force pixel alignment found the zoom real in one `push-in`, two `pull` and three `forward` shots the eye had called still.
+
+Where it is wrong, and it reads the picture, never the camera:
+
+- A camera following a runner reads the background sliding the other way, and often reads nothing: the confidence falls under 0.4 when subject and background split the frame (7 of 20 unread shots were plain pans to the eye).
+- A zoom read during a pan is not to be trusted: 2 of 5 `pull` calls were fast pans with a subject in them.
+- Water and wind put shake into a locked shot (waves behind a bird read `handheld`).
+- A body-worn camera with arms or a paddle in frame reads as pans and tilts.
+- A walk on a gimbal reads `forward` at any speed over 0.07, and a slow push-in and a slow walk are told apart by speed alone.
+- Falling snow and BRAW were not tested: no sampled shot that could be decoded had snow in it, and ffmpeg reads no BRAW.
+
+Cost on an Apple laptop: about 10 ms of numpy a shot, and the decode, 0.5 to 1.3 s a shot through the hardware decoder (eight shots, 4K and 6K) or 3 to 4 s for 6K HEVC in software. 22 percent of the sampled shots could not be read at all (11 percent BRAW, 10 percent files the index named that were no longer on disk).
+
 ## Scheduling
 
 `run-weekly.sh` runs index, embed and caption in turn; schedule it with cron or launchd. It reads `FOOTAGE_PYTHON`, `FOOTAGE_LOG` and the configuration above.
