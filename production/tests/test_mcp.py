@@ -106,7 +106,7 @@ def registry(extra=()):
         return {"summary": "chatty"}
 
     def big(args, ctx):
-        return {"summary": "big", "rows": ["x" * 100] * 1000}
+        return {"summary": "big", "rows": ["x" * 100] * 1000, "plan_sha": "f" * 64, "problems": ["p"]}
 
     def typed(args, ctx):
         return {"summary": "typed", "n_type": type(args["n"]).__name__}
@@ -254,8 +254,16 @@ class TestProtocol(unittest.TestCase):
                      "params": {"name": "big", "arguments": {}}})
         r = self.h.recv()["result"]
         self.assertNotIn("structuredContent", r)
-        self.assertIn("[truncated", r["content"][0]["text"])
-        self.assertLess(len(r["content"][0]["text"]), protocol.MAX_TEXT + 200)
+        self.assertIn("truncated;", r["content"][0]["text"])
+        self.assertLess(len(r["content"][0]["text"]), protocol.MAX_TEXT + 400)
+
+    def test_a_cut_result_keeps_plan_sha_and_problems_up_front(self):
+        init(self.h)
+        self.h.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "big", "arguments": {}}})
+        text = self.h.recv()["result"]["content"][0]["text"]
+        head = json.loads(text[:text.index("\n... [")])
+        self.assertEqual(head, {"summary": "big", "plan_sha": "f" * 64, "problems": ["p"]})
 
     def test_whole_floats_arrive_as_integers(self):
         init(self.h)

@@ -32,6 +32,8 @@ SUPPORTED = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRUCTURED_SINCE = "2025-06-18"
 BATCH_VERSIONS = ("2025-03-26",)
 MAX_TEXT = 60000
+# Kept whole ahead of a cut result: a real run needs plan_sha, and problems must not be lost.
+HEAD_KEYS = ("summary", "plan_sha", "dry_run", "exit_status", "applied", "problems", "skipped", "journal")
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
     -32700, -32600, -32601, -32602, -32603)
@@ -329,8 +331,10 @@ class Server:
         text = json.dumps(result, ensure_ascii=False, indent=1, default=str)
         truncated = len(text) > MAX_TEXT
         if truncated:
-            text = text[:MAX_TEXT] + ("\n... [truncated; ask for fewer items with limit/offset, "
-                                      "or write the full result to a file with out]")
+            head = json.dumps({k: result[k] for k in HEAD_KEYS if k in result},
+                              ensure_ascii=False, indent=1, default=str)
+            text = (head + "\n... [the full result follows, truncated; ask for fewer items with "
+                    "limit/offset, or write the full result to a file with out]\n" + text[:MAX_TEXT])
         out = {"content": [{"type": "text", "text": text}], "isError": bool(is_error)}
         # An oversized result goes as the truncated text only: a full
         # structured copy would carry the size the cap exists to prevent.
