@@ -153,6 +153,13 @@ def role_mask(g, slot, role_z, mask):
     return mask
 
 
+def gate_row(c, g, i, sim, score, fps_short=False):
+    """The candidate a slot is filled from: the gate's row with its take, colour state, score and child-probe rank, a
+    low-res handoff swapped for its full-res sibling."""
+    return full_res(c, {**g.rows[i], "idx": int(i), "sim": round(float(sim), 4), "score": round(float(score), 3),
+                        "take": g.take[i], "state": g.state_of[i], "kid": round(float(g.kid[i]), 4), "fps_short": fps_short})
+
+
 def _gated(c, method, slot, g, seconds, used, limit, ctx):
     """Best gated shots for a slot: gate base + role fit + query text - prior uses - diversity penalties."""
     ctx = ctx or {}
@@ -193,10 +200,7 @@ def _gated(c, method, slot, g, seconds, used, limit, ctx):
             if g.take[i] in seen:
                 continue
             seen.add(g.take[i])
-            r = {**g.rows[i], "idx": int(i), "sim": round(float(sim[i]), 4),
-                 "score": round(float(score[i]), 3), "take": g.take[i], "state": g.state_of[i],
-                 "kid": round(float(g.kid[i]), 4), "fps_short": fmin is None and fps_min is not None}
-            out.append(full_res(c, r))
+            out.append(gate_row(c, g, i, sim[i], score[i], fmin is None and fps_min is not None))
         if out:
             return out
     return out

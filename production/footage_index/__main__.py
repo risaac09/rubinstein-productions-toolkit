@@ -25,6 +25,8 @@
   python -m footage_index slots-sheet METHOD Shoots/river-walk [--state NAME]   # a lettered sheet per slot (10 slots or fewer)
   python -m footage_index compose     METHOD Shoots/river-walk PICKS.json       # {"1": "B", "2": "A"}: slot to letter
   python -m footage_index slots-sheet|compose|plan --swap ... [--variant v2 | --plan-dir PATH]   # act on a variants plan
+  python -m footage_index story   Shoots/harvest-day [--state NAME] [--json]   # scenes, six story shapes, a mode, lettered options
+  python -m footage_index story   Shoots/harvest-day --pick LETTER|SHAPE [--slots 8] [--music PATH] [--state NAME] [--trim motion|centre]
 """
 import argparse
 import contextlib
@@ -690,6 +692,38 @@ def cmd_plan(a):
     _print_fills(fills, d, wrote)
 
 
+def cmd_story(a):
+    """story PREFIX: what the shoot's pictures could carry, and the lettered options. With --pick: the plan for one of them."""
+    from . import story
+    if a.pick is not None:  # a plan writes the shoot's profile row, so its connection is read-write
+        return _print_fills(*story.plan(store.connect(), a.prefix, a.pick, n=a.slots, music=a.music, state=a.state,
+                                        trim_mode=a.trim))
+    r = story.find(store.connect(readonly=True), a.prefix, a.state)
+    print(f"{r['prefix']}: {r['gated']} shots pass the gate (colour state {r['state']})"
+          + (f", clock {r['clock']}, {len(r['scenes'])} scenes" if r["clock"] else ""))
+    if r["note"]:
+        print(r["note"])
+    for s in r["scenes"]:
+        mix, place = s["scale_mix"], s["words"]["setting"]
+        print(f"  scene {s['n']:2d}: {len(s['takes'])} takes, {len(s['shots'])} shots; wide {mix['wide']}, medium {mix['medium']}, "
+              f"close {mix['close']}" + (f"; captions say {place}" if place else ""))
+    if r["thread"]:
+        print(f"a recurring picture in {r['thread']['scenes']} of {r['thread']['of']} scenes: shots "
+              + ", ".join(map(str, r["thread"]["shots"])))
+    for name, v in r["shapes"].items():
+        print(f"  {name:14s} {v['strength']:.2f}  {v['evidence'][0]}")
+    if r["mode"]:
+        print(f"mode {r['mode']['name']}, {r['mode']['slot_s']:g} s a slot: {'; '.join(r['mode']['evidence'])}")
+    for o in r["options"]:
+        print(f"{o['letter']}. {o['shape']:14s} {o['kind']:5s} {o['strength']:.2f}  {o['line']}\n   {o['sheet']}")
+    for why in r["skipped"]:
+        print(f"not offered: {why}")
+    print(f"{len(r['options'])} option(s); sheets and story.json in {r['dir']}"
+          + ("; plan one with --pick LETTER" if r["options"] else ""))
+    if a.json:
+        print(json.dumps(r, indent=1))
+
+
 def _plan_opts(s):
     g = s.add_mutually_exclusive_group()
     g.add_argument("--variant", metavar="vK", help="act on that plan of <edits>/<shoot>-<method>-variants/ (as 'plan METHOD PREFIX --variants N' wrote it)")
@@ -742,6 +776,9 @@ def main(argv=None):
     s = sub.add_parser("slots-sheet"); s.add_argument("method"); s.add_argument("prefix"); s.add_argument("--state"); _plan_opts(s)
     s = sub.add_parser("compose"); s.add_argument("method"); s.add_argument("prefix"); s.add_argument("picks", metavar="PICKS.json")
     s.add_argument("--trim", choices=["motion", "centre"], default="motion"); s.add_argument("--state"); _plan_opts(s)
+    s = sub.add_parser("story"); s.add_argument("prefix"); s.add_argument("--state"); s.add_argument("--json", action="store_true")
+    s.add_argument("--pick", metavar="LETTER|SHAPE", help="plan this option of the story (without it: find the options)")
+    s.add_argument("--slots", type=int, default=8); s.add_argument("--music"); s.add_argument("--trim", choices=["motion", "centre"], default="motion")
     a = p.parse_args(argv)
     if a.root:
         os.environ["FOOTAGE_ROOT"] = a.root
@@ -751,7 +788,7 @@ def main(argv=None):
         try:
             {"index": cmd_index, "embed": cmd_embed, "caption": cmd_caption, "recaption-fts": cmd_recaption_fts, "migrate": cmd_migrate, "rekey": cmd_rekey, "refresh-squeeze": cmd_refresh_squeeze, "cameras": cmd_cameras, "find": cmd_find, "speech": cmd_speech, "say": cmd_say,
              "shoot": cmd_shoot, "methods": cmd_methods, "plan": cmd_plan, "gate": cmd_gate, "check": cmd_check, "sheet": cmd_sheet,
-             "slots-sheet": cmd_slots_sheet, "compose": cmd_compose}[a.cmd](a)
+             "slots-sheet": cmd_slots_sheet, "compose": cmd_compose, "story": cmd_story}[a.cmd](a)
         except ValueError as e:
             sys.exit(str(e))
 

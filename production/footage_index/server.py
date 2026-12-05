@@ -5,7 +5,7 @@ import os
 
 from mcp.server.fastmcp import FastMCP
 
-from . import edit, roots, search, shoot, store
+from . import edit, roots, search, shoot, store, story
 
 mcp = FastMCP("footage-recall")
 
@@ -83,6 +83,25 @@ def plan_variants(prefix: str, n: int = 6, music: str | None = None) -> dict:
     manifest, ranked against the taste profile and the review log. rpresolve.drafts renders them."""
     vs, root = edit.variants(store.connect(), prefix, n, music=music)
     return {"dir": root, "variants": vs}
+
+
+@mcp.tool()
+def find_story(prefix: str, state: str | None = None) -> dict:
+    """Find a story in one shoot's pictures alone (no speech needed): scenes in order, six story shapes each with a 0-1
+    strength and its evidence (journey, approach, day-arc, transformation are found only when capture order beats shuffled
+    orders; return and parallel are shapes an editor could build), a mode that sets pacing, and lettered options, each with
+    a strip of the shots it would use. Writes scene-NN.jpg, option-<letter>.jpg and story.json to <edits_dir>/<shoot>-story/.
+    Read the sheets before rewriting an option's one-line story; a person picks the letter. found false means capture order
+    showed no shape: the options are then any built shape strong enough to offer, and last the shoot in order."""
+    return story.find(store.connect(), prefix, state)
+
+
+@mcp.tool()
+def plan_story(prefix: str, pick: str, slots: int = 8, music: str | None = None, state: str | None = None) -> dict:
+    """Write the plan for one option of find_story (its letter or shape name): a generated edit method, fills.json and
+    manifest.json in <edits_dir>/<shoot>-story-<shape>/, cuts only, ready for check, swap and the draft renderer."""
+    fills, d, wrote = story.plan(store.connect(), prefix, pick, n=slots, music=music, state=state)
+    return {"fills": fills, "dir": d, "wrote": wrote}
 
 
 @mcp.tool()
