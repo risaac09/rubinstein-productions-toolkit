@@ -963,3 +963,205 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     cli.main(["story", SH])
     assert capsys.readouterr().out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour states: original:Cam/V-Log/VG 30, "
                                               "original:Cam B/Natural/709 24), clock file times, 9 scenes\n")
+
+
+# ---- several folders in one story ----
+
+OTHER = "Cards/river-walk"  # a second card folder that shares no parent with SH
+
+
+def more(lab, c, folder, scenes, t, k=2000000, **kw):
+    """Scenes under another folder, laid as lab lays them (three takes 15 s apart, scenes 600 s apart) from time t."""
+    ids = []
+    for s in scenes:
+        ids.append([])
+        for _ in range(3):
+            k += 1
+            ids[-1].append(lab.clip(c, f"{folder}/P{k}.MOV", t + 10.0, s["vec"], **kw))
+            t += 15.0
+        t += 600.0
+    c.commit()
+    return ids
+
+
+def two_folders(lab, **kw):
+    """Nine drifting scenes: five under SH, then four under OTHER."""
+    c, ids = lab([drift(k) for k in range(5)])
+    return c, ids + more(lab, c, OTHER, [drift(k) for k in range(5, 9)], T0 + 5 * 645.0, **kw)
+
+
+def test_under_selects_one_prefix_or_any_of_several():
+    assert store.under("Shoots/a/") == ("(substr(cl.relpath, 1, ?) = ?)", [9, "Shoots/a/"])
+    assert store.under(("Shoots/a/", "Cards/b/"), "relpath") == ("(substr(relpath, 1, ?) = ? OR substr(relpath, 1, ?) = ?)",
+                                                                 [9, "Shoots/a/", 8, "Cards/b/"])
+
+
+def test_a_story_reads_several_folders_as_one_shoot(lab):
+    c, ids = two_folders(lab, captured=5.0, caption={"subject": "a heron", "setting": "a river bank", "shot_size": "wide"})
+    both = [SH + "/", OTHER + "/"]
+    P = story.Pool(c, tuple(both))
+    assert P.prefix == tuple(both) and P.n == 54 and int(P.ok.sum()) == 54
+    there = {r["clip_id"] for r in P.rows if r["relpath"].startswith(OTHER)}
+    assert len(there) == 12 and set(P.captured) == there  # capture times come from every folder
+    assert set(story._captions(c, P)) == {sid for scene in ids[5:] for take in scene for sid in take}  # ... and captions
+    assert story.look.scale(c, P)["source"].count("caption") == 24
+    res = story.find(c, [SH, OTHER])
+    d = os.path.join(edit.EDITS, "harvest-day-and-1-more-story")  # named from the first folder
+    assert res["prefix"] == both and res["prefixes"] == {both[0]: 30, both[1]: 24} and res["gated"] == 54 and res["dir"] == d
+    assert [s["shots"] for s in res["scenes"]] == [[sid for take in scene for sid in take] for scene in ids]
+    assert res["scenes"][0]["words"]["setting"] is None and res["scenes"][-1]["words"]["setting"] == "a river bank"
+    assert res["options"][0]["shape"] == "journey" and os.path.exists(os.path.join(d, "option-A.jpg"))
+    with open(os.path.join(d, "story.json")) as f:
+        assert json.load(f) == res
+    # one folder, alone or as a list of one or named twice, is the single-prefix story it always was
+    one = story.find(c, SH)
+    assert one["prefix"] == SH + "/" and one["prefixes"] == {SH + "/": 30} and one["dir"] == edit.out_dir("story", SH)
+    assert story.find(c, [SH]) == one == story.find(c, [SH, SH + "/"])
+    # the plan: slots from both folders, the folder named the same way, and both folders named in the fills
+    fills, pd, wrote = story.plan(c, [SH, OTHER], "A", trim_mode="centre")
+    assert pd == os.path.join(edit.EDITS, "harvest-day-and-1-more-story-journey") and wrote == "fills.json and manifest.json"
+    assert (fills["shoot"], fills["shoots"]) == (both[0], both) and "shoots" not in story.plan(c, SH, "A", n=4, trim_mode="centre")[0]
+    assert {s["relpath"].startswith(OTHER) for s in fills["slots"]} == {True, False}
+    with pytest.raises(ValueError, match="^no story option 'Z' for Shoots/harvest-day/, Cards/river-walk/; offered: A journey$"):
+        story.plan(c, [SH, OTHER], "Z")
+    # a folder with no clip is named, whichever it is; no folder at all is an error too
+    with pytest.raises(ValueError, match="^no clip in the index is under Cards/nowhere/$"):
+        story.find(c, [SH, "Cards/nowhere"])
+    with pytest.raises(ValueError, match="a story needs a folder prefix"):
+        story.find(c, [])
+    with pytest.raises(ValueError, match="no colour state 'original:nobody' under Shoots/harvest-day/, Cards/river-walk/; found"):
+        story.find(c, [SH, OTHER], "original:nobody")
+
+
+def test_every_folders_exclude_list_holds(lab):
+    c, ids = two_folders(lab)
+    os.makedirs(edit.EDITS, exist_ok=True)
+    with open(edit.exclude_path(SH), "w") as f:
+        json.dump({"takes": ["P1000002"]}, f)
+    with open(edit.exclude_path(OTHER), "w") as f:
+        json.dump({"shots": [ids[-1][0][0]], "why": "a note"}, f)
+    res = story.find(c, [SH, OTHER])
+    assert res["dropped"] == {"excluded": 3} and res["prefixes"] == {SH + "/": 28, OTHER + "/": 23}
+    assert story.find(c, SH)["dropped"] == {"excluded": 2}
+
+
+def test_story_command_takes_several_prefixes(lab, monkeypatch, capsys):
+    from footage_index import __main__ as cli
+    c, ids = two_folders(lab)
+    monkeypatch.setattr(store, "connect", lambda *a, **k: c)
+    cli.main(["story", SH, OTHER])
+    out = capsys.readouterr().out
+    assert out.startswith("Shoots/harvest-day/, Cards/river-walk/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), "
+                          "clock file times, 9 scenes\n  Shoots/harvest-day/ gave 30\n  Cards/river-walk/ gave 24\n")
+    assert out.rstrip().endswith(f"sheets and story.json in {os.path.join(edit.EDITS, 'harvest-day-and-1-more-story')}; plan one with --pick LETTER")
+    cli.main(["story", SH, OTHER, "--pick", "A", "--slots", "5", "--trim", "centre"])
+    assert capsys.readouterr().out.endswith(f"to {os.path.join(edit.EDITS, 'harvest-day-and-1-more-story-journey')}\n")
+
+
+def test_the_mcp_tools_take_a_prefix_a_list_or_both():
+    server = pytest.importorskip("footage_index.server", reason="needs the mcp package")
+    assert server._story_prefix(SH, None) == SH and server._story_prefix(SH, []) == SH
+    assert server._story_prefix(None, [SH, OTHER]) == [SH, OTHER] == server._story_prefix(SH, [OTHER])
+    assert server._story_prefix(None, None) == []  # story then says a folder is needed
+
+
+# ---- camera movement in the join ----
+
+def mv(way, move="pan"):
+    """A motion.shot result, as far as story reads one."""
+    return {"move": move, "direction": way}
+
+
+def test_join_weights_keep_the_picture_terms_ratios():
+    w = story.JOIN_WEIGHTS
+    assert sum(w.values()) == pytest.approx(1.0) and 0 < w["move"] < min(v for k, v in w.items() if k != "move")
+    assert [w[k] / (1 - w["move"]) for k in ("eye", "scale", "colour", "graphic")] == pytest.approx([0.25, 0.30, 0.25, 0.20])
+
+
+def test_camera_movement_is_a_term_only_when_both_shots_are_measured():
+    g, F, S, w = pair(luma=(0.5, 0.75)), [feat(), feat()], scale_of([0.0, 0.0], measurable=False), story.JOIN_WEIGHTS
+    plain = story.join(0, 1, g, F, S, False)  # colour alone: hue unread, warmth the same, the light one span apart
+    assert plain == pytest.approx(0.5)
+    both = lambda a, b: story.join(0, 1, g, F, S, False, {0: a, 1: b})
+    mixed = lambda term: (w["colour"] * 0.5 + w["move"] * term) / (w["colour"] + w["move"])
+    assert plain < both(mv("left"), mv("left")) == pytest.approx(mixed(1.0))    # the same way
+    assert plain > both(mv("left"), mv("right")) == pytest.approx(mixed(0.0))   # opposed
+    assert both(mv("left"), mv(None, "static")) == pytest.approx(mixed(story.motion.REST))  # one rests
+    # unmeasured on either side (offline, a raw file, low confidence), or not asked for: the join as it was
+    assert both(mv("left"), None) == both(None, None) == story.join(0, 1, g, F, S, False, {}) == story.join(0, 1, g, F, S, False, {0: mv("left")}) == plain
+    assert story.join(0, 1, pair(takes=("a", "a")), F, S, False, {0: mv("left"), 1: mv("left")}) == 0.0  # one take is still no join
+
+
+def test_a_turn_of_direction_is_not_a_contrast():
+    g = pair(luma=(0.2, 0.8))
+    a = feat(warm=-15.0, hue=E[0, :12], ori=E[0, :8], cx=0.3, cy=0.4, conf=0.9)
+    b = feat(warm=15.0, hue=E[6, :12], ori=E[4, :8], cx=0.3, cy=0.4, conf=0.9)
+    S = scale_of([0.0, 0.5])
+    assert story.join(0, 1, g, [a, b], S, True) == pytest.approx(1.0)  # colour and line opposed, the eye and the scale held
+    assert story.join(0, 1, g, [a, b], S, True, {0: mv("left"), 1: mv("right")}) == pytest.approx(1.0)  # the contrast stands
+    # two picture terms and an opposed move are still two terms: no contrast, and the move pulls the match down
+    d, e, two = feat(warm=-15.0, hue=E[0, :12]), feat(warm=15.0, hue=E[6, :12]), scale_of([0.0, 1.0])
+    turned = story.join(0, 1, g, [d, e], two, True, {0: mv("left"), 1: mv("right")})
+    assert turned == story.join(0, 1, g, [d, e], two, False, {0: mv("left"), 1: mv("right")}) < story.join(0, 1, g, [d, e], two, True)
+
+
+def test_order_measures_only_its_candidates_and_once(lab, monkeypatch):
+    c, ids = lab([place(k) for k in range(9)], takes=4)  # four takes a scene: one of each scene's is never a candidate
+    g = G.load(c, SH)
+    F, S = varied(g)
+    sc, _ = story.scenes(g, F, S)
+    asked = []
+    way = lambda r: asked.append(r["id"]) or (None if r["id"] % 5 == 0 else mv(("left", "right")[r["id"] % 2]))
+    monkeypatch.setattr(story.motion, "shot", way)
+    plain = story.order(g, sc, F, S, ORDER)
+    assert asked == []  # not asked for: nothing is decoded
+    seen = {}
+    picks = story.order(g, sc, F, S, ORDER, moves=seen)
+    best = {max((i for i in range(g.n) if g.take[i] == t), key=lambda i: g.base[i]) for t in set(g.take)}
+    assert len(asked) == len(set(asked)) == 27 < len(best) < g.n and set(seen) <= best  # three takes a scene, each one's best shot
+    assert sorted(asked) == sorted(g.rows[i]["id"] for i in seen) and sum(v is None for v in seen.values()) == sum(i % 5 == 0 for i in asked)
+    scene = {p["i"]: p["scene"] for p in picks}
+    assert [p["join_in"] for p in picks[1:]] == pytest.approx(
+        [story.join(a["i"], b["i"], g, F, S, scene[a["i"]] != scene[b["i"]], seen) for a, b in zip(picks, picks[1:])], abs=1e-3)
+    assert [p["join_in"] for p in picks] != [p["join_in"] for p in plain]  # the term reached the search
+    story.order(g, sc, F, S, {"shape": "return", "detail": {"open": 2, "close": 7}}, n=6, moves=seen)
+    assert len(asked) == 27  # a second option over the same candidates decodes nothing more
+    # a reader that fails outright (no decoder on the path, a broken cache file) is an unmeasured shot, not an error
+    def broken(r):
+        raise OSError("no ffmpeg")
+    monkeypatch.setattr(story.motion, "shot", broken)
+    dead = {}
+    assert [p["i"] for p in story.order(g, sc, F, S, ORDER, moves=dead)] == [p["i"] for p in plain] and set(dead.values()) == {None}
+
+
+def test_a_slot_takes_motions_word_and_moves_can_be_switched_off(lab, monkeypatch, capsys):
+    from rpresolve import methods as rm
+    from footage_index import __main__ as cli
+    c, ids = planned(lab)
+    asked = []
+    walk = lambda r: asked.append(r["id"]) or (mv("in", "forward") if r["faces"] == 2 else None)  # the medium scenes are measured
+    monkeypatch.setattr(story.motion, "shot", walk)
+    res = story.find(c, SH)
+    assert res["moves"] == {"measured": 9, "of": 26} and len(set(asked)) == len(asked) == 26  # 27 takes less the excluded one
+    fills, d, _ = story.plan(c, SH, "journey", trim_mode="centre")
+    with open(os.path.join(d, "method.json")) as f:
+        m = json.load(f)
+    scene = [fills["story"]["picks"][str(s["shot_id"])]["scene"] for s in fills["slots"]]
+    assert rm.validate(m) == [] and {n % 3 for n in scene} == {0, 1, 2}
+    # motion's own word where the shot was measured, else the stored cue's rule (scene 5 moves, and is a medium scene)
+    assert [s["move"] for s in m["slots"]] == ["forward" if n % 3 == 2 else "static" for n in scene]
+    # switched off: nothing is decoded, the result says nothing of moves, and the slots fall back to the old rule
+    asked.clear()
+    assert story.find(c, SH, moves=False)["moves"] is None
+    fills, d, _ = story.plan(c, SH, "journey", trim_mode="centre", moves=False)
+    with open(os.path.join(d, "method.json")) as f:
+        m = json.load(f)
+    scene = [fills["story"]["picks"][str(s["shot_id"])]["scene"] for s in fills["slots"]]
+    assert asked == [] and [s["move"] for s in m["slots"]] == ["handheld" if n == 5 else "static" for n in scene]
+    monkeypatch.setattr(store, "connect", lambda *a, **k: c)
+    cli.main(["story", SH, "--no-moves"])
+    assert asked == [] and "camera movement" not in capsys.readouterr().out
+    cli.main(["story", SH])
+    assert "camera movement read on 9 of 26 candidate shots\n" in capsys.readouterr().out and len(asked) == 26
+    cli.main(["story", SH, "--pick", "A", "--no-moves", "--trim", "centre"])
+    assert len(asked) == 26

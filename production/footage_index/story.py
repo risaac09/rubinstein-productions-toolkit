@@ -1,9 +1,9 @@
 """A story from one shoot's pictures alone (no speech): what the passing shots of every camera-original colour state, in
-capture order, can carry.
+capture order, can carry. A shoot is one folder prefix, or a list of them (card folders that share no parent) read as one.
 
 Measured: scenes (runs of takes split at a long pause or a change of picture), six story shapes each with a 0-1 strength and
-its evidence, a mode (energy and tone) that sets pacing, how well one shot follows another (join), and the order of picks
-that fits a shape best. Four shapes are "found": the gradient exists in capture order and beats shuffled scene orders
+its evidence, a mode (energy and tone) that sets pacing, how well one shot follows another (join: the pictures, and the
+camera's movement where motion.shot can read it), and the order of picks that fits a shape best. Four shapes are "found": the gradient exists in capture order and beats shuffled scene orders
 (journey: the pictures drift; approach: the framing moves between wide and close; day-arc: the light rises and falls;
 transformation: a before and an after). Two are "built": the supply exists and an editor could impose the shape (return,
 parallel). Nothing is stored per shot; the clock reads clips.captured_at where the index holds it; find and plan write
@@ -14,10 +14,11 @@ the tone, return and thread values were moved after one read of ten real shoots;
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import edit, gate as G, look, search, sheet, shoot, store
+from . import edit, gate as G, look, motion, search, sheet, shoot, store
 
 MIN_SHOTS = 12          # gated shots a shoot needs before anything is tested
 CLOCK_TRUST = 0.9       # the clock is "capture" when this share of takes has a stored capture time; file times are tried
@@ -48,7 +49,10 @@ DUP_COS = 0.93          # two shots this alike are near-copies (frames of one ta
 MIN_SLOTS = 4           # an order of fewer picks than this is not offered
 JOIN_W, BASE_W = 1.0, 0.15   # the weight of a join, and of a pick's gate score, against a slot's fit
 WEIGHT_CONF = 0.5       # both shots' visual weight must be this sure before its position counts in a join
-JOIN_WEIGHTS = {"eye": 0.25, "scale": 0.30, "colour": 0.25, "graphic": 0.20}   # each term's share of a join's match
+# Each term's share of a join's match. "move" (motion.direction_term) is a starting value, read on no shoot. The four
+# picture terms are 0.25, 0.30, 0.25 and 0.20 scaled by 0.87, so a join with no measured move scores as it did without it.
+JOIN_WEIGHTS = {"eye": 0.2175, "scale": 0.261, "colour": 0.2175, "graphic": 0.174, "move": 0.13}
+MOVE_LANES = 4          # decodes at once when the order search's candidates are measured for camera movement
 LUMA_SPAN, WARM_SPAN = 0.25, 20.0   # a difference this large reads as fully different
 SHEET_PER, SHEET_W = 6, 192   # shots on a scene's sheet, and the width in px of a cell on the scene and option sheets
 
@@ -99,7 +103,8 @@ class Pool:
     (one Gate per state), one copy per take across states; a render or a proxy comes in only for a take that has no
     original. A named state gives that state alone, as a Gate would. Every gate holds the same rows in the same order, so
     an index into the pool is an index into each; the pool presents what story and look read of a Gate (rows, V, ok, base,
-    take, state_of, dur, size, zt, summary), plus captured, {clip id: stored capture time}."""
+    take, state_of, dur, size, zt, summary), plus captured, {clip id: stored capture time}. prefix may be a tuple of
+    folders: they are one population (store.under selects the rows), and self.prefix keeps the form."""
 
     def __init__(self, c, prefix, state=None, exclude=None):
         first = G.Gate(c, prefix, state, exclude)
@@ -442,11 +447,12 @@ def mode(g, F):
                          f"median warmth {warm:.1f}, colour {sat:.1f} and contrast {contrast:.1f} (Lab units): {tone}"]}
 
 
-def join(i, j, g, F, S, boundary):
+def join(i, j, g, F, S, boundary, moves=None):
     """How well shot j follows shot i (indices into g.rows), 0 to 1. Each term is a sameness in 0..1 and is skipped when its
     inputs are missing. Inside a scene the join is the terms' weighted mean; at a boundary it may instead be a contrast (two
-    terms opposed while one holds). A jump cut (the same scale class of a like picture), a near-copy (DUP_COS, whatever the
-    scale: scale flips between its sources inside one framing) and two shots of one take score 0."""
+    picture terms opposed while one holds). A jump cut (the same scale class of a like picture), a near-copy (DUP_COS,
+    whatever the scale: scale flips between its sources inside one framing) and two shots of one take score 0.
+    moves: {row index: motion.shot's result}; the "move" term counts only when both shots were measured."""
     si, sj, cos = float(S["scale"][i]), float(S["scale"][j]), float(g.V[i] @ g.V[j])
     if g.take[i] == g.take[j] or cos >= DUP_COS or (si == sj and cos >= edit.MAX_COS):
         return 0.0
@@ -465,13 +471,24 @@ def join(i, j, g, F, S, boundary):
         col.append(1 - min(1.0, abs(g.rows[i]["luma"] - g.rows[j]["luma"]) / LUMA_SPAN))
     if col:
         t["colour"] = sum(col) / len(col)
+    move = motion.direction_term(moves.get(i), moves.get(j)) if moves else None
+    if move is not None:
+        t["move"] = move
     if not t:
         return 0.0
     match = sum(JOIN_WEIGHTS[key] * v for key, v in t.items()) / sum(JOIN_WEIGHTS[key] for key in t)
-    if boundary and len(t) >= 3:
-        v = sorted(t.values())
+    v = sorted(x for key, x in t.items() if key != "move")  # a contrast is of the picture: a turn of direction is not one
+    if boundary and len(v) >= 3:
         match = max(match, (2 - v[0] - v[1]) / 2 * v[-1])
     return float(match)
+
+
+def _move(r):
+    """motion.shot of a shot row, None when it cannot be read for any reason: the join then goes without the term."""
+    try:
+        return motion.shot(r)
+    except (OSError, ValueError):
+        return None
 
 
 def _spine(sc, option):
@@ -485,12 +502,14 @@ def _spine(sc, option):
     return list(sc)
 
 
-def order(g, sc, F, S, option, n=8):
+def order(g, sc, F, S, option, n=8, moves=None):
     """The picks for one option ({"shape", "detail"}), one dict per slot: {"i" (index into g.rows), "shot_id", "scene", "fit",
     "join_in" (None for the first)}. Each scene offers the best shot of its POOL_K best takes that are long enough (of more
     when that cannot fill the slots, so a shoot of one scene or a few takes is still laid in order); an exact
     search over rising candidate indices (so no take twice, and the spine's order kept) maximises the slots' fit plus the
-    joins between them. ValueError when fewer than MIN_SLOTS picks can be laid."""
+    joins between them. ValueError when fewer than MIN_SLOTS picks can be laid. moves: None, or a dict that is filled with
+    motion.shot's result for each candidate of this pool not yet in it (no other shot is decoded) and given to join; one
+    dict passed to every call reads a candidate once."""
     shape, d, spine = option["shape"], option.get("detail") or {}, _spine(sc, option)
     pool, bests = [], []  # (shot index, scene n, pos in 0..1 along the spine); each spine scene's usable takes' best shots
     for s in spine:
@@ -519,10 +538,14 @@ def order(g, sc, F, S, option, n=8):
     fit = fit + BASE_W * np.clip(G.z(g.base[idx]), -2, 2) / 2
     if shape == "return":  # the cut opens on the first picture and closes on the one that comes back
         fit[0, [s != d["open"] for s in scn]] = fit[-1, [s != d["close"] for s in scn]] = -np.inf
+    if moves is not None:
+        new = [i for i in dict.fromkeys(idx) if i not in moves]
+        with ThreadPoolExecutor(MOVE_LANES) as lanes:
+            moves.update(zip(new, lanes.map(lambda i: _move(g.rows[i]), new)))
     J = np.zeros((M, M))
     for p in range(M):
         for c in range(p + 1, M):
-            J[p, c] = join(idx[p], idx[c], g, F, S, scn[p] != scn[c])
+            J[p, c] = join(idx[p], idx[c], g, F, S, scn[p] != scn[c], moves)
     score, back = np.full((N, M), -np.inf), np.zeros((N, M), int)
     score[0] = fit[0]
     for k in range(1, N):
@@ -563,21 +586,36 @@ def _line(shape, d, n, found):
 
 def _captions(c, g):
     """{shot id: caption dict} for the shoot's captioned shots."""
+    where, args = store.under(g.prefix)
     return {r[0]: json.loads(r[1]) for r in c.execute(
         "SELECT cap.shot_id, cap.data FROM captions cap JOIN shots s ON s.id = cap.shot_id JOIN clips cl ON cl.id = s.clip_id "
-        "WHERE substr(cl.relpath, 1, ?) = ?", (len(g.prefix), g.prefix))}
+        f"WHERE {where}", args)}
 
 
-def _analyse(c, prefix, state=None):
-    """find's result, and what plan needs to lay an option: (gate, scenes, F, S, captions, mode), None under MIN_SHOTS."""
-    prefix = search.shoot_prefix(prefix, c)
-    if not c.execute("SELECT 1 FROM clips WHERE substr(relpath, 1, ?) = ? LIMIT 1", (len(prefix), prefix)).fetchone():
-        raise ValueError(f"no clip in the index is under {prefix}")
-    g = Pool(c, prefix, state, edit.load_exclude(prefix))
-    d, gated, ctx = edit.out_dir("story", prefix), int(g.ok.sum()), None
-    res = {"story": 1, "prefix": prefix, "state": g.state, "states": g.states, "clock": None, "gated": gated, "dropped": g.summary()["rejects"],
+def _name(prefix):
+    """What an output folder is named after: the prefix, or the first of several plus "-and-N-more"."""
+    return prefix if isinstance(prefix, str) else f"{prefix[0].rstrip('/')}-and-{len(prefix) - 1}-more"
+
+
+def _analyse(c, prefix, state=None, moves=True):
+    """find's result, and what plan needs to lay an option: (gate, scenes, F, S, captions, mode, moves), None under MIN_SHOTS."""
+    ps = list(dict.fromkeys(search.shoot_prefix(p, c) for p in ([prefix] if isinstance(prefix, str) else prefix)))
+    if not ps:
+        raise ValueError("a story needs a folder prefix")
+    for p in ps:
+        if not c.execute("SELECT 1 FROM clips WHERE substr(relpath, 1, ?) = ? LIMIT 1", (len(p), p)).fetchone():
+            raise ValueError(f"no clip in the index is under {p}")
+    prefix = ps[0] if len(ps) == 1 else tuple(ps)  # one folder stays a string all the way down, as before
+    # every folder's exclude list holds over the whole pool
+    g = Pool(c, prefix, state, {k: [x for p in ps for x in edit.load_exclude(p).get(k) or []] for k in ("shots", "takes")})
+    d, gated, ctx, mv = edit.out_dir("story", _name(prefix)), int(g.ok.sum()), None, {} if moves else None
+    gave = dict.fromkeys(ps, 0)  # gated shots by folder; a shot under two of them counts for the first
+    for i in np.flatnonzero(g.ok):
+        gave[next(p for p in ps if g.rows[i]["relpath"].startswith(p))] += 1
+    res = {"story": 1, "prefix": prefix if len(ps) == 1 else ps, "prefixes": gave, "state": g.state, "states": g.states, "clock": None,
+           "gated": gated, "dropped": g.summary()["rejects"],
            "scale": None, "scenes": [], "thread": None, "shapes": {}, "found": False, "mode": None, "options": [], "skipped": [],
-           "dir": d, "note": None}
+           "moves": None, "dir": d, "note": None}
     os.makedirs(d, exist_ok=True)
     for f in os.listdir(d):  # an earlier run's sheets would sit beside this run's story.json as if they were its own
         if re.fullmatch(r"(scene-\d+|option-[A-Z])\.jpg", f):
@@ -598,7 +636,7 @@ def _analyse(c, prefix, state=None):
             o = {"letter": "ABCDEFG"[len(res["options"])], "shape": shape, "kind": sh[shape]["kind"] if shape in sh else "order",
                  "strength": sh[shape]["strength"] if shape in sh else 0.0, "detail": sh[shape]["detail"] if shape in sh else {}}
             try:
-                picks = order(g, sc, F, S, o)
+                picks = order(g, sc, F, S, o, moves=mv)
             except ValueError as e:
                 res["skipped"].append(f"{shape}: {e}")
                 continue
@@ -616,35 +654,40 @@ def _analyse(c, prefix, state=None):
                           "note": str(S["note"])},
                    scenes=[{**{k: v for k, v in s.items() if k != "centroid"}, "shots": [g.rows[i]["id"] for i in s["shots"]]}
                            for s in sc])
-        ctx = (g, sc, F, S, caps, md)
+        if moves:  # how many of the order search's candidates gave a camera movement
+            res["moves"] = {"measured": sum(v is not None for v in mv.values()), "of": len(mv)}
+        ctx = (g, sc, F, S, caps, md, mv)
     with open(os.path.join(d, "story.json"), "w") as f:
         json.dump(res, f, indent=1)
     return res, ctx
 
 
-def find(c, prefix, state=None):
+def find(c, prefix, state=None, moves=True):
     """Scenes, shapes, mode and lettered options for one shoot, also written to <edits_dir>/<shoot>-story/ (scene-NN.jpg,
     option-<letter>.jpg, story.json). found is True only when a found shape has strength. The last option is the shoot in
     order, and says so when nothing was found; a built shape of BUILT_MIN or more is offered either way. An option that
     lays the same shots as a stronger one is listed under skipped instead. "states" counts the gated shots each colour
     state gave ("state" is that state, or "mixed"). ValueError when no clip is under the prefix. Shot ids in the result
-    are database shot ids."""
-    return _analyse(c, prefix, state)[0]
+    are database shot ids. prefix may be a list of folders read as one shoot: "prefix" is then the list, the folder is
+    named from the first plus "-and-N-more", and "prefixes" always says how many gated shots each folder gave. moves=False
+    leaves camera movement out of the joins; "moves" otherwise counts the order search's candidates that could be measured."""
+    return _analyse(c, prefix, state, moves)[0]
 
 
-def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
+def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion", moves=True):
     """(fills, folder, what was written) for one option of find, named by its letter or shape: a generated edit method (cuts
     only, no look, no beats) with its fills, written as edit.plan writes any plan, so check, swap and the draft renderer take
     it. The story's facts for each pick sit in fills["story"], keyed by shot id (edit.swap rebuilds a slot and would drop them).
-    fills["state"] is "mixed" when the picks come from more than one colour state."""
-    res, ctx = _analyse(c, prefix, state)
-    prefix, want = res["prefix"], str(pick).strip().lower()
+    fills["state"] is "mixed" when the picks come from more than one colour state. For a list of folders fills["shoot"] is
+    the first and fills["shoots"] all of them. A slot's move is motion's word for the shot where it was measured."""
+    res, ctx = _analyse(c, prefix, state, moves)
+    ps, want = list(res["prefixes"]), str(pick).strip().lower()
     o = next((o for o in res["options"] if want in (o["letter"].lower(), o["shape"])), None)
     if o is None:
         offered = ", ".join(f"{o['letter']} {o['shape']}" for o in res["options"]) or "nothing"
-        raise ValueError(f"no story option {pick!r} for {prefix}; offered: {offered}")
-    g, sc, F, S, caps, md = ctx
-    picks = order(g, sc, F, S, o, n)
+        raise ValueError(f"no story option {pick!r} for {', '.join(ps)}; offered: {offered}")
+    g, sc, F, S, caps, md, mv = ctx
+    picks = order(g, sc, F, S, o, n, mv)
     rows, slots = [edit.gate_row(c, g.gate(p["i"]), p["i"], 0.0, g.base[p["i"]]) for p in picks], []
     for k, (p, r) in enumerate(zip(picks, rows)):
         size, ends = _size(float(S["scale"][p["i"]])), k in (0, len(picks) - 1)
@@ -655,14 +698,19 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
         # no slot of a story method has an effect, so no take owes the next slot a handle (edit._handle is 0 below)
         seconds = md["slot_s"] * (1.4 if ends else 1.0) * (0.8 if size == "close" else 1.0)
         seconds = round(max(MIN_SHOT_S, min(seconds, (r["duration"] or 0) - edit.LEN_MARGIN)), 2)
-        slots.append({"role": role, "seconds": seconds, "move": "handheld" if moving else "static", "speed": 1.0,
+        slots.append({"role": role, "seconds": seconds, "speed": 1.0,
+                      "move": ((mv or {}).get(p["i"]) or {}).get("move") or ("handheld" if moving else "static"),
                       "query": f"{cap['subject']}, {cap['setting']}" if cap.get("subject") and cap.get("setting")
                       else G.SIZES["mid" if size == "medium" else size],  # so plan --swap still finds like shots
                       "transition_out": {"type": "cut", "frames": 0}, "effect": None, "scale": None, "text": None})
-    tags = shoot.profile(c, prefix)["tags"]  # strongest first
+    tags = {}  # each tag's strongest reading over the folders
+    for p in ps:
+        for t, v in shoot.profile(c, p)["tags"].items():
+            tags[t] = max(tags.get(t, 0.0), v["strength"])
+    tags = dict(sorted(tags.items(), key=lambda kv: -kv[1]))  # strongest first, as one profile already is
     m = {"edit_method": 1, "id": f"story-{o['shape']}", "name": f"Story: {o['shape']}",
          "summary": f"{o['line']} {len(picks)} shots, {md['name']} pacing.",
-         "fits": [t for t, v in tags.items() if v["strength"] >= 0.5] or list(tags)[:1], "aspect": "16:9", "fps": 24,
+         "fits": [t for t, v in tags.items() if v >= 0.5] or list(tags)[:1], "aspect": "16:9", "fps": 24,
          "length_s": round(sum(s["seconds"] for s in slots), 3), "bpm": None, "look": None,
          "rules": {"reuse": False, "min_shot_s": MIN_SHOT_S, "snap_to_beat": False, "end": None}, "slots": slots}
     filled = []
@@ -670,9 +718,9 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion"):
         handle = edit._handle(m, k)
         filled.append(edit.fill(m, slot, k, r, edit._span(r, slot["seconds"], trim_mode, handle), slot["seconds"], handle))
     used = sorted({r["state"] for r in rows})  # the states in this cut, which may be fewer than the shoot's
-    fills = {"fills": 1, "method": m["id"], "shoot": prefix, "music": music, "slots": filled,
+    fills = {"fills": 1, "method": m["id"], "shoot": ps[0], **({"shoots": ps} if len(ps) > 1 else {}), "music": music, "slots": filled,
              "state": used[0] if len(used) == 1 else "mixed",
              "story": {"shape": o["shape"], "kind": o["kind"], "strength": o["strength"], "mode": md["name"], "line": o["line"],
                        "picks": {str(p["shot_id"]): {key: p[key] for key in ("scene", "fit", "join_in")} for p in picks}}}
-    d = edit.out_dir(m["id"], prefix)
+    d = edit.out_dir(m["id"], _name(res["prefix"]))
     return fills, d, edit._write(m, fills, d)

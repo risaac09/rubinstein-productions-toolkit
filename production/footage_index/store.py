@@ -63,6 +63,12 @@ def placement(relpath):
     return int(bool(prefix) and split_rel(relpath).startswith(prefix)), relpath.split("/")[1] if "/" in relpath else relpath
 
 
+def under(prefix, col="cl.relpath"):
+    """(SQL condition, its arguments) for the rows whose col starts with a relpath prefix, or with any of a tuple of them."""
+    ps = [prefix] if isinstance(prefix, str) else list(prefix)
+    return "(" + " OR ".join(f"substr({col}, 1, ?) = ?" for _ in ps) + ")", [x for p in ps for x in (len(p), p)]
+
+
 def needs_migration(c):
     return "clip_key" not in {r[1] for r in c.execute("PRAGMA table_info(clips)")}
 
@@ -90,13 +96,14 @@ def add_capture_columns(c):
 
 
 def capture_times(c, prefix=""):
-    """{clip id: (captured_at, captured_from)} for the clips under a relpath prefix that have a capture time. Every read of
+    """{clip id: (captured_at, captured_from)} for the clips under a relpath prefix (or any of a tuple) that have a capture time. Every read of
     the two columns goes through here: a database opened read-only before a read-write connect added them has none, and
     gives {}."""
     if not set(CAPTURE_COLS) <= {r[1] for r in c.execute("PRAGMA table_info(clips)")}:
         return {}
+    where, args = under(prefix, "relpath")
     return {r[0]: (r[1], r[2]) for r in c.execute("SELECT id, captured_at, captured_from FROM clips WHERE captured_at IS NOT NULL "
-                                                  "AND substr(relpath, 1, ?) = ?", (len(prefix), prefix))}
+                                                  f"AND {where}", args)}
 
 
 def rekey_plan(c, abspath_of):

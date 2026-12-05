@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 from rpresolve.color import chroma, rec709_to_lab
 
-from . import edit, gate as G
+from . import edit, gate as G, store
 
 W = 96                           # working width in px; the height follows the thumbnail's own aspect (a vertical clip stays vertical)
 BAR_MEAN, BAR_STD = 0.02, 0.01   # a border row or column this dark and this flat is a letterbox bar
@@ -132,9 +132,10 @@ def scale(c, g):
     captioned shots whose probe class is the caption's (None under SCALE_MIN_CAPS of them), spread the std over gated
     shots of the close probe's cosine minus the wide probe's, and measurable is False when either says the probe
     cannot be trusted on this shoot."""
+    where, args = store.under(g.prefix)
     cap = {r[0]: _caption_scale(json.loads(r[1])) for r in c.execute(
         "SELECT cap.shot_id, cap.data FROM captions cap JOIN shots s ON s.id = cap.shot_id JOIN clips cl ON cl.id = s.clip_id "
-        "WHERE substr(cl.relpath, 1, ?) = ?", (len(g.prefix), g.prefix))}
+        f"WHERE {where}", args)}
     probe = np.array([0.0, 0.5, 1.0, 1.0])[g.size]   # the gate's argmax over gate.SIZES: wide, mid, close, detail
     out, source = probe.copy(), ["probe"] * g.n
     for i, r in enumerate(g.rows):

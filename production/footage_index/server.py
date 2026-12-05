@@ -85,8 +85,13 @@ def plan_variants(prefix: str, n: int = 6, music: str | None = None) -> dict:
     return {"dir": root, "variants": vs}
 
 
+def _story_prefix(prefix, prefixes):
+    """What story.find takes: the one prefix, or the list when prefixes names more folders."""
+    return [*([prefix] if prefix else []), *(prefixes or [])] if prefixes else prefix or []
+
+
 @mcp.tool()
-def find_story(prefix: str, state: str | None = None) -> dict:
+def find_story(prefix: str | None = None, state: str | None = None, prefixes: list[str] | None = None, moves: bool = True) -> dict:
     """Find a story in one shoot's pictures alone (no speech needed), over every camera-original colour state unless one is
     named ("states" counts the shots each gave): scenes in order, six story shapes each with a 0-1
     strength and its evidence (journey, approach, day-arc, transformation are found only when capture order beats shuffled
@@ -94,15 +99,20 @@ def find_story(prefix: str, state: str | None = None) -> dict:
     a strip of the shots it would use. Writes scene-NN.jpg, option-<letter>.jpg and story.json to <edits_dir>/<shoot>-story/.
     Read the sheets before rewriting an option's one-line story; a person picks the letter. found false means capture order
     showed no shape: the options are then any built shape strong enough to offer, and last the shoot in order. An option
-    that would lay the same shots as a stronger one is under "skipped"."""
-    return story.find(store.connect(), prefix, state)
+    that would lay the same shots as a stronger one is under "skipped". A project spread over several card folders: name
+    them all in prefixes (with or without prefix) and they are read as one shoot; "prefixes" in the result says how many
+    gated shots each gave, and the folder is named from the first plus "-and-N-more". The joins use camera movement where
+    the files can be decoded ("moves" counts them); moves=False skips that and decodes nothing."""
+    return story.find(store.connect(), _story_prefix(prefix, prefixes), state, moves=moves)
 
 
 @mcp.tool()
-def plan_story(prefix: str, pick: str, slots: int = 8, music: str | None = None, state: str | None = None) -> dict:
+def plan_story(pick: str, prefix: str | None = None, slots: int = 8, music: str | None = None, state: str | None = None,
+               prefixes: list[str] | None = None, moves: bool = True) -> dict:
     """Write the plan for one option of find_story (its letter or shape name): a generated edit method, fills.json and
-    manifest.json in <edits_dir>/<shoot>-story-<shape>/, cuts only, ready for check, swap and the draft renderer."""
-    fills, d, wrote = story.plan(store.connect(), prefix, pick, n=slots, music=music, state=state)
+    manifest.json in <edits_dir>/<shoot>-story-<shape>/, cuts only, ready for check, swap and the draft renderer. Give the
+    same prefix, prefixes and moves as the find_story call the letter came from."""
+    fills, d, wrote = story.plan(store.connect(), _story_prefix(prefix, prefixes), pick, n=slots, music=music, state=state, moves=moves)
     return {"fills": fills, "dir": d, "wrote": wrote}
 
 

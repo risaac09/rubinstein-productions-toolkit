@@ -28,6 +28,7 @@
   python -m footage_index slots-sheet|compose|plan --swap ... [--variant v2 | --plan-dir PATH]   # act on a variants plan
   python -m footage_index story   Shoots/harvest-day [--state NAME] [--json]   # scenes, six story shapes, a mode, lettered options (every camera-original state unless --state)
   python -m footage_index story   Shoots/harvest-day --pick LETTER|SHAPE [--slots 8] [--music PATH] [--state NAME] [--trim motion|centre]
+  python -m footage_index story   PREFIX [PREFIX ...] [--no-moves] ...   # several folders read as one shoot; --no-moves: joins without camera movement
 """
 import argparse
 import contextlib
@@ -752,15 +753,19 @@ def cmd_plan(a):
 
 
 def cmd_story(a):
-    """story PREFIX: what the shoot's pictures could carry, and the lettered options. With --pick: the plan for one of them."""
+    """story PREFIX [PREFIX ...]: what the shoot's pictures could carry, and the lettered options. With --pick: the plan for
+    one of them. Several prefixes are read as one shoot."""
     from . import story
     if a.pick is not None:  # a plan writes the shoot's profile row, so its connection is read-write
         return _print_fills(*story.plan(store.connect(), a.prefix, a.pick, n=a.slots, music=a.music, state=a.state,
-                                        trim_mode=a.trim))
-    r = story.find(store.connect(readonly=True), a.prefix, a.state)
+                                        trim_mode=a.trim, moves=a.moves))
+    r = story.find(store.connect(readonly=True), a.prefix, a.state, moves=a.moves)
     states = ", ".join(f"{k} {n}" for k, n in r["states"].items())
-    print(f"{r['prefix']}: {r['gated']} shots pass the gate ({'colour states: ' + states if len(r['states']) > 1 else 'colour state ' + str(r['state'])})"
+    print(f"{', '.join(r['prefixes'])}: {r['gated']} shots pass the gate ({'colour states: ' + states if len(r['states']) > 1 else 'colour state ' + str(r['state'])})"
           + (f", clock {r['clock']}, {len(r['scenes'])} scenes" if r["clock"] else ""))
+    if len(r["prefixes"]) > 1:
+        for p, n in r["prefixes"].items():
+            print(f"  {p} gave {n}")
     if r["note"]:
         print(r["note"])
     for s in r["scenes"]:
@@ -774,6 +779,9 @@ def cmd_story(a):
         print(f"  {name:14s} {v['strength']:.2f}  {v['evidence'][0]}")
     if r["mode"]:
         print(f"mode {r['mode']['name']}, {r['mode']['slot_s']:g} s a slot: {'; '.join(r['mode']['evidence'])}")
+    if r["moves"]:
+        print(f"camera movement read on {r['moves']['measured']} of {r['moves']['of']} candidate shots"
+              + ("" if r["moves"]["measured"] else " (files offline or unreadable): the joins go without it"))
     for o in r["options"]:
         print(f"{o['letter']}. {o['shape']:14s} {o['kind']:5s} {o['strength']:.2f}  {o['line']}\n   {o['sheet']}")
     for why in r["skipped"]:
@@ -837,7 +845,8 @@ def main(argv=None):
     s = sub.add_parser("slots-sheet"); s.add_argument("method"); s.add_argument("prefix"); s.add_argument("--state"); _plan_opts(s)
     s = sub.add_parser("compose"); s.add_argument("method"); s.add_argument("prefix"); s.add_argument("picks", metavar="PICKS.json")
     s.add_argument("--trim", choices=["motion", "centre"], default="motion"); s.add_argument("--state"); _plan_opts(s)
-    s = sub.add_parser("story"); s.add_argument("prefix"); s.add_argument("--state"); s.add_argument("--json", action="store_true")
+    s = sub.add_parser("story"); s.add_argument("prefix", nargs="+", metavar="PREFIX"); s.add_argument("--state"); s.add_argument("--json", action="store_true")
+    s.add_argument("--no-moves", dest="moves", action="store_false", help="leave camera movement out of the joins (no footage is decoded)")
     s.add_argument("--pick", metavar="LETTER|SHAPE", help="plan this option of the story (without it: find the options)")
     s.add_argument("--slots", type=int, default=8); s.add_argument("--music"); s.add_argument("--trim", choices=["motion", "centre"], default="motion")
     a = p.parse_args(argv)
