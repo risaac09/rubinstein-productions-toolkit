@@ -103,6 +103,17 @@ def test_card_keeps_text_inside_the_safe_zone_and_darkens_bright_frames():
     assert im.getpixel(corner)[3] > N.card("The boats were pulled up above the line of the tide.", 40).getpixel(corner)[3] == 0
 
 
+def test_crop_is_centred_unless_a_pick_places_it():
+    assert N.crop({}).endswith("'(iw-ow)*0.5':0") and N.crop({"x": 1}).endswith("'(iw-ow)*1':0")
+    for x in (-0.1, 2, "left"):
+        with pytest.raises(ValueError):
+            N.crop({"x": x})
+    band = N.card("The boats were pulled up above the line of the tide.", 255).getchannel("A")
+    box = N.text_box(N.wrap("The boats were pulled up above the line of the tide."))
+    assert band.getpixel((2, box[1] + 60)) > 100 and band.getpixel((N.W - 3, box[1] + 60)) > 100  # the band reaches both edges
+    assert band.getpixel((N.W // 2, box[1] - 220)) == 0  # and is gone well above the text
+
+
 def test_windows_cut_at_the_longest_pauses_and_refuse_too_few():
     speech = [(0.2, 1.0), (1.2, 2.0), (3.0, 4.0), (5.5, 6.0)]  # the 0.2 s gap is inside a line
     assert N.windows(speech, 3, 7.0) == [(0.0, 2.5), (2.5, 4.75), (4.75, 7.0)]

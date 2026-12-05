@@ -30,6 +30,7 @@ SAFE = {"top": 270, "bottom": 670, "side": 65}  # where platform furniture leave
 FONT_PX, ROW_PX, WRAP = 62, 80, 24
 SILENCE_DB, SILENCE_S = -35, 0.3
 TEXTURE_SD = 38   # brightness spread (0 to 255) under the text past which the frame is blurred there
+BAND_FEATHER = 55  # px the band behind the text fades over, above and below
 DUP_COS = 0.9     # two shots this alike do not sit side by side
 # how a line and its picture relate: the line fixes what a loose picture means; each supplies what the other
 # lacks; one adds to the other; the picture carries the beat; or the picture shows what the line names
@@ -205,6 +206,18 @@ def text_box(rows):
     return SAFE["side"], y0 - 30, W - SAFE["side"], y0 + len(rows) * ROW_PX + 30
 
 
+def _band(box):
+    return -200, box[1] - 40, W + 200, box[3] + 40
+
+
+def crop(p):
+    """The 9:16 crop of a pick: centred, or placed by its "x" (0 keeps the left edge, 1 the right)."""
+    x = p.get("x", 0.5)
+    if not isinstance(x, (int, float)) or not 0 <= x <= 1:
+        raise ValueError(f"a pick's x is a number from 0 (left) to 1 (right), not {x!r}")
+    return f"crop='min(iw,ih*9/16)':ih:'(iw-ow)*{x}':0"
+
+
 def backing(luma):
     """How dark the patch behind the text is, from the mean brightness (0 to 255) of the frame under it."""
     return max(0.0, min(0.6, (luma - 50) / 150))
@@ -215,8 +228,8 @@ def card(line, luma, font_path=None, floor=0.0):
     font = ImageFont.truetype(font_path, FONT_PX) if font_path else ImageFont.load_default(FONT_PX)
     rows = wrap(line)
     box = text_box(rows)
-    back = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(back).rounded_rectangle(box, 40, fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
+    back = Image.new("RGBA", (W, H), (0, 0, 0, 0))  # a band the width of the frame, so only its top and bottom feather
+    ImageDraw.Draw(back).rectangle(_band(box), fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(shadow)
     xs = []
@@ -226,7 +239,7 @@ def card(line, luma, font_path=None, floor=0.0):
             raise ValueError(f"this row is wider than the safe zone: {row}")
         xs.append((W - w) / 2)
         d.text((xs[i], box[1] + 30 + i * ROW_PX + 3), row, font=font, fill=(0, 0, 0, 150))
-    im = Image.alpha_composite(back.filter(ImageFilter.GaussianBlur(40)), shadow.filter(ImageFilter.GaussianBlur(4)))
+    im = Image.alpha_composite(back.filter(ImageFilter.GaussianBlur(BAND_FEATHER)), shadow.filter(ImageFilter.GaussianBlur(4)))
     d = ImageDraw.Draw(im)
     for i, row in enumerate(rows):
         d.text((xs[i], box[1] + 30 + i * ROW_PX), row, font=font, fill=(255, 255, 255, 255))
@@ -236,8 +249,8 @@ def card(line, luma, font_path=None, floor=0.0):
 def blur_mask(line):
     """White where the frame is blurred behind the text, feathered to black."""
     m = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(m).rounded_rectangle(text_box(wrap(line)), 40, fill=255)
-    return m.filter(ImageFilter.GaussianBlur(45)).convert("RGB")
+    ImageDraw.Draw(m).rectangle(_band(text_box(wrap(line))), fill=255)
+    return m.filter(ImageFilter.GaussianBlur(BAND_FEATHER)).convert("RGB")
 
 
 def windows(speech, n, total):
@@ -395,7 +408,7 @@ def _mix(inputs, out_args, t_end, bed_db):
 def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None):
     """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen a moment after the cut;
     then a voice guide, an .srt and a check sheet with one frame a beat. Where the frame under a line is busy it is
-    blurred there. A pick's own "lut" and "full_range" win over the arguments."""
+    blurred there. A pick's own "lut" and "full_range" win over the arguments, and its "x" (0 to 1) places the crop."""
     if size:
         set_size(size)
     if music and not os.path.exists(music):
@@ -413,12 +426,12 @@ def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=N
         grade = ("scale=in_range=full:out_range=tv," if p.get("full_range") else "") + (f"lut3d='{cube}'," if cube else "")
         luma = sd = 0.0
         cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", path]
-        fc, last = [f"[0:v]{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
+        fc, last = [f"[0:v]{grade}{crop(p)},scale={W}:{H}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
         if line:
             box = text_box(wrap(line))
             for at in (0.15, 0.5, 0.85):  # the whole hold, not one frame
                 _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss + seg * at:.3f}", "-i", path, "-frames:v", "1",
-                      "-vf", f"{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}", frame])
+                      "-vf", f"{grade}{crop(p)},scale={W}:{H}", frame])
                 st = ImageStat.Stat(Image.open(frame).convert("L").crop(box))
                 luma, sd = max(luma, st.mean[0]), max(sd, st.stddev[0])
             png = os.path.join(work, f"text{n:02d}.png")
@@ -428,7 +441,7 @@ def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=N
                 mask = os.path.join(work, f"mask{n:02d}.png")
                 blur_mask(line).save(mask)
                 cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", mask]
-                fc.append(f"[v0]split[sa][sb];[sb]gblur=sigma=22[bl];[2:v]fps=30,format=gbrp[m];[sa][bl][m]maskedmerge[v1]")
+                fc.append(f"[v0]split[sa][sb];[sb]gblur=sigma=14[bl];[2:v]fps=30,format=gbrp[m];[sa][bl][m]maskedmerge[v1]")
                 last = "v1"
             fc.append(f"[1:v]format=rgba,fade=in:st={TEXT_IN_S}:d=0.3:alpha=1,fade=out:st={seg - 0.35:.2f}:d=0.35:alpha=1[t];[{last}][t]overlay,format=yuv420p[o]")
         else:
