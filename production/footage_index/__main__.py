@@ -793,7 +793,7 @@ def cmd_story(a):
 
 
 def cmd_narrate(a):
-    """narrate find PIECE --prefix PREFIX | narrate render PIECE | narrate voice PIECE TAKE: written lines over footage."""
+    """narrate find PIECE --prefix PREFIX | render PIECE | voice PIECE TAKE | manifest PIECE: written lines over footage."""
     from . import narrate
     if a.action == "find":
         if not a.prefix:
@@ -801,20 +801,28 @@ def cmd_narrate(a):
         beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k, gate=a.gate)
         print("shots that pass the quality gate only" if beats[0]["gated"] else "not gated: every indexed shot of the shoot is a candidate")
         for b in beats:
-            print(f"{b['beat']:2d}. {b['line']}\n    " + ("; ".join(f"{'ABCDEFGH'[i]} {os.path.basename(p['relpath'])} @{p['t']:.0f}s" for i, p in enumerate(b["candidates"])) or "no shot long enough"))
+            print(f"{b['beat']:2d}. {b['line'] or '(no words)'}" + (f"  [{b['relation']}]" if b.get("relation") else "") + "\n    "
+                  + ("holds the shot before it" if b.get("hold") else "; ".join(
+                      f"{'ABCDEFGH'[i]}{'*' if i == b['pick'] else ''} {os.path.basename(p['relpath'])} @{p['t']:.0f}s {p.get('scale') or ''}".rstrip()
+                      for i, p in enumerate(b["candidates"])) or "no shot long enough"))
         bad = narrate.check(beats)
         print("\n".join(bad) if bad else "every beat has a shot")
-        print(f"sheet and picks.json in {a.piece}; set a beat's \"pick\" (0 is A) to change its shot, then narrate render")
+        print(f"sheet and picks.json in {a.piece}; * is the pick, chosen with its neighbours in view. Set a beat's \"pick\" (0 is A) to change it, then narrate render")
     elif a.action == "voice":
         if not a.take:
             raise ValueError("narrate voice needs the recording: narrate voice PIECE TAKE")
         beats, bad = narrate.voice(a.piece, a.take)
         print("; ".join(f"{b['beat']} {b['seconds']:g} s" for b in beats))
         print("\n".join(bad) if bad else "every shot is long enough for the read; narrate render to hear it")
+    elif a.action == "manifest":
+        r = narrate.manifest(a.piece, a.fps, a.music)
+        print(f"{r['file']}: {r['spans']} spans, {r['seconds']} s" + (f", bed {r['bed']}" if r["bed"] else ", no bed")
+              + ("" if r["validated"] else " (not validated: rpresolve is not importable here)")
+              + f"\nbuild it with assemble_timeline at 1080 x 1920; the lines are in {r['captions']} for the editor's subtitle import")
     else:
         r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size)
         for b in r["beats"]:
-            print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  text backing {b['backing']:.2f}")
+            print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  " + (f"text backing {b['backing']:.2f}{', blurred behind' if b['blurred'] else ''}" if b["line"] else "no words"))
         print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only") + (", music under it" if r["music"] else ""))
 
 
@@ -875,11 +883,11 @@ def main(argv=None):
     s.add_argument("--no-moves", dest="moves", action="store_false", help="leave camera movement out of the joins (no footage is decoded)")
     s.add_argument("--pick", metavar="LETTER|SHAPE", help="plan this option of the story (without it: find the options)")
     s.add_argument("--slots", type=int, default=8); s.add_argument("--music"); s.add_argument("--trim", choices=["motion", "centre"], default="motion")
-    s = sub.add_parser("narrate"); s.add_argument("action", choices=["find", "render", "voice"]); s.add_argument("piece", metavar="PIECE_DIR")
+    s = sub.add_parser("narrate"); s.add_argument("action", choices=["find", "render", "voice", "manifest"]); s.add_argument("piece", metavar="PIECE_DIR")
     s.add_argument("take", nargs="?", help="voice: a recording of the lines read aloud"); s.add_argument("--prefix", help="find: the shoot to search")
     s.add_argument("--k", type=int, default=3, help="find: candidates a beat"); s.add_argument("--tag", default="1", help="render: the draft's number")
     s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
-    s.add_argument("--music", help="render: a track to lay under the piece"); s.add_argument("--size", type=int, help="render: type size in px (62)")
+    s.add_argument("--music", help="render, manifest: a track to lay under the piece"); s.add_argument("--fps", type=float, default=30, help="manifest: the timeline's frame rate"); s.add_argument("--size", type=int, help="render: type size in px (62)")
     s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer shots the quality gate fails too")
     a = p.parse_args(argv)
     if a.root:

@@ -137,6 +137,15 @@ def narrate_render(piece_dir: str, tag: str = "1", font: str | None = None, lut:
 
 
 @mcp.tool()
+def narrate_manifest(piece_dir: str, fps: float = 30, music: str | None = None) -> dict:
+    """Write a piece's manifest.json (a span a beat, the draft's own times) for the resolve server's assemble_timeline
+    to build as a 1080 x 1920 [auto] timeline, with a read and music mixed to bed.wav as its bed. The lines go to
+    captions.srt for the editor's subtitle import."""
+    from . import narrate
+    return narrate.manifest(piece_dir, fps, music)
+
+
+@mcp.tool()
 def narrate_voice(piece_dir: str, take: str) -> dict:
     """Retime a piece's beats to the pauses in a recording of its lines read aloud; the next narrate_render carries the read."""
     from . import narrate

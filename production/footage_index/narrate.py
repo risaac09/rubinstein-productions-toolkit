@@ -1,9 +1,12 @@
 """narrate: written lines over footage. A person writes the lines and a picture brief for each; this finds
-candidate shots, renders a vertical draft with each line on screen, and retimes the cut to a read of the lines.
+candidate shots, orders the picks as a run, renders a vertical draft with each line on screen, retimes the cut to
+a read of the lines, and writes a cut manifest an editor timeline can be built from.
 
-A piece is a folder. lines.md holds one beat a row, `LINE | PICTURE BRIEF`. find writes picks.json (candidates
-per beat, "pick" chooses one) and sheet.jpg. render writes the draft, a voice guide and a check sheet. voice
-reads a recording of the lines and sets each beat's seconds from its pauses.
+A piece is a folder. lines.md holds one beat a row, `LINE | PICTURE BRIEF | RELATION` (the relation is optional).
+A line of `-` is a shot with no words. A brief of `=` holds the previous shot under this line. find writes
+picks.json (candidates per beat, "pick" chooses one) and sheet.jpg. render writes the draft, a voice guide, an
+.srt and a check sheet. voice sets each beat's seconds from the pauses in a recording of the lines. manifest
+writes manifest.json for rpresolve's assemble_timeline.
 
 The constants are starting values from two hand-made pieces. Nothing here chooses words or briefs.
 """
@@ -13,48 +16,82 @@ import re
 import subprocess
 import textwrap
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 CPS = 13.0        # characters a second a viewer reads comfortably
 MIN_S = 2.0       # no line is on screen for less
 BREATH_S = 0.6    # after every line
 SENTENCE_S = 0.7  # more after a line that ends a sentence
 LAST_S = 1.2      # more after the last line
+SILENT_S = 3.0    # a shot with no words
+TEXT_IN_S = 0.3   # the picture arrives before the words
 W, H = 1080, 1920
 SAFE = {"top": 270, "bottom": 670, "side": 65}  # where platform furniture leaves a 9:16 frame clear
 FONT_PX, ROW_PX, WRAP = 62, 80, 24
 SILENCE_DB, SILENCE_S = -35, 0.3
+TEXTURE_SD = 38   # brightness spread (0 to 255) under the text past which the frame is blurred there
+DUP_COS = 0.9     # two shots this alike do not sit side by side
+# how a line and its picture relate: the line fixes what a loose picture means; each supplies what the other
+# lacks; one adds to the other; the picture carries the beat; or the picture shows what the line names
+RELATIONS = ("anchor", "relay", "additive", "picture", "literal")
 
 
 def parse_lines(text):
-    """`LINE | BRIEF` rows; blank rows, # headings and markdown table rules are skipped."""
+    """`LINE | BRIEF | RELATION` rows; blank rows, # headings and markdown table rules are skipped."""
     beats = []
     for row in text.splitlines():
         row = row.strip().strip("|").strip()
         if not row or row.startswith("#") or set(row) <= set("-| :"):
             continue
-        if "|" not in row:
-            raise ValueError(f"no picture brief on this row (want LINE | BRIEF): {row}")
-        line, brief = (x.strip() for x in row.split("|", 1))
-        if not line or not brief:
-            raise ValueError(f"an empty line or brief: {row}")
-        beats.append({"beat": len(beats) + 1, "line": line, "brief": brief})
+        cells = [x.strip() for x in row.split("|")]
+        if len(cells) < 2 or len(cells) > 3 or not cells[0] or not cells[1]:
+            raise ValueError(f"want LINE | BRIEF, or LINE | BRIEF | RELATION: {row}")
+        b = {"beat": len(beats) + 1, "line": "" if cells[0] == "-" else cells[0], "brief": cells[1]}
+        if cells[1] == "=":
+            if not beats or not b["line"]:
+                raise ValueError(f"a brief of = holds the previous shot under a line, so it needs both: {row}")
+            b["hold"] = True
+        if len(cells) == 3 and cells[2]:
+            name, _, why = (x.strip() for x in cells[2].partition(":"))
+            if name not in RELATIONS:
+                raise ValueError(f"the relation is one of {', '.join(RELATIONS)}: {row}")
+            if name == "literal" and not why:
+                raise ValueError(f"a literal picture needs its reason (literal: why): {row}")
+            b["relation"] = name
+            if why:
+                b["why"] = why
+        beats.append(b)
     if not beats:
         raise ValueError("no lines found")
     return beats
 
 
 def read_s(line):
-    return max(MIN_S, len(line) / CPS)
+    return max(MIN_S, len(line) / CPS) if line else 0.0
 
 
 def seconds(line, last=False):
     """How long a line's shot holds: reading time, a breath, more at a sentence end or the end."""
+    if not line:
+        return SILENT_S
     return round(read_s(line) + BREATH_S + (LAST_S if last else SENTENCE_S if line.rstrip()[-1:] in ".!?" else 0), 2)
 
 
-def wrap(line, width=WRAP):
+def hold_s(beats, i):
+    return beats[i].get("seconds") or seconds(beats[i]["line"], last=i == len(beats) - 1)
+
+
+def run_s(beats, i):
+    """A beat's seconds plus those of the beats after it that hold its shot."""
+    j = i + 1
+    while j < len(beats) and beats[j].get("hold"):
+        j += 1
+    return round(sum(hold_s(beats, k) for k in range(i, j)), 2)
+
+
+def wrap(line, width=None):
     """The narrowest wrap that keeps the row count, so no word sits alone on the last row."""
+    width = width or WRAP
     best = textwrap.wrap(line, width)
     for w in range(width - 1, 9, -1):
         rows = textwrap.wrap(line, w)
@@ -82,21 +119,50 @@ def passing(c, prefix):
     return {r["id"] for r, ok in zip(g.rows, g.ok) if ok and r}
 
 
+def _scale(caption):
+    s = str((caption or {}).get("shot_size") or "").lower()
+    return next((k for k in ("wide", "medium", "close") if s.startswith(k)), None)
+
+
 def candidates(c, beats, prefix, k=3, find=None, ok=None):
-    """k candidate shots per beat from one shoot. A clip too short for its line is not offered, and a clip
-    that is some earlier beat's first candidate is not offered again. ok: shot ids to keep to (the gate's passes)."""
+    """k candidate shots per beat from one shoot. A clip too short for its line (and the lines that hold it) is not
+    offered, and a clip that is some earlier beat's first candidate is not offered again. ok: shot ids to keep to."""
     if find is None:
         from . import search
         find = search.find
     used = set()
     for i, b in enumerate(beats):
-        need = seconds(b["line"], last=i == len(beats) - 1)
-        b["candidates"] = [{"shot": r["id"], "relpath": r["relpath"], "t": r["t"], "duration": r["duration"], "thumb": r["thumb"]}
+        b["candidates"], b["pick"] = [], 0
+        if b.get("hold"):
+            continue
+        need = run_s(beats, i)
+        b["candidates"] = [{"shot": r["id"], "relpath": r["relpath"], "t": r["t"], "duration": r["duration"], "thumb": r["thumb"],
+                            "scale": _scale(r.get("caption"))}
                            for r in find(c, b["brief"], limit=k * 12, prefix=prefix, max_per_clip=1, exclude_clips=tuple(used))
                            if (r["duration"] or 0) >= need + 0.2 and (ok is None or r["id"] in ok)][:k]
-        b["pick"] = 0
         if b["candidates"]:
             used.add(b["candidates"][0]["relpath"])
+    return beats
+
+
+def sequence(beats, vectors=None):
+    """Set each beat's pick with its neighbour in view: the best-ranked candidate, unless it repeats the last shot's
+    scale, is nearly the same picture as the last shot, is a take already used, or opens the piece on something
+    other than a wide. Greedy, first beat to last. vectors: {shot id: unit embedding}; without them only scale is read."""
+    vectors, prev, taken = vectors or {}, None, set()
+    for b in beats:
+        if not b.get("candidates"):
+            continue
+
+        def cost(ip):
+            i, p = ip
+            a, z = vectors.get(p["shot"]), vectors.get(prev["shot"]) if prev else None
+            return (i + (1e6 if p["relpath"] in taken else 0)
+                    + (2 if prev and p.get("scale") and p["scale"] == prev.get("scale") else 0)
+                    + (4 if a is not None and z is not None and float(a @ z) > DUP_COS else 0)
+                    + (2 if prev is None and p.get("scale") not in (None, "wide") else 0))
+        b["pick"], prev = min(enumerate(b["candidates"]), key=cost)
+        taken.add(prev["relpath"])
     return beats
 
 
@@ -112,21 +178,25 @@ def check(beats):
     """Every reason these picks cannot be rendered, in words. Empty means go."""
     bad, seen = [], {}
     for i, b in enumerate(beats):
-        p, n = chosen(b), b["beat"]
+        n, hold = b["beat"], hold_s(beats, i)
+        if b["line"]:
+            if hold < read_s(b["line"]) - 0.05:
+                bad.append(f"beat {n}: {hold:.1f} s is less than the {read_s(b['line']):.1f} s the line takes to read")
+            if len(wrap(b["line"])) * ROW_PX > H - SAFE["top"] - SAFE["bottom"]:
+                bad.append(f"beat {n}: {len(wrap(b['line']))} rows of text do not fit the safe zone; split the line")
+        if b.get("hold"):
+            if i == 0:
+                bad.append("beat 1: there is no shot before it to hold")
+            continue
+        p = chosen(b)
         if p is None:
             bad.append(f"beat {n}: no shot long enough was found for it")
             continue
         if p["relpath"] in seen:
             bad.append(f"beat {n}: the same take as beat {seen[p['relpath']]} ({p['relpath']})")
         seen[p["relpath"]] = n
-        hold = b.get("seconds") or seconds(b["line"], last=i == len(beats) - 1)
-        if (p["duration"] or 0) < hold + 0.2:
-            bad.append(f"beat {n}: the clip runs {p['duration'] or 0:.1f} s and the line needs {hold:.1f} s")
-        if hold < read_s(b["line"]) - 0.05:
-            bad.append(f"beat {n}: {hold:.1f} s is less than the {read_s(b['line']):.1f} s the line takes to read")
-        rows = wrap(b["line"])
-        if len(rows) * ROW_PX > H - SAFE["top"] - SAFE["bottom"]:
-            bad.append(f"beat {n}: {len(rows)} rows of text do not fit the safe zone; split the line")
+        if (p["duration"] or 0) < run_s(beats, i) + 0.2:
+            bad.append(f"beat {n}: the clip runs {p['duration'] or 0:.1f} s and the line needs {run_s(beats, i):.1f} s")
     return bad
 
 
@@ -140,13 +210,13 @@ def backing(luma):
     return max(0.0, min(0.6, (luma - 50) / 150))
 
 
-def card(line, luma, font_path=None):
+def card(line, luma, font_path=None, floor=0.0):
     """The line as a transparent 1080 x 1920 picture: white type, a soft shadow, a dark patch scaled to the frame."""
     font = ImageFont.truetype(font_path, FONT_PX) if font_path else ImageFont.load_default(FONT_PX)
     rows = wrap(line)
     box = text_box(rows)
     back = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(back).rounded_rectangle(box, 40, fill=(0, 0, 0, int(backing(luma) * 255)))
+    ImageDraw.Draw(back).rounded_rectangle(box, 40, fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(shadow)
     xs = []
@@ -161,6 +231,13 @@ def card(line, luma, font_path=None):
     for i, row in enumerate(rows):
         d.text((xs[i], box[1] + 30 + i * ROW_PX), row, font=font, fill=(255, 255, 255, 255))
     return im
+
+
+def blur_mask(line):
+    """White where the frame is blurred behind the text, feathered to black."""
+    m = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(m).rounded_rectangle(text_box(wrap(line)), 40, fill=255)
+    return m.filter(ImageFilter.GaussianBlur(45)).convert("RGB")
 
 
 def windows(speech, n, total):
@@ -211,12 +288,24 @@ def _save(piece, beats):
         json.dump(beats, f, indent=1, ensure_ascii=False)
 
 
+def _vectors(c, beats):
+    import numpy as np
+    ids = [p["shot"] for b in beats for p in b["candidates"]]
+    try:
+        return {s: np.frombuffer(e, dtype=np.float32) for s, e in c.execute(
+            "SELECT shot_id, embedding FROM vec_shots WHERE shot_id IN (%s)" % ",".join("?" * len(ids)), ids)} if ids else {}
+    except Exception:  # an index with no vectors still gets the scale rule
+        return {}
+
+
 def find(c, piece, prefix, k=3, finder=None, gate=True):
-    """lines.md to picks.json and sheet.jpg (a row a beat, candidates A, B, C). Only shots that pass the quality gate
-    are offered, unless gate is false or the gate cannot read the shoot; beat 1's "gated" says which."""
+    """lines.md to picks.json and sheet.jpg (a row a beat, candidates A, B, C), the picks set by sequence(). Only shots
+    that pass the quality gate are offered, unless gate is false or the gate cannot read the shoot; beat 1's "gated"
+    says which."""
     ok = passing(c, prefix) if gate else None
     with open(os.path.join(piece, "lines.md")) as f:
         beats = candidates(c, parse_lines(f.read()), prefix, k, finder, ok)
+    sequence(beats, _vectors(c, beats) if finder is None else None)
     beats[0]["gated"] = ok is not None
     _save(piece, beats)
     sheet = Image.new("RGB", (k * 324, len(beats) * 204), (20, 20, 20))
@@ -227,7 +316,8 @@ def find(c, piece, prefix, k=3, finder=None, gate=True):
                 im = Image.open(p["thumb"]).convert("RGB")
                 im.thumbnail((320, 180))
                 sheet.paste(im, (i * 324, r * 204 + 20))
-            d.text((i * 324 + 4, r * 204 + 4), f"{b['beat']}{'ABCDEFGH'[i]}  {os.path.basename(p['relpath'])} @{p['t']:.0f}s", fill=(255, 255, 255))
+            d.text((i * 324 + 4, r * 204 + 4), f"{b['beat']}{'ABCDEFGH'[i]}{' *' if i == b['pick'] else ''}  {os.path.basename(p['relpath'])} @{p['t']:.0f}s",
+                   fill=(255, 255, 255))
     sheet.save(os.path.join(piece, "sheet.jpg"), quality=88)
     return beats
 
@@ -235,6 +325,8 @@ def find(c, piece, prefix, k=3, finder=None, gate=True):
 def voice(piece, take):
     """Set each beat's seconds from the pauses in a read of the lines, and note the take for the render."""
     beats = _load(piece)
+    if any(not b["line"] for b in beats):
+        raise ValueError("a piece with a wordless shot cannot be retimed to a read yet: the read has no pause to place it by")
     total, has_a = _probe(take)
     if not has_a:
         raise ValueError(f"{take} has no audio")
@@ -250,80 +342,165 @@ def voice(piece, take):
     return beats, bad
 
 
-def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None):
-    """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen; then a voice guide and
-    a check sheet with one frame a beat. A pick's own "lut" and "full_range" win over the arguments."""
+def _spans(beats, resolve):
+    """One {beat, pick, path, ss, seg, has_a} a beat: where in which file it plays. A held beat carries on from where
+    the beat before it stopped."""
     if resolve is None:
         from . import roots
         resolve = roots.local_paths
+    bad = check(beats)
+    if bad:
+        raise ValueError("not built:\n  " + "\n  ".join(bad))
+    out = []
+    for i, b in enumerate(beats):
+        seg = hold_s(beats, i)
+        if b.get("hold"):
+            last = out[-1]
+            out.append({**last, "beat": b, "ss": round(last["ss"] + last["seg"], 3), "seg": seg})
+            continue
+        p = chosen(b)
+        path = next((x for x in resolve(p["relpath"]) if os.path.exists(x)), None)
+        if path is None:
+            raise ValueError(f"beat {b['beat']}: {p['relpath']} is not readable on this machine")
+        dur, has_a = _probe(path)
+        run = run_s(beats, i)
+        if dur < run + 0.1:
+            raise ValueError(f"beat {b['beat']}: the file runs {dur:.1f} s and the line needs {run:.1f} s")
+        out.append({"beat": b, "pick": p, "path": path, "ss": round(max(0.0, min(p["t"] - run / 2, dur - run - 0.05)), 3), "seg": seg, "has_a": has_a})
+    return out
+
+
+def _name(piece):
+    return re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(os.path.abspath(piece))).strip("-") or "piece"
+
+
+def _srt(path, cues):
+    stamp = lambda t: f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d},{int(round(t % 1 * 1000)) % 1000:03d}"
+    with open(path, "w") as f:
+        f.write("".join(f"{k}\n{stamp(a)} --> {stamp(z)}\n{line}\n\n" for k, (a, z, line) in enumerate(cues, 1)))
+
+
+def _mix(inputs, out_args, t_end, bed_db):
+    """ffmpeg arguments that mix input 0's sound (at bed_db) with the (path, dB, fade) sources after it."""
+    cmd, parts, ins = [], [f"[0:a]volume={bed_db}dB[a0]"], ["[a0]"]
+    for src, db, fade in inputs:
+        cmd += ["-i", src]
+        k = len(ins)
+        parts.append(f"[{k}:a]aresample=48000,volume={db}dB" + (f",afade=t=out:st={max(0.0, t_end - 1.5):.2f}:d=1.5" if fade else "") + f"[a{k}]")
+        ins.append(f"[a{k}]")
+    return cmd + ["-filter_complex", ";".join(parts) + f";{''.join(ins)}amix=inputs={len(ins)}:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
+                  "-map", "[a]"] + out_args
+
+
+def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None):
+    """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen a moment after the cut;
+    then a voice guide, an .srt and a check sheet with one frame a beat. Where the frame under a line is busy it is
+    blurred there. A pick's own "lut" and "full_range" win over the arguments."""
     if size:
         set_size(size)
     if music and not os.path.exists(music):
         raise ValueError(f"no music file at {music}")
     beats = _load(piece)
-    bad = check(beats)
-    if bad:
-        raise ValueError("not rendered:\n  " + "\n  ".join(bad))
+    spans = _spans(beats, resolve)
     work = os.path.join(piece, "work")
     os.makedirs(work, exist_ok=True)
+    frame = os.path.join(work, "frame.png")
     segs, guide, t0 = [], [], 0.0
-    for i, b in enumerate(beats):
-        p, n = chosen(b), b["beat"]
-        path = next((x for x in resolve(p["relpath"]) if os.path.exists(x)), None)
-        if path is None:
-            raise ValueError(f"beat {n}: {p['relpath']} is not readable on this machine")
-        dur, has_a = _probe(path)
-        seg = b.get("seconds") or seconds(b["line"], last=i == len(beats) - 1)
-        if dur < seg + 0.1:
-            raise ValueError(f"beat {n}: the file runs {dur:.1f} s and the line needs {seg:.1f} s")
-        ss = max(0.0, min(p["t"] - seg / 2, dur - seg - 0.05))
+    for s in spans:
+        b, p, path, ss, seg = s["beat"], s["pick"], s["path"], s["ss"], s["seg"]
+        n, line = b["beat"], b["line"]
         cube = p.get("lut") or lut
         grade = ("scale=in_range=full:out_range=tv," if p.get("full_range") else "") + (f"lut3d='{cube}'," if cube else "")
-        frame = os.path.join(work, "frame.png")
-        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss + seg / 2:.3f}", "-i", path, "-frames:v", "1",
-              "-vf", f"{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}", frame])
-        luma = sum(Image.open(frame).convert("L").crop(text_box(wrap(b["line"]))).resize((32, 32)).tobytes()) / 1024
-        png = os.path.join(work, f"text{n:02d}.png")
-        card(b["line"], luma, font).save(png)
-        out = os.path.join(work, f"seg{n:02d}.mp4")
-        cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", path, "-loop", "1", "-t", f"{seg:.3f}", "-i", png]
-        if not has_a:
+        luma = sd = 0.0
+        cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", path]
+        fc, last = [f"[0:v]{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
+        if line:
+            box = text_box(wrap(line))
+            for at in (0.15, 0.5, 0.85):  # the whole hold, not one frame
+                _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss + seg * at:.3f}", "-i", path, "-frames:v", "1",
+                      "-vf", f"{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}", frame])
+                st = ImageStat.Stat(Image.open(frame).convert("L").crop(box))
+                luma, sd = max(luma, st.mean[0]), max(sd, st.stddev[0])
+            png = os.path.join(work, f"text{n:02d}.png")
+            card(line, luma, font, floor=0.25 if sd > TEXTURE_SD else 0.0).save(png)
+            cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", png]
+            if sd > TEXTURE_SD:
+                mask = os.path.join(work, f"mask{n:02d}.png")
+                blur_mask(line).save(mask)
+                cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", mask]
+                fc.append(f"[v0]split[sa][sb];[sb]gblur=sigma=22[bl];[2:v]fps=30,format=gbrp[m];[sa][bl][m]maskedmerge[v1]")
+                last = "v1"
+            fc.append(f"[1:v]format=rgba,fade=in:st={TEXT_IN_S}:d=0.3:alpha=1,fade=out:st={seg - 0.35:.2f}:d=0.35:alpha=1[t];[{last}][t]overlay,format=yuv420p[o]")
+        else:
+            fc.append(f"[{last}]format=yuv420p[o]")
+        amap = "0:a:0"
+        if not s["has_a"]:
+            amap = f"{cmd.count('-i')}:a:0"
             cmd += ["-f", "lavfi", "-t", f"{seg:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-        fc = (f"[0:v]{grade}crop='min(iw,ih*9/16)':ih,scale={W}:{H}:flags=lanczos,fps=30[v];"
-              f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1,fade=out:st={seg - 0.35:.2f}:d=0.35:alpha=1[t];[v][t]overlay,format=yuv420p[o]")
-        _run(cmd + ["-filter_complex", fc, "-map", "[o]", "-map", "0:a:0" if has_a else "2:a:0",
+        out = os.path.join(work, f"seg{n:02d}.mp4")
+        _run(cmd + ["-filter_complex", ";".join(fc), "-map", "[o]", "-map", amap,
                     "-af", f"aresample=48000,afade=t=in:d=0.15,afade=t=out:st={seg - 0.2:.2f}:d=0.2", "-ac", "2", "-t", f"{seg:.3f}",
                     "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-color_primaries", "bt709", "-color_trc", "bt709",
                     "-colorspace", "bt709", "-c:a", "aac", "-b:a", "256k", out])
         segs.append(out)
-        guide.append((n, round(t0, 1), round(t0 + seg, 1), b["line"], round(luma), os.path.basename(p["relpath"])))
+        guide.append({"beat": n, "in": round(t0, 1), "out": round(t0 + seg, 1), "line": line, "file": os.path.basename(path),
+                      "luma": round(luma), "texture": round(sd), "backing": round(max(0.25 if sd > TEXTURE_SD else 0, backing(luma)), 2) if line else 0,
+                      "blurred": sd > TEXTURE_SD})
         t0 += seg
     with open(os.path.join(work, "list.txt"), "w") as f:
-        f.write("".join(f"file '{os.path.basename(s)}'\n" for s in segs))
-    name = re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(os.path.abspath(piece))).strip("-") or "piece"
-    final = os.path.join(piece, f"{name}_draft{tag}_9x16.mp4")
+        f.write("".join(f"file '{os.path.basename(x)}'\n" for x in segs))
+    final = os.path.join(piece, f"{_name(piece)}_draft{tag}_9x16.mp4")
     take = beats[0].get("voice")
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "list.txt")]
-    mix, ins = [f"[0:a]volume={-14 if take else 0}dB[a0]"], ["[a0]"]  # camera sound drops under a read
-    for src, db in ((take, 0), (music, -20 if take else -12)):
-        if src:
-            cmd += ["-i", src]
-            k = len(ins)
-            mix.append(f"[{k}:a]aresample=48000,volume={db}dB" + (f",afade=t=out:st={max(0.0, t0 - 1.5):.2f}:d=1.5" if src is music else "") + f"[a{k}]")
-            ins.append(f"[a{k}]")
-    cmd += ["-filter_complex", ";".join(mix) + f";{''.join(ins)}amix=inputs={len(ins)}:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
-            "-map", "0:v", "-map", "[a]"]
-    _run(cmd + ["-c:v", "copy", "-ar", "48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", final])
+    extra = [(take, 0, False)] * bool(take) + [(music, -20 if take else -12, True)] * bool(music)  # camera sound drops under a read
+    _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "list.txt")]
+         + _mix(extra, ["-map", "0:v", "-c:v", "copy", "-ar", "48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", final], t0, -14 if take else 0))
+    said = [g for g in guide if g["line"]]
     with open(os.path.join(piece, f"voice-guide-draft{tag}.md"), "w") as f:
         f.write("# Voice guide: read each line inside its window\n\n| # | In | Out | Line |\n|---|---|---|---|\n"
-                + "".join(f"| {n} | {a} | {z} | {line} |\n" for n, a, z, line, _, _ in guide))
-    stamp = lambda t: f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d},{int(round(t % 1 * 1000)) % 1000:03d}"
-    with open(os.path.join(piece, f"captions-draft{tag}.srt"), "w") as f:  # the lines as a sidecar, for a platform's own captions
-        f.write("".join(f"{n}\n{stamp(a)} --> {stamp(z)}\n{line}\n\n" for n, a, z, line, _, _ in guide))
+                + "".join(f"| {g['beat']} | {g['in']} | {g['out']} | {g['line']} |\n" for g in said))
+    _srt(os.path.join(piece, f"captions-draft{tag}.srt"), [(g["in"], g["out"], g["line"]) for g in said])
     sheet = Image.new("RGB", (270 * len(guide), 480))
-    for i, (_, a, z, *_rest) in enumerate(guide):
-        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(a + z) / 2:.2f}", "-i", final, "-frames:v", "1", "-vf", "scale=270:480", frame])
+    for i, g in enumerate(guide):
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(g['in'] + g['out']) / 2:.2f}", "-i", final, "-frames:v", "1", "-vf", "scale=270:480", frame])
         sheet.paste(Image.open(frame), (270 * i, 0))
     sheet.save(os.path.join(piece, f"check-draft{tag}.jpg"), quality=85)
-    return {"file": final, "seconds": round(t0, 1), "voice": bool(take), "music": bool(music),
-            "beats": [{"beat": n, "in": a, "out": z, "file": src, "luma": luma, "backing": round(backing(luma), 2)} for n, a, z, _, luma, src in guide]}
+    return {"file": final, "seconds": round(t0, 1), "voice": bool(take), "music": bool(music), "beats": guide}
+
+
+def manifest(piece, fps=30, music=None, resolve=None):
+    """manifest.json: the piece as a cut manifest (version 2, no speech), a span a beat with the times the draft uses,
+    for rpresolve's assemble_timeline to build as an editor timeline. A read, and music under it, are mixed to bed.wav
+    and named as the manifest's music; music alone is named as it is. The lines go beside it as captions.srt."""
+    if music and not os.path.exists(music):
+        raise ValueError(f"no music file at {music}")
+    beats = _load(piece)
+    spans = _spans(beats, resolve)
+    ids, cues, t0 = {}, [], 0.0
+    for s in spans:
+        ids.setdefault(s["path"], f"s{len(ids) + 1}")
+        if s["beat"]["line"]:
+            cues.append((t0, t0 + s["seg"], s["beat"]["line"]))
+        t0 += s["seg"]
+    m = {"version": 2, "speech": False, "fps": fps, "camera_sound": True, "sources": [{"id": i, "path": p} for p, i in ids.items()],
+         "clips": [{"name": _name(piece), "spans": [{"source": ids[s["path"]], "in": s["ss"], "out": round(s["ss"] + s["seg"], 3)} for s in spans]}]}
+    take, bed = beats[0].get("voice"), music
+    if take:
+        bed = os.path.join(os.path.abspath(piece), "bed.wav")
+        _run(["ffmpeg", "-v", "error", "-y", "-i", take] + _mix([(music, -20, True)] * bool(music), ["-ar", "48000", bed], t0, 0))
+    if bed:
+        m["music"] = {"path": os.path.abspath(bed), "in": 0.0}
+    try:
+        from rpresolve import cutlist
+    except ImportError:
+        cutlist = None
+    if cutlist:
+        try:
+            cutlist.validate_manifest(m, allow_no_speech=True)
+        except cutlist.CutlistError as e:
+            raise ValueError(f"the manifest does not validate: {e}")
+    out = os.path.join(piece, "manifest.json")
+    with open(out, "w") as f:
+        json.dump(m, f, indent=1)
+    _srt(os.path.join(piece, "captions.srt"), cues)
+    return {"file": out, "spans": len(spans), "seconds": round(t0, 2), "bed": m.get("music", {}).get("path"), "validated": bool(cutlist),
+            "captions": os.path.join(piece, "captions.srt")}

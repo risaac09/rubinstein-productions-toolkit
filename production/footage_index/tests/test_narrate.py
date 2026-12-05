@@ -116,6 +116,8 @@ def test_narrate_command_reports_a_missing_piece_and_a_missing_take(tmp_path):
         main(["narrate", "render", str(tmp_path)])
     with pytest.raises(SystemExit, match="needs the recording"):
         main(["narrate", "voice", str(tmp_path)])
+    with pytest.raises(SystemExit, match="no picks.json"):
+        main(["narrate", "manifest", str(tmp_path)])
     with pytest.raises(SystemExit, match="needs --prefix"):
         main(["narrate", "find", str(tmp_path)])
 
@@ -151,3 +153,76 @@ def test_render_and_voice_on_generated_clips(tmp_path):
     assert bad == [] and abs(beats[0]["seconds"] - 3.0) < 0.15 and abs(beats[1]["seconds"] - 3.0) < 0.15
     r = N.render(str(piece), tag="2", resolve=lambda rel: [str(tmp_path / rel)], music=str(tmp_path / "a.mp4"))
     assert r["voice"] and r["music"] and abs(N._probe(r["file"])[0] - 6.0) < 0.3
+    m = N.manifest(str(piece), resolve=lambda rel: [str(tmp_path / rel)], music=str(tmp_path / "a.mp4"))
+    assert m["bed"] == str(piece / "bed.wav") and abs(N._probe(m["bed"])[0] - 6.0) < 0.3  # the read and the music, mixed
+    assert json.loads((piece / "manifest.json").read_text())["music"]["path"] == m["bed"]
+
+
+def test_parse_lines_reads_a_relation_a_wordless_shot_and_a_held_shot():
+    beats = N.parse_lines("One | wide shore | relay\n- | gulls lifting\nTwo | = | literal: the line names the gull\n")
+    assert [(b["line"], b.get("relation"), b.get("hold", False)) for b in beats] == [("One", "relay", False), ("", None, False), ("Two", "literal", True)]
+    assert beats[2]["why"] == "the line names the gull" and N.seconds("") == N.SILENT_S
+    for text in ("One | wide | pretty", "One | wide | literal", "One | =", "- | wide\n- | ="):
+        with pytest.raises(ValueError):
+            N.parse_lines(text)
+
+
+def test_a_held_line_asks_one_clip_for_both_and_check_counts_the_run():
+    beats = N.parse_lines("First line here | wide\nA second line held. | =\n")
+    assert N.run_s(beats, 0) == 6.4 and N.run_s(beats, 1) == 3.8  # the held line is the last, so it takes the end pause
+    N.candidates(None, beats, "Shoots/day", find=_finder([_row(1, 4.0), _row(2, 7.0)]))
+    assert [p["shot"] for p in beats[0]["candidates"]] == [2] and beats[1]["candidates"] == []
+    assert N.check(beats) == []
+    beats[0]["candidates"][0]["duration"] = 4.0
+    assert "the line needs 6.4 s" in N.check(beats)[0]
+
+
+def test_sequence_varies_scale_avoids_twins_and_used_takes_and_opens_wide():
+    import numpy as np
+
+    def beat(n, *cands):
+        return {"beat": n, "line": "x", "brief": "y", "pick": 0,
+                "candidates": [{"shot": s, "relpath": f"c{s}.mov", "scale": sc, "t": 1.0, "duration": 9.0, "thumb": None} for s, sc in cands]}
+    beats = [beat(1, (1, "close"), (2, "wide")), beat(2, (3, "wide"), (4, "medium")), beat(3, (4, "medium"), (5, "close")), beat(4, (6, "wide"), (7, "wide"))]
+    e = lambda *v: np.array(v, np.float32)
+    N.sequence(beats, {5: e(1, 0), 6: e(1, 0), 7: e(0, 1)})
+    # opens on the wide; then not wide again; then not the take beat 2 used; then not the twin of shot 5
+    assert [N.chosen(b)["shot"] for b in beats] == [2, 4, 5, 7]
+    assert [b["pick"] for b in N.sequence([beat(1, (1, None), (2, None))])] == [0]  # nothing known: the search's order stands
+
+
+def test_check_refuses_a_hold_with_nothing_before_it_and_voice_refuses_a_wordless_shot(tmp_path):
+    assert N.check([{"beat": 1, "line": "x", "brief": "=", "hold": True, "candidates": []}]) == ["beat 1: there is no shot before it to hold"]
+    (tmp_path / "picks.json").write_text(json.dumps(N.parse_lines("- | wide\n")))
+    with pytest.raises(ValueError, match="wordless"):
+        N.voice(str(tmp_path), "take.wav")
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg")
+def test_held_and_wordless_beats_render_and_make_a_manifest(tmp_path):
+    for name, src in (("a.mp4", "testsrc=n=0"), ("b.mp4", "color=c=white")):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"{src}:s=640x360:r=25:d=9", "-pix_fmt", "yuv420p", str(tmp_path / name)], check=True)
+    piece = tmp_path / "piece"
+    piece.mkdir()
+    beats = N.parse_lines("First line here | x\nA second line held. | =\n- | y\n")
+    for b, f in ((beats[0], "a.mp4"), (beats[2], "b.mp4")):
+        b["candidates"], b["pick"] = [{"shot": 1, "relpath": f, "t": 4.5, "duration": 9.0, "thumb": None}], 0
+    beats[1]["candidates"] = []
+    (piece / "picks.json").write_text(json.dumps(beats))
+    where = lambda rel: [str(tmp_path / rel)]
+    r = N.render(str(piece), resolve=where)
+    assert abs(N._probe(r["file"])[0] - (2.6 + 3.3 + 3.0)) < 0.3
+    assert [g["file"] for g in r["beats"]] == ["a.mp4", "a.mp4", "b.mp4"]
+    assert r["beats"][0]["blurred"] and r["beats"][0]["backing"] >= 0.25  # the test card is busy under the text
+    assert not r["beats"][2]["blurred"] and r["beats"][2]["backing"] == 0  # no words, nothing behind them
+    assert (piece / "captions-draft1.srt").read_text().count(" --> ") == 2
+
+    m = N.manifest(str(piece), resolve=where)
+    doc = json.loads((piece / "manifest.json").read_text())
+    one, two, three = doc["clips"][0]["spans"]
+    assert m["spans"] == 3 and one["source"] == two["source"] != three["source"] and two["in"] == one["out"]
+    assert abs(sum(s["out"] - s["in"] for s in doc["clips"][0]["spans"]) - r["seconds"]) < 0.05 and "music" not in doc and doc["camera_sound"] is True
+    assert (piece / "captions.srt").read_text().count(" --> ") == 2
+    cmd_assemble = pytest.importorskip("rpresolve.cmd_assemble")
+    plan = cmd_assemble.plan(doc)
+    assert m["validated"] and [s["continues"] for s in plan["spans"]] == [False, True, False]
