@@ -114,6 +114,16 @@ def test_crop_is_centred_unless_a_pick_places_it():
     assert band.getpixel((N.W // 2, box[1] - 220)) == 0  # and is gone well above the text
 
 
+def test_text_sits_high_centre_or_low_inside_the_safe_zone():
+    rows = N.wrap("The boats were pulled up above the line of the tide.")
+    high, mid, low = (N.text_box(rows, w) for w in N.PLACES)
+    assert high[1] < mid[1] < low[1] and high[1] >= N.SAFE["top"] and low[3] <= N.H - N.SAFE["bottom"]
+    alpha = N.card(" ".join(rows), 40, where="low").getchannel("A").point(lambda a: 255 if a > 200 else 0)
+    assert alpha.getbbox()[1] > mid[3] - 60 and alpha.getbbox()[3] <= N.H - N.SAFE["bottom"]
+    with pytest.raises(ValueError):
+        N.text_box(rows, "bottom")
+
+
 def test_windows_cut_at_the_longest_pauses_and_refuse_too_few():
     speech = [(0.2, 1.0), (1.2, 2.0), (3.0, 4.0), (5.5, 6.0)]  # the 0.2 s gap is inside a line
     assert N.windows(speech, 3, 7.0) == [(0.0, 2.5), (2.5, 4.75), (4.75, 7.0)]
@@ -227,6 +237,11 @@ def test_held_and_wordless_beats_render_and_make_a_manifest(tmp_path):
     assert r["beats"][0]["blurred"] and r["beats"][0]["backing"] >= 0.25  # the test card is busy under the text
     assert not r["beats"][2]["blurred"] and r["beats"][2]["backing"] == 0  # no words, nothing behind them
     assert (piece / "captions-draft1.srt").read_text().count(" --> ") == 2
+    assert [g["text"] for g in r["beats"]] == ["centre", "centre", None]
+    beats[0]["text"] = "low"
+    (piece / "picks.json").write_text(json.dumps(beats))
+    placed = N.render(str(piece), tag="p", resolve=where, place=True)
+    assert placed["beats"][0]["text"] == "low" and placed["beats"][1]["text"] in N.PLACES  # a stated place wins; the rest are measured
 
     m = N.manifest(str(piece), resolve=where)
     doc = json.loads((piece / "manifest.json").read_text())

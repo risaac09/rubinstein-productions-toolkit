@@ -201,8 +201,14 @@ def check(beats):
     return bad
 
 
-def text_box(rows):
-    y0 = (SAFE["top"] + H - SAFE["bottom"]) // 2 - len(rows) * ROW_PX // 2
+PLACES = ("high", "centre", "low")  # where in the safe zone a line sits
+
+
+def text_box(rows, where="centre"):
+    if where not in PLACES:
+        raise ValueError(f"a beat's text is one of {', '.join(PLACES)}, not {where!r}")
+    tall, top, bottom = len(rows) * ROW_PX, SAFE["top"] + 40, H - SAFE["bottom"] - 40
+    y0 = {"high": top, "centre": (top + bottom - tall) // 2, "low": bottom - tall}[where]
     return SAFE["side"], y0 - 30, W - SAFE["side"], y0 + len(rows) * ROW_PX + 30
 
 
@@ -223,11 +229,11 @@ def backing(luma):
     return max(0.0, min(0.6, (luma - 50) / 150))
 
 
-def card(line, luma, font_path=None, floor=0.0):
+def card(line, luma, font_path=None, floor=0.0, where="centre"):
     """The line as a transparent 1080 x 1920 picture: white type, a soft shadow, a dark patch scaled to the frame."""
     font = ImageFont.truetype(font_path, FONT_PX) if font_path else ImageFont.load_default(FONT_PX)
     rows = wrap(line)
-    box = text_box(rows)
+    box = text_box(rows, where)
     back = Image.new("RGBA", (W, H), (0, 0, 0, 0))  # a band the width of the frame, so only its top and bottom feather
     ImageDraw.Draw(back).rectangle(_band(box), fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -246,10 +252,10 @@ def card(line, luma, font_path=None, floor=0.0):
     return im
 
 
-def blur_mask(line):
+def blur_mask(line, where="centre"):
     """White where the frame is blurred behind the text, feathered to black."""
     m = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(m).rectangle(_band(text_box(wrap(line))), fill=255)
+    ImageDraw.Draw(m).rectangle(_band(text_box(wrap(line), where)), fill=255)
     return m.filter(ImageFilter.GaussianBlur(BAND_FEATHER)).convert("RGB")
 
 
@@ -405,10 +411,11 @@ def _mix(inputs, out_args, t_end, bed_db):
                   "-map", "[a]"] + out_args
 
 
-def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None):
+def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None, place=False):
     """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen a moment after the cut;
     then a voice guide, an .srt and a check sheet with one frame a beat. Where the frame under a line is busy it is
-    blurred there. A pick's own "lut" and "full_range" win over the arguments, and its "x" (0 to 1) places the crop."""
+    blurred there. A pick's own "lut" and "full_range" win over the arguments, and its "x" (0 to 1) places the crop. A beat's "text" (high, centre, low) places its line; with place, a
+    beat that does not say goes where the frame is calmest."""
     if size:
         set_size(size)
     if music and not os.path.exists(music):
@@ -427,19 +434,24 @@ def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=N
         luma = sd = 0.0
         cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", path]
         fc, last = [f"[0:v]{grade}{crop(p)},scale={W}:{H}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
+        where = b.get("text", "centre")
         if line:
-            box = text_box(wrap(line))
+            stats = {w: [0.0, 0.0] for w in (PLACES if place and "text" not in b else (where,))}
             for at in (0.15, 0.5, 0.85):  # the whole hold, not one frame
                 _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss + seg * at:.3f}", "-i", path, "-frames:v", "1",
                       "-vf", f"{grade}{crop(p)},scale={W}:{H}", frame])
-                st = ImageStat.Stat(Image.open(frame).convert("L").crop(box))
-                luma, sd = max(luma, st.mean[0]), max(sd, st.stddev[0])
+                grey = Image.open(frame).convert("L")
+                for w, v in stats.items():
+                    st = ImageStat.Stat(grey.crop(text_box(wrap(line), w)))
+                    v[0], v[1] = max(v[0], st.mean[0]), max(v[1], st.stddev[0])
+            where = min(stats, key=lambda w: (stats[w][1], w != "centre"))  # the calmest place; the centre on a tie
+            luma, sd = stats[where]
             png = os.path.join(work, f"text{n:02d}.png")
-            card(line, luma, font, floor=0.25 if sd > TEXTURE_SD else 0.0).save(png)
+            card(line, luma, font, floor=0.25 if sd > TEXTURE_SD else 0.0, where=where).save(png)
             cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", png]
             if sd > TEXTURE_SD:
                 mask = os.path.join(work, f"mask{n:02d}.png")
-                blur_mask(line).save(mask)
+                blur_mask(line, where).save(mask)
                 cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", mask]
                 fc.append(f"[v0]split[sa][sb];[sb]gblur=sigma=14[bl];[2:v]fps=30,format=gbrp[m];[sa][bl][m]maskedmerge[v1]")
                 last = "v1"
@@ -458,7 +470,7 @@ def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=N
         segs.append(out)
         guide.append({"beat": n, "in": round(t0, 1), "out": round(t0 + seg, 1), "line": line, "file": os.path.basename(path),
                       "luma": round(luma), "texture": round(sd), "backing": round(max(0.25 if sd > TEXTURE_SD else 0, backing(luma)), 2) if line else 0,
-                      "blurred": sd > TEXTURE_SD})
+                      "blurred": sd > TEXTURE_SD, "text": where if line else None})
         t0 += seg
     with open(os.path.join(work, "list.txt"), "w") as f:
         f.write("".join(f"file '{os.path.basename(x)}'\n" for x in segs))

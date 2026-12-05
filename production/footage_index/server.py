@@ -128,12 +128,12 @@ def narrate_find(piece_dir: str, prefix: str, k: int = 3, gate: bool = True) -> 
 
 @mcp.tool()
 def narrate_render(piece_dir: str, tag: str = "1", font: str | None = None, lut: str | None = None, music: str | None = None,
-                   size: int | None = None) -> dict:
+                   size: int | None = None, place: bool = False) -> dict:
     """Render the 9:16 draft of a piece from its picks.json: each line on screen over its shot, a voice guide, an .srt
     and a check sheet (one frame a beat; look at it). Refuses, naming the beat, on a repeated take, a clip shorter than
     its line or text outside the safe zone."""
     from . import narrate
-    return narrate.render(piece_dir, tag, font, lut, music=music, size=size)
+    return narrate.render(piece_dir, tag, font, lut, music=music, size=size, place=place)
 
 
 @mcp.tool()
