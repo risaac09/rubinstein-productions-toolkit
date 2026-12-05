@@ -62,7 +62,7 @@ Settings come, highest first, from an environment variable, the `footage_index` 
 | `skip_prefixes` | `["#recycle/"]` | relpath prefixes never indexed |
 | `staging_prefix` | `""` | folder whose copies lose to the same take elsewhere |
 | `film_prefixes` | `[]` | relpath prefixes of scanned film; their frames are captioned with a hint to describe only what is clear. Matched against the stored relpath, which for a later root starts `Name:` |
-| `restricted_prefix` | `""` | clips under it get `client=1`; `find --no-client` leaves them out |
+| `restricted_prefix` | `""` | one prefix, or in the file a list of them (`["Restricted/", "Lite/Restricted/"]`): clips under any get `client=1`; `find --no-client` leaves them out. A prefix matches from the start of the path, so a copy of a restricted folder kept elsewhere needs its own entry. The flag is set when a clip is first indexed, re-sampled or re-pointed; a row already in the database keeps the flag it has |
 | `required_folder` | `""` | a folder the first root must contain, or `index` refuses (a wrong-mount guard) |
 | `review_log` | `""` | JSON-lines log of picks from past reviews, used to rank variants |
 | `taste_profile` | `""` | Markdown file of look preferences, used to rank variants |

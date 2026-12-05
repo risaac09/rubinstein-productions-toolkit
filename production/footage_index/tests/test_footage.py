@@ -176,6 +176,19 @@ def test_twins_and_self():
     c.close()
 
 
+def test_restricted_prefix_is_one_prefix_or_a_list(monkeypatch, tmp_path):
+    assert store.placement("Restricted/X/a.mov") == (1, "X")
+    assert store.placement("Lite/Restricted/X/a.mov")[0] == 0  # a prefix matches from the start of the path only
+    one, none = tmp_path / "list.json", tmp_path / "none.json"
+    one.write_text(json.dumps({"footage_index": {"restricted_prefix": ["Restricted/", "Lite/Restricted/"]}}))
+    none.write_text(json.dumps({"footage_index": {"restricted_prefix": []}}))
+    monkeypatch.delenv("FOOTAGE_RESTRICTED_PREFIX")
+    monkeypatch.setenv("RP_PIPELINE_CONFIG", str(one))
+    assert [store.placement(p)[0] for p in ("Restricted/X/a.mov", "Lite/Restricted/X/a.mov", "Lite/Other/a.mov", "Outings/Restricted/a.mov")] == [1, 1, 0, 0]
+    monkeypatch.setenv("RP_PIPELINE_CONFIG", str(none))
+    assert store.placement("Restricted/X/a.mov")[0] == 0
+
+
 def test_low_res_sibling_skipped(tmp_path=None):
     from footage_index import __main__ as cli
     tsv = os.path.join(TMP, "index.tsv")
