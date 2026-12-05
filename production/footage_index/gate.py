@@ -138,15 +138,17 @@ def excluded(rows, take, ex):
 class Gate:
     """Everything the gate knows about one shoot, as arrays aligned with V (one row per embedded shot)."""
 
-    def __init__(self, c, prefix, state=None, exclude=None):
-        self.prefix = p = search.shoot_prefix(prefix, c)
+    def __init__(self, c, prefix, state=None, exclude=None, takes=None):
+        """takes: {clip id: take key} already worked out for these clips, by a caller that builds several gates on one shoot.
+        prefix: one folder, or a tuple of them gated as one population (story's pool); self.prefix keeps the form."""
+        self.prefix = p = search.shoot_prefix(prefix, c) if isinstance(prefix, str) else tuple(search.shoot_prefix(x, c) for x in prefix)
         ids, self.V = search.prefix_vectors(c, p)
+        where, args = store.under(p)
         pos = {s: i for i, s in enumerate(ids)}
         self.rows = [None] * len(ids)
         for r in c.execute("SELECT s.id, s.clip_id, s.t, s.t_in, s.t_out, s.thumb, s.motion, s.faces, s.face_max, s.luma, "
                            "cl.relpath, cl.camera, cl.profile, cl.color_space, cl.fps, cl.duration, cl.width, cl.height, cl.mtime "
-                           "FROM shots s JOIN clips cl ON cl.id = s.clip_id WHERE substr(cl.relpath, 1, ?) = ?",
-                           (len(p), p)):
+                           f"FROM shots s JOIN clips cl ON cl.id = s.clip_id WHERE {where}", args):
             if r["id"] in pos:
                 self.rows[pos[r["id"]]] = dict(r)
         n = len(self.rows)
@@ -160,7 +162,7 @@ class Gate:
             return
         rows = self.rows
         clips = {r["clip_id"]: (r["relpath"], r["duration"]) for r in rows}
-        tk = take_keys(c, clips)
+        tk = takes or take_keys(c, clips)
         self.take = [tk[r["clip_id"]] for r in rows]
         self.state_of = [state_key(r) for r in rows]
         self.dur = np.array([r["duration"] or 0.0 for r in rows])
@@ -187,7 +189,7 @@ class Gate:
             c3[0] += 1
             c3[1] += self.reason[i] is None
         if state is not None and state not in counts:
-            raise ValueError(f"no colour state {state!r} under {p}; found: {', '.join(sorted(counts))}")
+            raise ValueError(f"no colour state {state!r} under {p if isinstance(p, str) else ', '.join(p)}; found: {', '.join(sorted(counts))}")
         self.state = state or max(counts, key=lambda k: (counts[k][1], k))
         for i in range(n):
             if self.reason[i] is None and self.state_of[i] != self.state:

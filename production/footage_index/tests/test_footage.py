@@ -1,4 +1,6 @@
 """Synthetic clip -> sample -> store -> search, no network volume and no models (vectors are made by hand)."""
+import calendar
+import gc
 import json
 import os
 import shutil
@@ -1946,3 +1948,177 @@ def test_a_shoot_prefix_without_its_volume_name_finds_the_shoot():
     assert shoot.profile(c, "Active/test-shoot")["clips"] == 1
     store.upsert_clip(c, "Other:Active/d.mp4", "d", 1, 1, client=0, project="x", fps=24, duration=5.0, status="done")
     assert search.shoot_prefix("Active/d", c) == "Active/d/"  # two volumes named Active: no guess
+
+
+# ---- capture times: the reader, the two columns, the capture-times command ----
+
+def test_capture_time_from_the_container(tmp_path):
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        pytest.skip("needs ffmpeg and ffprobe")
+    make = lambda name, *meta: subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=64x36:d=1:r=24", *meta,
+                                               str(tmp_path / name)], check=True) and str(tmp_path / name)
+    stamped = make("DJI_20200101000000_0001_D.mp4", "-metadata", "creation_time=2026-03-04T05:06:07Z")
+    assert sample.capture_time(stamped) == (calendar.timegm((2026, 3, 4, 5, 6, 7)), "container")  # the container outranks the name
+    assert sample.capture_time(make("plain.mp4")) == (None, None)  # ffmpeg writes no creation_time unless told to
+    assert sample.capture_time(make("DJI_20260304050607_0002_D.mp4")) == (calendar.timegm((2026, 3, 4, 5, 6, 7)), "name")
+    unset = make("clock-never-set.mp4", "-metadata", "creation_time=1970-01-01T00:00:00Z")
+    assert sample.capture_time(unset) == (None, None)
+    assert sample.capture_time(str(tmp_path / "gone.mp4")) == (None, None)
+
+
+def test_capture_time_from_a_file_name(tmp_path):
+    at = lambda *ymdhms: float(calendar.timegm(ymdhms))
+    assert sample.name_time("DJI_20260304050607_0002_D.MP4") == at(2026, 3, 4, 5, 6, 7)
+    assert sample.name_time("DJI_20261340050607_0002_D.MP4") is None  # digits that are no date
+    # roll_MMDDHHMM_clip has no year: it takes the year of the file's mtime
+    june = at(2026, 6, 20, 12, 0, 0)
+    assert sample.name_time("A001_06181530_C004.braw", june) == at(2026, 6, 18, 15, 30, 0)
+    assert sample.name_time("a001_06181530_c004_proxy.mp4", june) == at(2026, 6, 18, 15, 30, 0)
+    assert sample.name_time("A001_06181530_C004.braw") is None  # no mtime, no year
+    # ... or the year before, when that would put the take after the file was last written (shot in December, copied in January)
+    assert sample.name_time("A001_12301530_C004.braw", at(2027, 1, 3, 9, 0, 0)) == at(2026, 12, 30, 15, 30, 0)
+    assert sample.name_time("A001_06201900_C004.braw", june) == at(2026, 6, 20, 19, 0, 0)  # a camera clock a few hours ahead is the same day
+    for counter in ("P1000123.MOV", "IMG_1234.MOV", "clip-20260304.mov", "A001_C004.braw"):  # take ids that carry no time
+        assert sample.name_time(counter, june) is None
+    # a take in the first hours of 1 January on a clock east of UTC, written before midnight UTC: the year after the mtime's
+    assert sample.name_time("A001_01010130_C004.braw", at(2026, 12, 31, 22, 0, 0)) == at(2027, 1, 1, 1, 30, 0)
+    # digits that are no date or no time of day give nothing, in either form
+    for bad in ("DJI_20260232050607_0001_D.MP4", "DJI_20260304250607_0001_D.MP4", "DJI_20260304059907_0001_D.MP4",
+                "DJI_20260304050699_0001_D.MP4", "DJI_20260229050607_0001_D.MP4"):  # day 32, hour 25, minute 99, second 99, 29 Feb 2026
+        assert sample.name_time(bad) is None, bad
+    for bad in ("A001_02300000_C001.braw", "A001_06182500_C004.braw", "A001_06181599_C004.braw", "A001_13011530_C004.braw"):
+        assert sample.name_time(bad, june) is None, bad
+    assert sample.name_time("A001_02291200_C001.braw", at(2026, 3, 2, 0, 0, 0)) is None            # no 29 February near 2026
+    assert sample.name_time("A001_02291200_C001.braw", at(2024, 3, 2, 0, 0, 0)) == at(2024, 2, 29, 12, 0, 0)
+
+
+def test_a_failed_probe_gives_no_time_and_only_a_tagless_file_falls_to_its_name(tmp_path, monkeypatch):
+    june = float(calendar.timegm((2026, 6, 20, 12, 0, 0)))
+    p = tmp_path / "A001_06181530_C004.braw"
+    p.write_bytes(b"x")
+    os.utime(p, (june, june))
+    ran = lambda code, out: lambda *a, **k: types.SimpleNamespace(returncode=code, stdout=out)
+    monkeypatch.setattr(sample.subprocess, "run", ran(0, '{"format": {}, "streams": [{}]}'))  # ffprobe read it: no creation tag
+    assert sample.capture_time(str(p)) == (float(calendar.timegm((2026, 6, 18, 15, 30, 0))), "name")
+    # ffprobe failed, hung, was not there or said nothing readable: no time, so a later capture-times run reads the file
+    # again (a name's wall-clock time beside its siblings' container times would sit hours off and never be corrected)
+    def raises(e):
+        def run(*a, **k):
+            raise e
+        return run
+    for run in (ran(1, ""), ran(0, "not json"), raises(subprocess.TimeoutExpired("ffprobe", 120)), raises(FileNotFoundError("ffprobe"))):
+        monkeypatch.setattr(sample.subprocess, "run", run)
+        assert sample.capture_time(str(p)) == (None, None)
+
+
+def test_process_returns_the_capture_time(monkeypatch):
+    monkeypatch.setattr(sample, "desqueeze_factor", lambda p: None)
+    monkeypatch.setattr(sample, "probe", lambda p: {"codec": "h264", "width": 1, "height": 1, "fps": 24.0, "duration": 1.0})
+    monkeypatch.setattr(sample, "detect", types.SimpleNamespace(detect_paths=lambda ps: ([{}], [])), raising=False)
+    monkeypatch.setattr(sample, "vision", types.SimpleNamespace(face_boxes=lambda t: {}), raising=False)
+    monkeypatch.setattr(sample, "THUMBS", os.path.join(TMP, "ct"))
+    monkeypatch.setattr(sample, "grab", lambda *a, **k: False)
+    monkeypatch.setattr(sample, "capture_time", lambda p: (1234.5, "container") if p == "/r/a.mov" else (None, None))
+    meta, _ = sample.process("/r", "a.mov", 1)
+    assert (meta["captured_at"], meta["captured_from"]) == (1234.5, "container")
+    meta, _ = sample.process("/r", "b.mov", 1)
+    assert (meta["captured_at"], meta["captured_from"]) == (None, None)
+
+
+def test_capture_columns_are_added_on_connect_and_tolerated_when_absent(tmp_path):
+    db = str(tmp_path / "old.db")
+    c = store.connect(db)
+    cid, _ = store.upsert_clip(c, "Shoots/harvest-day/a.mov", "k", 1, 5, duration=9.0)
+    c.execute("ALTER TABLE clips DROP COLUMN captured_at")  # a database from before the two columns
+    c.execute("ALTER TABLE clips DROP COLUMN captured_from")
+    c.commit(); c.close()
+    cols = lambda c: {r[1] for r in c.execute("PRAGMA table_info(clips)")}
+    ro = store.connect(db, readonly=True)
+    assert not {"captured_at", "captured_from"} & cols(ro) and store.capture_times(ro) == {}  # read-only: nothing added, nothing breaks
+    ro.close()
+    for _ in range(2):  # a read-write connect adds them, once
+        c = store.connect(db)
+        assert {"captured_at", "captured_from"} <= cols(c)
+        assert [tuple(r) for r in c.execute("SELECT relpath, mtime, duration, captured_at, captured_from FROM clips")] == \
+            [("Shoots/harvest-day/a.mov", 5, 9.0, None, None)]
+        c.close()
+    c = store.connect(db)
+    assert store.capture_times(c) == {}  # the columns are there and empty
+    store.set_clip(c, cid, captured_at=77.5, captured_from="name")
+    store.upsert_clip(c, "Shoots/river-walk/b.mov", "k", 1, 5, captured_at=99.0, captured_from="container")
+    assert store.capture_times(c) == {cid: (77.5, "name"), cid + 1: (99.0, "container")}
+    assert store.capture_times(c, "Shoots/harvest-day/") == {cid: (77.5, "name")}
+
+
+def test_index_stores_the_capture_time(idx, monkeypatch):
+    mount, db, run = idx
+    _put(mount, "Shoots/a.mov", 10)
+    monkeypatch.setattr(sample, "process", lambda root, rel, cid: ({"duration": 9.0, "captured_at": 1234.5, "captured_from": "container"}, []))
+    run()
+    assert store.capture_times(store.connect()) == {1: (1234.5, "container")}
+
+
+def test_capture_times_dry_run_then_apply(idx, capsys, monkeypatch):
+    mount, db, run = idx
+    from footage_index import __main__ as cli
+    _put(mount, "Shoots/harvest-day/DJI_20260304050607_0001_D.MP4", 100)   # a time in the name
+    _put(mount, "Shoots/harvest-day/A001_01020304_C001.mov", 100)          # ... and one with no year
+    _put(mount, "Shoots/harvest-day/P1000001.MOV", 100)                    # a counter: no time anywhere (the bytes are no container)
+    _put(mount, "Shoots/river-walk/DJI_20260305050607_0002_D.MP4", 100)
+    run()   # the fixture's stand-in for sampling returns no capture time, as an index built before the columns
+    monkeypatch.setattr(sample, "_creation_stamps", lambda p: [])  # as if ffprobe read each file and found no tag
+    c = store.connect()
+    for sid in [r[0] for r in c.execute("SELECT id FROM shots")]:
+        store.set_caption(c, sid, {"subject": "s"}, "m")
+    c.execute("INSERT INTO clips(relpath, key) VALUES ('Shoots/harvest-day/DJI_20260304050607_0009_D.MP4', 'k')")  # its file is gone
+    c.commit(); c.close()
+    before = _counts(db)
+    got = lambda: dict(sqlite3.connect(db).execute("SELECT relpath, captured_from FROM clips WHERE captured_at IS NOT NULL"))
+    capsys.readouterr()
+    cli.main(["capture-times"])
+    out = capsys.readouterr().out
+    assert json.loads(out[:out.index("}") + 1]) == {"clips": 5, "already_set": 0, "unreachable": 1, "container": 0, "name": 3,
+                                                    "no_time_in_file": 1, "applied": False}
+    assert "dry run: nothing written" in out and got() == {} and not [f for f in os.listdir(os.path.dirname(db)) if ".bak-" in f]
+    cli.main(["capture-times", "--prefix", "Shoots/harvest-day", "--apply", "--date", "t"])
+    out = capsys.readouterr().out
+    assert '"clips": 4' in out and '"name": 2' in out and "capture-times: 2 clip(s) updated, counts equal" in out
+    assert os.path.exists(db + ".bak-capture-times-t") and _counts(db) == before
+    assert got() == {"Shoots/harvest-day/DJI_20260304050607_0001_D.MP4": "name", "Shoots/harvest-day/A001_01020304_C001.mov": "name"}
+    at = sqlite3.connect(db).execute("SELECT captured_at FROM clips WHERE relpath LIKE '%0001_D.MP4'").fetchone()[0]
+    assert at == calendar.timegm((2026, 3, 4, 5, 6, 7))
+    # the same run again: nothing left under that prefix, so no backup is asked for and nothing is written
+    cli.main(["capture-times", "--prefix", "Shoots/harvest-day", "--apply", "--date", "t"])
+    out = capsys.readouterr().out
+    assert '"already_set": 2' in out and '"name": 0' in out and "capture-times: nothing to write" in out
+    # the rest of the index; a value already stored is never overwritten
+    c = store.connect()
+    c.execute("UPDATE clips SET captured_at = 5.0, captured_from = 'container' WHERE relpath LIKE '%A001_01020304_C001.mov'")
+    c.commit(); c.close()
+    with pytest.raises(SystemExit, match="bak-capture-times-t exists; move it aside first"):  # a backup is never written over
+        cli.main(["capture-times", "--apply", "--date", "t"])
+    assert len(got()) == 2
+    cli.main(["capture-times", "--apply", "--date", "t2"])
+    assert "1 clip(s) updated, counts equal" in capsys.readouterr().out and len(got()) == 3 and _counts(db) == before
+    assert sqlite3.connect(db).execute("SELECT captured_at FROM clips WHERE relpath LIKE '%A001_01020304_C001.mov'").fetchone()[0] == 5.0
+    # counts that move during the write: the backup is put back
+    c = store.connect()
+    c.execute("UPDATE clips SET captured_at = NULL, captured_from = NULL")
+    c.commit(); c.close()
+    gc.collect()  # this test's own unclosed read connections: one alive across a restore would keep the WAL index it replaces
+    real = sqlite3.Connection.executemany
+    class Leaky(sqlite3.Connection):
+        def executemany(self, sql, rows):
+            self.execute("DELETE FROM captions")
+            return real(self, sql, rows)
+    connect = store.connect
+    def leaky(*a, **k):
+        c = connect(*a, **k)
+        c.close()
+        c = sqlite3.connect(db, factory=Leaky)
+        c.row_factory = sqlite3.Row
+        return c
+    monkeypatch.setattr(store, "connect", leaky)
+    with pytest.raises(SystemExit, match="counts moved, restored"):
+        cli.main(["capture-times", "--apply", "--date", "t3"])
+    assert _counts(db) == before and got() == {}

@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS clips(
   id INTEGER PRIMARY KEY, relpath TEXT UNIQUE NOT NULL, key TEXT NOT NULL, clip_key TEXT,
   bytes INTEGER, mtime INTEGER, client INTEGER NOT NULL DEFAULT 0, project TEXT,
   camera TEXT, profile TEXT, color_space TEXT, fps REAL, width INTEGER, height INTEGER,
-  duration REAL, codec TEXT, status TEXT NOT NULL DEFAULT 'new', error TEXT, indexed_at TEXT);
+  duration REAL, codec TEXT, status TEXT NOT NULL DEFAULT 'new', error TEXT, indexed_at TEXT,
+  captured_at REAL, captured_from TEXT);
 CREATE TABLE IF NOT EXISTS shots(
   id INTEGER PRIMARY KEY, clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
   t REAL NOT NULL, t_in REAL NOT NULL, t_out REAL NOT NULL, thumb TEXT NOT NULL,
@@ -62,6 +63,12 @@ def placement(relpath):
     return int(bool(prefix) and split_rel(relpath).startswith(prefix)), relpath.split("/")[1] if "/" in relpath else relpath
 
 
+def under(prefix, col="cl.relpath"):
+    """(SQL condition, its arguments) for the rows whose col starts with a relpath prefix, or with any of a tuple of them."""
+    ps = [prefix] if isinstance(prefix, str) else list(prefix)
+    return "(" + " OR ".join(f"substr({col}, 1, ?) = ?" for _ in ps) + ")", [x for p in ps for x in (len(p), p)]
+
+
 def needs_migration(c):
     return "clip_key" not in {r[1] for r in c.execute("PRAGMA table_info(clips)")}
 
@@ -74,6 +81,29 @@ def migrate(c):
         c.execute("UPDATE clips SET clip_key=? WHERE id=?", (clip_key(r["relpath"], r["bytes"]), r["id"]))
     c.execute("CREATE INDEX IF NOT EXISTS clips_clip_key ON clips(clip_key)")
     c.commit()
+
+
+CAPTURE_COLS = {"captured_at": "REAL", "captured_from": "TEXT"}  # when the take started (seconds since the epoch, as the
+# camera recorded it) and where that was read: "container" or "name" (sample.capture_time)
+
+
+def add_capture_columns(c):
+    """Add the two capture-time columns to a clips table that predates them. Idempotent; touches no other data."""
+    have = {r[1] for r in c.execute("PRAGMA table_info(clips)")}
+    for col, kind in CAPTURE_COLS.items():
+        if col not in have:
+            c.execute(f"ALTER TABLE clips ADD COLUMN {col} {kind}")
+
+
+def capture_times(c, prefix=""):
+    """{clip id: (captured_at, captured_from)} for the clips under a relpath prefix (or any of a tuple) that have a capture time. Every read of
+    the two columns goes through here: a database opened read-only before a read-write connect added them has none, and
+    gives {}."""
+    if not set(CAPTURE_COLS) <= {r[1] for r in c.execute("PRAGMA table_info(clips)")}:
+        return {}
+    where, args = under(prefix, "relpath")
+    return {r[0]: (r[1], r[2]) for r in c.execute("SELECT id, captured_at, captured_from FROM clips WHERE captured_at IS NOT NULL "
+                                                  f"AND {where}", args)}
 
 
 def rekey_plan(c, abspath_of):
@@ -143,6 +173,7 @@ def connect(path=DB, readonly=False):
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA foreign_keys=ON")
     c.executescript(SCHEMA)
+    add_capture_columns(c)
     return c
 
 

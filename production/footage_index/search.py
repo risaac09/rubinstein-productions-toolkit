@@ -5,7 +5,7 @@ import re
 import numpy as np
 import sqlite_vec
 
-from . import embed
+from . import embed, store
 
 RRF_K = 60
 POOL = 300
@@ -42,16 +42,17 @@ def shoot_prefix(p, c=None):
 
 
 def prefix_vectors(c, prefix):
-    """(shot ids, n x DIM matrix) for every embedded shot under a relpath prefix; cached while the count holds."""
+    """(shot ids, n x DIM matrix) for every embedded shot under a relpath prefix (or any of a tuple of them); cached
+    while the count holds."""
+    where, args = store.under(prefix)
     n = c.execute("SELECT count(*) FROM shots s JOIN clips cl ON cl.id = s.clip_id JOIN vec_shots v ON v.shot_id = s.id "
-                  "WHERE substr(cl.relpath, 1, ?) = ?", (len(prefix), prefix)).fetchone()[0]
+                  f"WHERE {where}", args).fetchone()[0]
     key = (c.execute("PRAGMA database_list").fetchone()[2], prefix)
     hit = _prefix_cache.get(key)
     if hit and len(hit[0]) == n:
         return hit
     rows = c.execute("SELECT v.shot_id, v.embedding FROM shots s JOIN clips cl ON cl.id = s.clip_id "
-                     "JOIN vec_shots v ON v.shot_id = s.id WHERE substr(cl.relpath, 1, ?) = ?",
-                     (len(prefix), prefix)).fetchall()
+                     f"JOIN vec_shots v ON v.shot_id = s.id WHERE {where}", args).fetchall()
     if not rows:
         return [], np.zeros((0, 768), np.float32)
     _prefix_cache.clear()
