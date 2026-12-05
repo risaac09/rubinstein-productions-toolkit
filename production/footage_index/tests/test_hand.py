@@ -103,8 +103,8 @@ def painted(monkeypatch, tmp_path):
         out = []
         for p in paths:
             k = int(os.path.basename(p).split("-")[0])
-            size = G.probe(G.SIZES["close" if k % 3 == 0 else "wide"])
-            out.append(tf._unit(basis[5 if k == 6 else k] + 0.3 * size))
+            k = 5 if k == 6 else k
+            out.append(tf._unit(basis[k] + 0.3 * G.probe(G.SIZES["close" if k % 3 == 0 else "wide"])))
         return np.stack(out)
     monkeypatch.setattr(embed, "images", fake_images)
 

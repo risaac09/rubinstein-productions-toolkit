@@ -32,7 +32,8 @@ MIN_CUTS = 3         # a piece with fewer cuts is listed and left out of every n
 MIN_GROUPS = 5       # groups a join term needs before its interval is read as a direction
 WEIGHT_CONF = 0.5    # both frames' visual weight must be this sure before its position counts (the story finder's rule)
 BLACK = 0.04         # a shot whose middle frame has a mean luma under this is a fade's tail or a slate, not a shot
-JUMP_COS = 0.90      # a cut between two frames this alike is a jump inside one take, not a join of two pictures
+SAME_COS = 0.80      # a dissolve between two frames this alike is handheld motion (real dissolves read 0.75 and under, motion 0.85 and up)
+JUMP_COS = 0.93      # a hard cut between two frames this alike is a jump inside one take, not a join of two pictures
 MOVING_LO, MOVING_HI = 0.2, 0.8    # the share of moving shots is ramped between these, as shoot.profile does
 ENERGY_HI, ENERGY_LO = 0.6, 0.35   # at or over the first a piece is kinetic, at or under the second quiet
 RUN = 5              # shots in the fastest run
@@ -162,13 +163,13 @@ def features(rows, vectors=True):
 
 def settle(rows):
     """The shot list with handheld motion taken back out of it. The dissolve pass reads a slow move inside one take as a
-    dissolve; a dissolve whose two sides are the same picture (JUMP_COS or more between the frame before and the frame
+    dissolve; a dissolve whose two sides are the same picture (SAME_COS or more between the frame before and the frame
     after) is no transition, so its two shots are joined: the first one's start, the last one's end, the middle and the
     motion cue of the longer. Rows without vectors are returned as they are."""
     out = []
     for r in rows:
         p = out[-1] if out else None
-        if p and r["into"] == "dissolve" and p.get("vb") is not None and r.get("va") is not None and float(p["vb"] @ r["va"]) >= JUMP_COS:
+        if p and r["into"] == "dissolve" and p.get("vb") is not None and r.get("va") is not None and float(p["vb"] @ r["va"]) >= SAME_COS:
             keep = r if r["seconds"] > p["seconds"] else p
             out[-1] = {**p, **{k: keep.get(k) for k in ("m", "m2", "vm", "sm", "motion")}, **{k: r.get(k) for k in ("b", "fb", "vb", "sb")},
                        "out": r["out"], "seconds": round(p["seconds"] + r["seconds"], 3)}
