@@ -185,6 +185,34 @@ $P -m footage_index story Shoots/harvest-day --no-moves                     # jo
 
 **Limits.** The constants at the top of `story.py` and `look.py` are starting values. The scene split, the clock's overlap bar, the near-copy bar and the tone, return, thread and scale-agreement values were moved after one read of ten real shoots; the rest have been read on none. Read the sheets before trusting a strength. The tool measures pictures and knows nothing of what they mean: a drift in the pictures may or may not be a change of place, and a rise in the light may or may not be the day passing. Shot scale comes from the captions, then from faces, then from a SigLIP size probe; where the probe agrees with under 60 percent of the captions or cannot tell sizes apart, `approach` is untested, and with fewer than ten captions the probe is unchecked and the evidence says so. Which way the subject moves is not read, and the camera's movement is read only as far as `motion.py` reads it (its limits are listed above): it weighs on the joins and never on a shape. The four order tests share a 5 percent false-alarm budget, and the test suite holds synthetic shoots with no structure to that rate. A person picks the option.
 
+## Written lines over footage
+
+`narrate` puts a short text on screen over shots from one shoot, a line a shot. A person chooses the words and writes a picture brief for each line; the tool does the searching, the timing, the text and the render. A piece is a folder holding `lines.md`, one beat a row, `LINE | PICTURE BRIEF | RELATION`:
+
+```
+The boats were pulled up above the line of the tide. | wide and low: boats on a beach
+Nobody was in a hurry. | an empty road at noon | relay
+- | gulls lifting off the water
+Not even the weather. | =
+```
+
+A line of `-` is a shot with no words (3 s). A brief of `=` holds the previous shot under this line, so one long take can carry two lines. The relation is optional and is for the person writing: `anchor` (the line fixes what a loose picture means), `relay` (each supplies what the other lacks), `additive` (one adds to the other), `picture` (the picture carries the beat) or `literal: why` (the picture shows what the line names, which needs its reason). Makers of poetry films warn against the last: a brief that names a mood, a gesture or a contrast serves a line better than one that names its nouns.
+
+```
+$P -m footage_index narrate find pieces/sea --prefix Shoots/coast-trip [--k 3] [--no-gate]   # picks.json and sheet.jpg: candidates A, B, C a beat
+$P -m footage_index narrate render pieces/sea [--tag 1] [--font F.ttf] [--lut L.cube] [--size 62] [--music M.wav]   # the 9:16 draft, a voice guide, an .srt, a check sheet
+$P -m footage_index narrate voice pieces/sea take.wav                            # retime the beats to a read of the lines
+$P -m footage_index narrate manifest pieces/sea [--fps 30] [--music M.wav]       # manifest.json for an editor timeline, captions.srt
+```
+
+- **find** searches the shoot once a brief, among the shots that pass the quality gate (`--no-gate` offers the rest too; it says which it did). A clip too short for its line is not offered, and a clip that is one beat's first candidate is not offered to a later beat. It then sets each beat's pick with its neighbour in view (`*` in the listing and on the sheet): the best-ranked candidate, unless it repeats the last shot's scale, is nearly the same picture as the last shot, reuses a take, or opens the piece on something other than a wide. To change a shot, set that beat's `"pick"` in `picks.json` (0 is A).
+- **Timing.** A line holds for its length at 13 characters a second (two seconds at least), plus 0.6 s, plus 0.7 s where it ends a sentence and 1.2 s after the last line.
+- **render** refuses, naming the beat, when a take is used twice, a clip is shorter than its line needs, or the text will not fit the safe zone (270 px clear at the top, 670 at the bottom, 65 at the sides of 1080 x 1920). Each line is wrapped so no word sits alone on its last row, appears 0.3 s after the cut so the picture arrives first, and gets a dark patch behind it scaled to the brightness of the graded frame under it. Where that part of the frame is busy (a wide spread of brightness at three points of the hold), the frame is also blurred there. The sound is the camera's, levelled; `--music` lays a track under it, lower again under a read. `--size` sets the type size in pixels, and the rows and wrap follow. The lines are also written as an `.srt` with each beat's times. A pick may carry its own `"lut"` and `"full_range": true` (a log clip recorded full range).
+- **voice** finds the pauses in a recording of the lines read aloud. The longest pauses are taken as the line breaks, each cut falls in the middle of its pause, and the next render puts the read over the camera sound. Leave a clear pause between lines.
+- **manifest** writes the piece as a cut manifest, a span a beat at the draft's own times, which the Resolve server's `assemble_timeline` builds as a 1080 x 1920 `[auto]` timeline with each shot's camera sound. A read (and music under it) is mixed to `bed.wav` and named as the bed; music alone is named as it is. The lines go to `captions.srt`, for the editor's own subtitle import. It grades nothing.
+- **Read first.** Record the read before the picture is settled, and start it inside the first two seconds: speech early holds viewers better than words on screen do.
+- **Limits.** The numbers are starting values from two pieces made by hand. The blur and patch thresholds are guesses: look at the check sheet. The pick order is greedy, first beat to last. A piece with a wordless shot cannot be retimed to a read yet. It needs `ffmpeg` and `ffprobe` on the path. It does not choose the words, write the briefs or publish anything, The MCP server has the same four as `narrate_find`, `narrate_render`, `narrate_voice` and `narrate_manifest`.
+
 ## Scheduling
 
 `run-weekly.sh` runs index, embed and caption in turn; schedule it with cron or launchd. It reads `FOOTAGE_PYTHON`, `FOOTAGE_LOG` and the configuration above.

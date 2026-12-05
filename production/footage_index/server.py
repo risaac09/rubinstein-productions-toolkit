@@ -117,6 +117,43 @@ def plan_story(pick: str, prefix: str | None = None, slots: int = 8, music: str 
 
 
 @mcp.tool()
+def narrate_find(piece_dir: str, prefix: str, k: int = 3, gate: bool = True) -> dict:
+    """Candidate shots for written lines. piece_dir holds lines.md, one `LINE | PICTURE BRIEF` a row, written by a person.
+    Writes picks.json (k candidates a beat from the shoot under prefix; "pick" chooses, 0 is the first) and sheet.jpg
+    there. problems lists every reason the picks cannot be rendered yet."""
+    from . import narrate
+    beats = narrate.find(store.connect(readonly=True), piece_dir, prefix, k, gate=gate)
+    return {"beats": beats, "problems": narrate.check(beats), "sheet": os.path.join(piece_dir, "sheet.jpg")}
+
+
+@mcp.tool()
+def narrate_render(piece_dir: str, tag: str = "1", font: str | None = None, lut: str | None = None, music: str | None = None,
+                   size: int | None = None) -> dict:
+    """Render the 9:16 draft of a piece from its picks.json: each line on screen over its shot, a voice guide, an .srt
+    and a check sheet (one frame a beat; look at it). Refuses, naming the beat, on a repeated take, a clip shorter than
+    its line or text outside the safe zone."""
+    from . import narrate
+    return narrate.render(piece_dir, tag, font, lut, music=music, size=size)
+
+
+@mcp.tool()
+def narrate_manifest(piece_dir: str, fps: float = 30, music: str | None = None) -> dict:
+    """Write a piece's manifest.json (a span a beat, the draft's own times) for the resolve server's assemble_timeline
+    to build as a 1080 x 1920 [auto] timeline, with a read and music mixed to bed.wav as its bed. The lines go to
+    captions.srt for the editor's subtitle import."""
+    from . import narrate
+    return narrate.manifest(piece_dir, fps, music)
+
+
+@mcp.tool()
+def narrate_voice(piece_dir: str, take: str) -> dict:
+    """Retime a piece's beats to the pauses in a recording of its lines read aloud; the next narrate_render carries the read."""
+    from . import narrate
+    beats, problems = narrate.voice(piece_dir, take)
+    return {"seconds": [b["seconds"] for b in beats], "problems": problems}
+
+
+@mcp.tool()
 def footage_stats() -> dict:
     """How much footage is indexed: clips, shots, vectors, captions."""
     return store.stats(store.connect())
