@@ -347,6 +347,9 @@ def _capture_times(a, c):
         got = list(pool.map(lambda x: sample.capture_time(x[1]), todo))
     plan = [(t, src, cid) for (cid, _p), (t, src) in zip(todo, got) if t is not None]
     by = {src: sum(1 for _t, s_, _c in plan if s_ == src) for src in ("container", "name")}
+    bak = f"{store.DB}.bak-capture-times-{a.date}"
+    if a.apply and plan and os.path.exists(bak):  # refused before the summary, so it never says applied over a refusal
+        sys.exit(f"{bak} exists; move it aside first, or pass another --date")
     print(json.dumps({"clips": total, "already_set": len(have), "unreachable": total - len(have) - len(todo), **by,
                       "no_time_in_file": len(todo) - len(plan), "applied": bool(a.apply and plan)}, indent=1))
     if not a.apply:
@@ -355,9 +358,6 @@ def _capture_times(a, c):
     if not plan:
         print("capture-times: nothing to write")
         return
-    bak = f"{store.DB}.bak-capture-times-{a.date}"
-    if os.path.exists(bak):
-        sys.exit(f"{bak} exists; move it aside first")
     count = lambda: {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("clips", "shots", "captions")}
     before = count()
     dst = sqlite3.connect(bak)
