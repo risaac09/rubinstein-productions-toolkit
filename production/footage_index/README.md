@@ -145,6 +145,22 @@ Where it is wrong, and it reads the picture, never the camera:
 
 Cost on an Apple laptop: about 10 ms of numpy a shot, and the decode, 0.5 to 1.3 s a shot through the hardware decoder (eight shots, 4K and 6K) or 3 to 4 s for 6K HEVC in software. 22 percent of the sampled shots could not be read at all (11 percent BRAW, 10 percent files the index named that were no longer on disk).
 
+## A cut profile from finished videos
+
+```bash
+$P -m footage_index.hand my-cuts /path/reel-a.mp4 /path/reel-a-vertical.mp4 /path/reel-b.mp4 \
+   [--groups groups.json] [--source Shoots/harvest-day] [--no-vectors] [--backend scdet]
+```
+
+`hand.py` measures how finished pieces were cut and writes `<data_dir>/cut-profiles/<name>.json` (frames go beside it in `<name>/`; nothing is written to the database or this repo). Per piece it takes the cut list from `rpresolve.shots` as `decon recipe` runs it, then three frames a shot: the first and last frame clear of its cuts, and the middle.
+
+- **Pacing.** `slot_s` is the median shot length per energy class (`quiet`, `even`, `kinetic`, from the share of shots that move), with how many groups, pieces and shots stand behind each; `first_x`, `last_x` and `close_x` are the first shot, the last shot and close shots as multiples of a piece's median; `min_shot_s` is the shortest shot and the 5th percentile; `pace` says whether pieces speed up and where the fastest run of five shots sits.
+- **Joins.** For every cut, the frame before against the frame after on eye position, hue, luma, warmth, line, shot scale and the SigLIP vector. A number means something only against a null, so each term is compared with pairs of frames from the same piece taken at random (`join.random`) and taken two or three shots on (`join.near`): `alike` is the chance a real join is more alike than a null pair, with an interval over resampled groups, and `direction` is `alike`, `unlike` or `none` (`too few` under five groups, where the interval is narrower than the truth). A term whose interval holds 0.5 is not something the editor chooses joins on. `spans` gives the luma and warmth differences of real joins beside those of random pairs, and `scale_step` how often a cut holds the scale, moves one class, or two.
+- **Groups.** Drafts, versions and reframes of one piece are one group (`--groups`, a JSON file of `{video path: label}`); a group counts once in every interval. A piece with fewer than three cuts is listed under `left_out`.
+- **Source.** With `--source PREFIX`, each shot's middle frame is matched to the nearest keyframe of that shoot (renders under the prefix are never matched, since a finished piece is often indexed beside its footage). Each piece then gains `source`: how many of its picks the gate would have passed and why it would have refused the others, per measure the chance a picked take scores over an unpicked one, and whether the cut keeps capture order.
+
+Three limits to read before using a profile. The dissolve pass calls slow handheld motion a dissolve; a dissolve whose two sides are the same picture is joined back into one shot, which needs the vectors, so `--no-vectors` reads cuts only. A cut between two frames of one take is counted as a jump and left out of the joins, and `drift` counts the shots whose first, middle and last frame are not one picture: a cut the detector missed (it misses some between handheld shots of one place) or a take that travels, so look at those before trusting the shot lengths. And a profile describes what was accepted: a piece drafted from an edit method and approved by a person repeats that method's slot lengths, so learn hand-cut pieces and machine drafts as two profiles and treat only the first as a taste.
+
 ## Scheduling
 
 `run-weekly.sh` runs index, embed and caption in turn; schedule it with cron or launchd. It reads `FOOTAGE_PYTHON`, `FOOTAGE_LOG` and the configuration above.
