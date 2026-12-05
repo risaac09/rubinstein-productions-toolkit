@@ -1980,14 +1980,35 @@ def test_capture_time_from_a_file_name(tmp_path):
     assert sample.name_time("A001_06201900_C004.braw", june) == at(2026, 6, 20, 19, 0, 0)  # a camera clock a few hours ahead is the same day
     for counter in ("P1000123.MOV", "IMG_1234.MOV", "clip-20260304.mov", "A001_C004.braw"):  # take ids that carry no time
         assert sample.name_time(counter, june) is None
-    # a file ffprobe cannot read falls to its name, with the mtime's year
+    # a take in the first hours of 1 January on a clock east of UTC, written before midnight UTC: the year after the mtime's
+    assert sample.name_time("A001_01010130_C004.braw", at(2026, 12, 31, 22, 0, 0)) == at(2027, 1, 1, 1, 30, 0)
+    # digits that are no date or no time of day give nothing, in either form
+    for bad in ("DJI_20260232050607_0001_D.MP4", "DJI_20260304250607_0001_D.MP4", "DJI_20260304059907_0001_D.MP4",
+                "DJI_20260304050699_0001_D.MP4", "DJI_20260229050607_0001_D.MP4"):  # day 32, hour 25, minute 99, second 99, 29 Feb 2026
+        assert sample.name_time(bad) is None, bad
+    for bad in ("A001_02300000_C001.braw", "A001_06182500_C004.braw", "A001_06181599_C004.braw", "A001_13011530_C004.braw"):
+        assert sample.name_time(bad, june) is None, bad
+    assert sample.name_time("A001_02291200_C001.braw", at(2026, 3, 2, 0, 0, 0)) is None            # no 29 February near 2026
+    assert sample.name_time("A001_02291200_C001.braw", at(2024, 3, 2, 0, 0, 0)) == at(2024, 2, 29, 12, 0, 0)
+
+
+def test_a_failed_probe_gives_no_time_and_only_a_tagless_file_falls_to_its_name(tmp_path, monkeypatch):
+    june = float(calendar.timegm((2026, 6, 20, 12, 0, 0)))
     p = tmp_path / "A001_06181530_C004.braw"
-    p.write_bytes(b"not a container")
+    p.write_bytes(b"x")
     os.utime(p, (june, june))
-    assert sample.capture_time(str(p)) == (at(2026, 6, 18, 15, 30, 0), "name")
-    q = tmp_path / "P1000123.MOV"
-    q.write_bytes(b"not a container")
-    assert sample.capture_time(str(q)) == (None, None)
+    ran = lambda code, out: lambda *a, **k: types.SimpleNamespace(returncode=code, stdout=out)
+    monkeypatch.setattr(sample.subprocess, "run", ran(0, '{"format": {}, "streams": [{}]}'))  # ffprobe read it: no creation tag
+    assert sample.capture_time(str(p)) == (float(calendar.timegm((2026, 6, 18, 15, 30, 0))), "name")
+    # ffprobe failed, hung, was not there or said nothing readable: no time, so a later capture-times run reads the file
+    # again (a name's wall-clock time beside its siblings' container times would sit hours off and never be corrected)
+    def raises(e):
+        def run(*a, **k):
+            raise e
+        return run
+    for run in (ran(1, ""), ran(0, "not json"), raises(subprocess.TimeoutExpired("ffprobe", 120)), raises(FileNotFoundError("ffprobe"))):
+        monkeypatch.setattr(sample.subprocess, "run", run)
+        assert sample.capture_time(str(p)) == (None, None)
 
 
 def test_process_returns_the_capture_time(monkeypatch):
@@ -2045,6 +2066,7 @@ def test_capture_times_dry_run_then_apply(idx, capsys, monkeypatch):
     _put(mount, "Shoots/harvest-day/P1000001.MOV", 100)                    # a counter: no time anywhere (the bytes are no container)
     _put(mount, "Shoots/river-walk/DJI_20260305050607_0002_D.MP4", 100)
     run()   # the fixture's stand-in for sampling returns no capture time, as an index built before the columns
+    monkeypatch.setattr(sample, "_creation_stamps", lambda p: [])  # as if ffprobe read each file and found no tag
     c = store.connect()
     for sid in [r[0] for r in c.execute("SELECT id FROM shots")]:
         store.set_caption(c, sid, {"subject": "s"}, "m")

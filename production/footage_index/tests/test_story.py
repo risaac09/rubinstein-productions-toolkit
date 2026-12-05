@@ -7,6 +7,7 @@ import test_footage as tf  # first: it sets FOOTAGE_DB and friends before footag
 import itertools
 import json
 import os
+import re
 import types
 
 import numpy as np
@@ -1006,7 +1007,8 @@ def test_a_story_reads_several_folders_as_one_shoot(lab):
     assert set(story._captions(c, P)) == {sid for scene in ids[5:] for take in scene for sid in take}  # ... and captions
     assert story.look.scale(c, P)["source"].count("caption") == 24
     res = story.find(c, [SH, OTHER])
-    d = os.path.join(edit.EDITS, "harvest-day-and-1-more-story")  # named from the first folder
+    d = edit.out_dir("story", story._name(tuple(both)))  # named from the first folder, the count and a hash of the list
+    assert re.fullmatch(r"harvest-day-and-1-more-[0-9a-f]{6}-story", os.path.basename(d))
     assert res["prefix"] == both and res["prefixes"] == {both[0]: 30, both[1]: 24} and res["gated"] == 54 and res["dir"] == d
     assert [s["shots"] for s in res["scenes"]] == [[sid for take in scene for sid in take] for scene in ids]
     assert res["scenes"][0]["words"]["setting"] is None and res["scenes"][-1]["words"]["setting"] == "a river bank"
@@ -1019,7 +1021,7 @@ def test_a_story_reads_several_folders_as_one_shoot(lab):
     assert story.find(c, [SH]) == one == story.find(c, [SH, SH + "/"])
     # the plan: slots from both folders, the folder named the same way, and both folders named in the fills
     fills, pd, wrote = story.plan(c, [SH, OTHER], "A", trim_mode="centre")
-    assert pd == os.path.join(edit.EDITS, "harvest-day-and-1-more-story-journey") and wrote == "fills.json and manifest.json"
+    assert pd == d + "-journey" and wrote == "fills.json and manifest.json"
     assert (fills["shoot"], fills["shoots"]) == (both[0], both) and "shoots" not in story.plan(c, SH, "A", n=4, trim_mode="centre")[0]
     assert {s["relpath"].startswith(OTHER) for s in fills["slots"]} == {True, False}
     with pytest.raises(ValueError, match="^no story option 'Z' for Shoots/harvest-day/, Cards/river-walk/; offered: A journey$"):
@@ -1049,13 +1051,14 @@ def test_story_command_takes_several_prefixes(lab, monkeypatch, capsys):
     from footage_index import __main__ as cli
     c, ids = two_folders(lab)
     monkeypatch.setattr(store, "connect", lambda *a, **k: c)
+    d = edit.out_dir("story", story._name((SH + "/", OTHER + "/")))
     cli.main(["story", SH, OTHER])
     out = capsys.readouterr().out
     assert out.startswith("Shoots/harvest-day/, Cards/river-walk/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), "
                           "clock file times, 9 scenes\n  Shoots/harvest-day/ gave 30\n  Cards/river-walk/ gave 24\n")
-    assert out.rstrip().endswith(f"sheets and story.json in {os.path.join(edit.EDITS, 'harvest-day-and-1-more-story')}; plan one with --pick LETTER")
+    assert out.rstrip().endswith(f"sheets and story.json in {d}; plan one with --pick LETTER")
     cli.main(["story", SH, OTHER, "--pick", "A", "--slots", "5", "--trim", "centre"])
-    assert capsys.readouterr().out.endswith(f"to {os.path.join(edit.EDITS, 'harvest-day-and-1-more-story-journey')}\n")
+    assert capsys.readouterr().out.endswith(f"to {d}-journey\n")
 
 
 def test_the_mcp_tools_take_a_prefix_a_list_or_both():
@@ -1165,3 +1168,59 @@ def test_a_slot_takes_motions_word_and_moves_can_be_switched_off(lab, monkeypatc
     assert "camera movement read on 9 of 26 candidate shots\n" in capsys.readouterr().out and len(asked) == 26
     cli.main(["story", SH, "--pick", "A", "--no-moves", "--trim", "centre"])
     assert len(asked) == 26
+
+
+# ---- after review ----
+
+def test_a_render_with_no_original_stays_out_of_the_pool_and_off_the_clock(lab):
+    c, ids = lab([drift(k) for k in range(9)], stamped=True)
+    for k in range(4):  # finished edits under the prefix: renamed, so they match no take, and they carry no capture time
+        lab.clip(c, f"{SH}/exports/final-cut-v{k}.mp4", T0 + 90000 + k, drift(k)["vec"], state="graded", dur=40.0 + k)
+    lone = lab.clip(c, f"{SH}/Proxy/P1000099.mp4", T0 + 9000, drift(8)["vec"], state="proxy", captured=T0 + 9000.0)
+    c.commit()
+    P = story.Pool(c, SH)
+    assert P.states == {"original:Cam/V-Log/VG": 54, "proxy": 2} and "graded" not in P.gates  # the lone proxy still comes in
+    assert [P.reason[i] for i in range(P.n) if P.state_of[i] == "graded"] == ["other_state"] * 8
+    takes, clock = story._takes(P)
+    assert clock == "capture" and len(takes) == 28  # the four renders are no takes, so they cannot fail CLOCK_TRUST
+    res = story.find(c, SH)
+    assert res["clock"] == "capture" and res["dropped"] == {"other_state": 8} and res["gated"] == 56
+    # a shoot with no camera original at all is its renders, as before
+    c, ids = lab([place(k) for k in range(4)], state="graded")
+    assert story.Pool(c, SH).states == {"graded": 24}
+
+
+def test_every_shot_left_out_of_the_pool_has_a_reason(lab):
+    c, ids = lab([place(k) for k in range(4)])  # twelve takes, two shots each
+    for k in range(1, 13):  # a proxy of every take, sampled more densely: the largest state, and it owns no take
+        lab.clip(c, f"{SH}/Proxy/P{1000000 + k}.mp4", T0 + 5000 + k, place((k - 1) // 3)["vec"], state="proxy", shots=3)
+    c.commit()
+    assert G.load(c, SH).state == "proxy"
+    P = story.Pool(c, SH)
+    s = P.summary()
+    assert s["states"] == {"original:Cam/V-Log/VG": 24} and s["rejects"] == {"other_state": 36}
+    assert s["shots"] == s["passes"] + sum(s["rejects"].values()) == 60
+    assert all((r is None) == bool(ok) for r, ok in zip(P.reason, P.ok))
+
+
+def test_a_clamped_slot_never_rounds_up_past_its_take(lab):
+    dur = 3.006 + edit.LEN_MARGIN  # the room is 3.006 s: rounded to two places it would be 3.01, more than the take has
+    c, ids = lab([drift(k) for k in range(9)], dur=dur)
+    fills, d, _ = story.plan(c, SH, "A", trim_mode="centre")
+    with open(os.path.join(d, "method.json")) as f:
+        secs = [s["seconds"] for s in json.load(f)["slots"]]
+    assert max(secs) == 3.0 and all(s + edit.LEN_MARGIN <= dur for s in secs)
+    assert all(round(s * 100) == pytest.approx(s * 100) for s in secs)  # still two decimals
+
+
+def test_two_lists_with_one_first_folder_do_not_share_an_output_folder():
+    a, b = ("Shoots/harvest-day/", "Cards/river-walk/"), ("Shoots/harvest-day/", "Cards/orchard/")
+    assert story._name(a) != story._name(b) and story._name(a) == story._name(tuple(a)) == story._name(list(a))
+    assert re.fullmatch(r"Shoots/harvest-day-and-1-more-[0-9a-f]{6}", story._name(a))
+    assert edit.out_dir("story", story._name(a)) != edit.out_dir("story", story._name(b))
+    assert story._name("Shoots/harvest-day/") == "Shoots/harvest-day/"  # one folder keeps its name
+
+
+def test_the_readme_states_the_near_copy_bar_the_code_uses():
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")) as f:
+        assert f"near-copies (cosine {story.DUP_COS:g} or more)" in f.read()

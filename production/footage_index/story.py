@@ -11,6 +11,7 @@ only under <edits_dir>.
 
 The constants are starting values. The scene split (GAP_MIN_S, MAD_K), the clock's overlap bar, the duplicate bar and
 the tone, return and thread values were moved after one read of ten real shoots; the rest have been read on none."""
+import hashlib
 import json
 import os
 import re
@@ -100,8 +101,10 @@ def _size(s):
 
 class Pool:
     """Story's population: every camera-original colour state of a shoot, each gated against its own state's statistics
-    (one Gate per state), one copy per take across states; a render or a proxy comes in only for a take that has no
-    original. A named state gives that state alone, as a Gate would. Every gate holds the same rows in the same order, so
+    (one Gate per state), one copy per take across states; a proxy comes in only for a take that has no original, and a
+    render ("graded") never does beside an original state: a finished edit under the prefix is no take, has no capture
+    time and would cost the clock its trust. A shoot with no original state at all is read from whatever it has. Every row
+    left out has a reason, so shots = passes + rejects. A named state gives that state alone, as a Gate would. Every gate holds the same rows in the same order, so
     an index into the pool is an index into each; the pool presents what story and look read of a Gate (rows, V, ok, base,
     take, state_of, dur, size, zt, summary), plus captured, {clip id: stored capture time}. prefix may be a tuple of
     folders: they are one population (store.under selects the rows), and self.prefix keeps the form."""
@@ -113,6 +116,8 @@ class Pool:
         # camera originals first, the state with the most shots leading; then the rest, for takes no original holds
         names = [first.state] if state or not first.n else sorted(
             first.states, key=lambda k: (not k.startswith("original:"), -first.states[k]["unique"], k))
+        if names[0].startswith("original:"):
+            names = [k for k in names if k != "graded"]
         rank, own = {k: q for q, k in enumerate(names)}, {}  # own: the state each take is drawn from
         for i in range(self.n):
             k, t = first.state_of[i], first.take[i]
@@ -128,6 +133,8 @@ class Pool:
             for i in np.flatnonzero(m):
                 self.reason[i] = g.reason[i] if own.get(self.take[i]) == k else self.reason[i] or "other_state"
         self.ok &= np.array([r is None for r in self.reason], bool)
+        # a row of a state that gives the pool nothing (the first gate's own, when it owns no take; a render) is another state's
+        self.reason = [r or (None if ok else "other_state") for r, ok in zip(self.reason, self.ok)]
         self.states = {k: n for k in self.gates if (n := int(self.ok[self.state_of == k].sum()))}  # gated shots each state gives
         self.state = "mixed" if len(self.states) > 1 else next(iter(self.states), first.state)
         self.captured = {cid: t for cid, (t, _) in store.capture_times(c, self.prefix).items()}
@@ -593,8 +600,11 @@ def _captions(c, g):
 
 
 def _name(prefix):
-    """What an output folder is named after: the prefix, or the first of several plus "-and-N-more"."""
-    return prefix if isinstance(prefix, str) else f"{prefix[0].rstrip('/')}-and-{len(prefix) - 1}-more"
+    """What an output folder is named after: the prefix, or the first of several plus "-and-N-more-<hash>", six hex digits
+    of the whole sorted list, so two lists with one first folder and one count do not write over each other."""
+    if isinstance(prefix, str):
+        return prefix
+    return f"{prefix[0].rstrip('/')}-and-{len(prefix) - 1}-more-{hashlib.sha1(chr(10).join(sorted(prefix)).encode()).hexdigest()[:6]}"
 
 
 def _analyse(c, prefix, state=None, moves=True):
@@ -669,7 +679,7 @@ def find(c, prefix, state=None, moves=True):
     lays the same shots as a stronger one is listed under skipped instead. "states" counts the gated shots each colour
     state gave ("state" is that state, or "mixed"). ValueError when no clip is under the prefix. Shot ids in the result
     are database shot ids. prefix may be a list of folders read as one shoot: "prefix" is then the list, the folder is
-    named from the first plus "-and-N-more", and "prefixes" always says how many gated shots each folder gave. moves=False
+    named from the first plus "-and-N-more-<hash>" (_name), and "prefixes" always says how many gated shots each folder gave. moves=False
     leaves camera movement out of the joins; "moves" otherwise counts the order search's candidates that could be measured."""
     return _analyse(c, prefix, state, moves)[0]
 
@@ -697,7 +707,9 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion", moves
                 ("group" if faces >= 2 else "figure") if size == "medium" else "face" if faces else "detail")
         # no slot of a story method has an effect, so no take owes the next slot a handle (edit._handle is 0 below)
         seconds = md["slot_s"] * (1.4 if ends else 1.0) * (0.8 if size == "close" else 1.0)
-        seconds = round(max(MIN_SHOT_S, min(seconds, (r["duration"] or 0) - edit.LEN_MARGIN)), 2)
+        # the take's room is floored to the hundredth: rounded up, the slot would outrun the room the motion trim needs
+        seconds = max(MIN_SHOT_S, min(round(seconds, 2), np.floor(((r["duration"] or 0) - edit.LEN_MARGIN) * 100) / 100))
+        seconds = round(float(seconds), 2)
         slots.append({"role": role, "seconds": seconds, "speed": 1.0,
                       "move": ((mv or {}).get(p["i"]) or {}).get("move") or ("handheld" if moving else "static"),
                       "query": f"{cap['subject']}, {cap['setting']}" if cap.get("subject") and cap.get("setting")

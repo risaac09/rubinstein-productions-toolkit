@@ -1,6 +1,5 @@
 """Per-clip pass: metadata from rpresolve.detect, keyframe thumbnails (log footage shown
 through a colour-space transform to Rec.709), a motion cue and face counts. Read-only on the footage."""
-import calendar
 import datetime
 import json
 import math
@@ -38,24 +37,43 @@ EPOCH_MIN = 946684800   # 2000-01-01: a container time before it is a camera clo
 
 
 def name_time(name, mtime=None):
-    """Seconds since the epoch from a time in a file name, read as UTC (the name carries no zone), or None. A name with no
-    year takes the year of the file's mtime, or the year before when that would put the take more than a day after the
-    file was last written (a December take copied in January); with no mtime it gives None."""
-    try:
-        if m := NAME_FULL.search(name):
-            return float(calendar.timegm(tuple(map(int, m.groups()))))
-        if (m := NAME_NO_YEAR.search(name)) and mtime:
-            year = datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).year
-            t = calendar.timegm((year, *map(int, m.groups()), 0))
-            return float(t if t <= mtime + 86400 else calendar.timegm((year - 1, *map(int, m.groups()), 0)))
-    except (ValueError, OverflowError):  # digits that are no date
-        pass
+    """Seconds since the epoch from a time in a file name, read as UTC (the name carries no zone), or None: digits that
+    are no date or no time of day give None. A name with no year takes, of the year of the file's mtime, the one before
+    and the one after, the year that puts the take nearest the mtime (a December take copied in January; a take in the
+    first hours of 1 January on a clock ahead of UTC); with no mtime it gives None."""
+    def at(*fields):  # a datetime refuses day 32, hour 25 and 29 February of a common year; calendar.timegm does not
+        try:
+            return datetime.datetime(*fields, tzinfo=datetime.timezone.utc).timestamp()
+        except (ValueError, OverflowError):
+            return None
+    if m := NAME_FULL.search(name):
+        return at(*map(int, m.groups()))
+    if (m := NAME_NO_YEAR.search(name)) and mtime:
+        year = datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).year
+        ts = [t for y in (year - 1, year, year + 1) if (t := at(y, *map(int, m.groups()))) is not None]
+        return min(ts, key=lambda t: abs(t - mtime)) if ts else None
     return None
+
+
+def _creation_stamps(path):
+    """The creation_time tags ffprobe reads from a file, the format's first, then each stream's: [] when it read the
+    file and found none, None when it failed, timed out or is not installed."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time:stream_tags=creation_time",
+                            "-of", "json", "file:" + path], capture_output=True, text=True, timeout=120)
+        if r.returncode:
+            return None
+        d = json.loads(r.stdout)
+        return [s for tags in [d.get("format") or {}, *(d.get("streams") or [])] if (s := (tags.get("tags") or {}).get("creation_time"))]
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
 
 
 def capture_time(path):
     """(seconds since the epoch, "container" | "name") for when a take started, as its camera recorded it; (None, None)
-    when neither the container nor the file name says. Read-only."""
+    when neither the container nor the file name says, and when ffprobe could not read the file at all: a name's time is
+    then not taken, since it would sit hours from the container times of the take's siblings and a later capture-times run
+    (which reads only clips that have none) would never correct it. Read-only."""
     # creation_time in the format tags, then in the first stream that has one. Checked with ffprobe on six files from four
     # cameras (an action camera's MP4, three MOV files from mirrorless bodies, a cinema camera's raw file and its in-camera
     # proxy): all six carry the tag in the format tags and again in every stream, with one value; on none is it the file's
@@ -63,22 +81,19 @@ def capture_time(path):
     # sits within a second of the time in the file name and, on the cinema camera, on the seconds of the time-of-day
     # timecode. On the mirrorless files nothing else in the file says start or end, so that is not verified there. ffprobe
     # reads the raw file's container although ffmpeg cannot decode its picture, so a raw file falls to its name only when
-    # ffprobe fails. The stream tag never differed from the format tag; it is read for a container that has only that.
+    # its container has no tag. The stream tag never differed from the format tag; it is read for a container that has only that.
     # shortcut: a name's time is the camera's wall clock and a container's is UTC, so two cameras read from different
     # sources can sit hours apart; store the camera's zone when a shoot mixes the two (captured_from says which was read)
+    stamps = _creation_stamps(path)
+    if stamps is None:
+        return None, None
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time:stream_tags=creation_time",
-                              "-of", "json", "file:" + path], capture_output=True, text=True, timeout=120).stdout
-        d = json.loads(out or "{}")
-        for tags in [d.get("format") or {}, *(d.get("streams") or [])]:
-            stamp = (tags.get("tags") or {}).get("creation_time")
-            if stamp:
-                t = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-                t = (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
-                if t >= EPOCH_MIN:
-                    return float(t), "container"
-                break
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if stamps:
+            t = datetime.datetime.fromisoformat(stamps[0].replace("Z", "+00:00"))
+            t = (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+            if t >= EPOCH_MIN:
+                return float(t), "container"
+    except ValueError:  # a tag that is no time: the name, as for a clock that was never set
         pass
     try:
         mtime = os.path.getmtime(path)

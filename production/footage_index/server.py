@@ -101,7 +101,7 @@ def find_story(prefix: str | None = None, state: str | None = None, prefixes: li
     showed no shape: the options are then any built shape strong enough to offer, and last the shoot in order. An option
     that would lay the same shots as a stronger one is under "skipped". A project spread over several card folders: name
     them all in prefixes (with or without prefix) and they are read as one shoot; "prefixes" in the result says how many
-    gated shots each gave, and the folder is named from the first plus "-and-N-more". The joins use camera movement where
+    gated shots each gave, and the folder is named from the first plus "-and-N-more-<hash>". The joins use camera movement where
     the files can be decoded ("moves" counts them); moves=False skips that and decodes nothing."""
     return story.find(store.connect(), _story_prefix(prefix, prefixes), state, moves=moves)
 
