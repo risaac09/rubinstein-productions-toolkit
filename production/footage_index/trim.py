@@ -41,15 +41,10 @@ def media_path(relpath):
     raise FileNotFoundError(relpath)
 
 
-def curve(path, t0, t1):
-    """(times, motion): mean absolute difference between consecutive FPS frames, grey, WIDTH px wide; times[i] is frame i."""
+def frames(path, t0, t1):
+    """Grey frames of path from t0 to t1 seconds, FPS a second, as float32 in 0..1 shaped (n, HEIGHT, WIDTH); ValueError
+    when ffmpeg cannot read the file or gives fewer than 4."""
     n = HEIGHT * WIDTH
-    # Kept beside the index (never in git): a re-plan or a second variant asks for the same windows again.
-    hit = os.path.join(os.path.dirname(store.DB), "trim-cache", hashlib.sha1(
-        f"{path}|{t0:.3f}|{t1:.3f}|{FPS}|{WIDTH}x{HEIGHT}".encode()).hexdigest() + ".npy")
-    if os.path.exists(hit):
-        m = np.load(hit)
-        return t0 + np.arange(1, len(m) + 1) / FPS, m
     for hw in (["-hwaccel", "videotoolbox"], []):  # VideoToolbox where it works
         r = subprocess.run(["ffmpeg", "-v", "error", *hw, "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", "-i", "file:" + path,
                             "-vf", f"fps={FPS},scale={WIDTH}:{HEIGHT},format=gray", "-f", "rawvideo", "-"],
@@ -59,7 +54,18 @@ def curve(path, t0, t1):
     else:
         err = r.stderr.decode(errors="replace").strip().splitlines()
         raise ValueError("no motion curve: " + (err[-1] if err else "ffmpeg gave fewer than 4 frames"))
-    f = np.frombuffer(r.stdout[: len(r.stdout) // n * n], np.uint8).reshape(-1, n).astype(np.float32) / 255.0
+    return np.frombuffer(r.stdout[: len(r.stdout) // n * n], np.uint8).reshape(-1, HEIGHT, WIDTH).astype(np.float32) / 255.0
+
+
+def curve(path, t0, t1):
+    """(times, motion): mean absolute difference between consecutive FPS frames, grey, WIDTH px wide; times[i] is frame i."""
+    # Kept beside the index (never in git): a re-plan or a second variant asks for the same windows again.
+    hit = os.path.join(os.path.dirname(store.DB), "trim-cache", hashlib.sha1(
+        f"{path}|{t0:.3f}|{t1:.3f}|{FPS}|{WIDTH}x{HEIGHT}".encode()).hexdigest() + ".npy")
+    if os.path.exists(hit):
+        m = np.load(hit)
+        return t0 + np.arange(1, len(m) + 1) / FPS, m
+    f = frames(path, t0, t1).reshape(-1, HEIGHT * WIDTH)
     m = np.abs(np.diff(f, axis=0)).mean(axis=1)
     os.makedirs(os.path.dirname(hit), exist_ok=True)
     np.save(hit, m)
