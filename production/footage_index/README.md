@@ -143,7 +143,7 @@ Where it is wrong, and it reads the picture, never the camera:
 - A walk on a gimbal reads `forward` at any speed over 0.07, and a slow push-in and a slow walk are told apart by speed alone.
 - Falling snow and BRAW were not tested: no sampled shot that could be decoded had snow in it, and ffmpeg reads no BRAW.
 
-Cost on an Apple laptop: about 10 ms of numpy a shot, and the decode, 3 to 4 s a shot for 6K HEVC in software. 22 percent of the sampled shots could not be read at all (11 percent BRAW, 10 percent files the index named that were no longer on disk).
+Cost on an Apple laptop: about 10 ms of numpy a shot, and the decode, 0.5 to 1.3 s a shot through the hardware decoder (eight shots, 4K and 6K) or 3 to 4 s for 6K HEVC in software. 22 percent of the sampled shots could not be read at all (11 percent BRAW, 10 percent files the index named that were no longer on disk).
 
 ## Scheduling
 
