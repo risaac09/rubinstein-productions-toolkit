@@ -792,6 +792,31 @@ def cmd_story(a):
         print(json.dumps(r, indent=1))
 
 
+def cmd_narrate(a):
+    """narrate find PIECE --prefix PREFIX | narrate render PIECE | narrate voice PIECE TAKE: written lines over footage."""
+    from . import narrate
+    if a.action == "find":
+        if not a.prefix:
+            raise ValueError("narrate find needs --prefix (the shoot to search)")
+        beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k)
+        for b in beats:
+            print(f"{b['beat']:2d}. {b['line']}\n    " + ("; ".join(f"{'ABCDEFGH'[i]} {os.path.basename(p['relpath'])} @{p['t']:.0f}s" for i, p in enumerate(b["candidates"])) or "no shot long enough"))
+        bad = narrate.check(beats)
+        print("\n".join(bad) if bad else "every beat has a shot")
+        print(f"sheet and picks.json in {a.piece}; set a beat's \"pick\" (0 is A) to change its shot, then narrate render")
+    elif a.action == "voice":
+        if not a.take:
+            raise ValueError("narrate voice needs the recording: narrate voice PIECE TAKE")
+        beats, bad = narrate.voice(a.piece, a.take)
+        print("; ".join(f"{b['beat']} {b['seconds']:g} s" for b in beats))
+        print("\n".join(bad) if bad else "every shot is long enough for the read; narrate render to hear it")
+    else:
+        r = narrate.render(a.piece, a.tag, a.font, a.lut)
+        for b in r["beats"]:
+            print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  text backing {b['backing']:.2f}")
+        print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only"))
+
+
 def _plan_opts(s):
     g = s.add_mutually_exclusive_group()
     g.add_argument("--variant", metavar="vK", help="act on that plan of <edits>/<shoot>-<method>-variants/ (as 'plan METHOD PREFIX --variants N' wrote it)")
@@ -849,6 +874,10 @@ def main(argv=None):
     s.add_argument("--no-moves", dest="moves", action="store_false", help="leave camera movement out of the joins (no footage is decoded)")
     s.add_argument("--pick", metavar="LETTER|SHAPE", help="plan this option of the story (without it: find the options)")
     s.add_argument("--slots", type=int, default=8); s.add_argument("--music"); s.add_argument("--trim", choices=["motion", "centre"], default="motion")
+    s = sub.add_parser("narrate"); s.add_argument("action", choices=["find", "render", "voice"]); s.add_argument("piece", metavar="PIECE_DIR")
+    s.add_argument("take", nargs="?", help="voice: a recording of the lines read aloud"); s.add_argument("--prefix", help="find: the shoot to search")
+    s.add_argument("--k", type=int, default=3, help="find: candidates a beat"); s.add_argument("--tag", default="1", help="render: the draft's number")
+    s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
     a = p.parse_args(argv)
     if a.root:
         os.environ["FOOTAGE_ROOT"] = a.root
@@ -858,7 +887,7 @@ def main(argv=None):
         try:
             {"index": cmd_index, "embed": cmd_embed, "caption": cmd_caption, "recaption-fts": cmd_recaption_fts, "migrate": cmd_migrate, "rekey": cmd_rekey, "capture-times": cmd_capture_times, "refresh-squeeze": cmd_refresh_squeeze, "cameras": cmd_cameras, "find": cmd_find, "speech": cmd_speech, "say": cmd_say,
              "shoot": cmd_shoot, "methods": cmd_methods, "plan": cmd_plan, "gate": cmd_gate, "check": cmd_check, "sheet": cmd_sheet,
-             "slots-sheet": cmd_slots_sheet, "compose": cmd_compose, "story": cmd_story}[a.cmd](a)
+             "slots-sheet": cmd_slots_sheet, "compose": cmd_compose, "story": cmd_story, "narrate": cmd_narrate}[a.cmd](a)
         except ValueError as e:
             sys.exit(str(e))
 

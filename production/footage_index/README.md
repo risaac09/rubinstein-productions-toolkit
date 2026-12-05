@@ -185,6 +185,27 @@ $P -m footage_index story Shoots/harvest-day --no-moves                     # jo
 
 **Limits.** The constants at the top of `story.py` and `look.py` are starting values. The scene split, the clock's overlap bar, the near-copy bar and the tone, return, thread and scale-agreement values were moved after one read of ten real shoots; the rest have been read on none. Read the sheets before trusting a strength. The tool measures pictures and knows nothing of what they mean: a drift in the pictures may or may not be a change of place, and a rise in the light may or may not be the day passing. Shot scale comes from the captions, then from faces, then from a SigLIP size probe; where the probe agrees with under 60 percent of the captions or cannot tell sizes apart, `approach` is untested, and with fewer than ten captions the probe is unchecked and the evidence says so. Which way the subject moves is not read, and the camera's movement is read only as far as `motion.py` reads it (its limits are listed above): it weighs on the joins and never on a shape. The four order tests share a 5 percent false-alarm budget, and the test suite holds synthetic shoots with no structure to that rate. A person picks the option.
 
+## Written lines over footage
+
+`narrate` puts a short text on screen over shots from one shoot, a line a shot. A person chooses the words and writes a picture brief for each line; the tool does the searching, the timing, the text and the render. A piece is a folder holding `lines.md`, one beat a row:
+
+```
+The boats were pulled up above the line of the tide. | wide and low: boats on a beach
+Nobody was in a hurry. | close: hands coiling a rope
+```
+
+```
+$P -m footage_index narrate find pieces/sea --prefix Shoots/coast-trip [--k 3]   # picks.json and sheet.jpg: candidates A, B, C a beat
+$P -m footage_index narrate render pieces/sea [--tag 1] [--font F.ttf] [--lut L.cube]   # the 9:16 draft, a voice guide, a check sheet
+$P -m footage_index narrate voice pieces/sea take.wav                            # retime the beats to a read of the lines
+```
+
+- **find** searches the shoot once a brief. A clip too short for its line is not offered, and a clip that is one beat's first candidate is not offered to a later beat. To change a shot, set that beat's `"pick"` in `picks.json` (0 is A).
+- **Timing.** A line holds for its length at 13 characters a second (two seconds at least), plus 0.6 s, plus 0.7 s where it ends a sentence and 1.2 s after the last line.
+- **render** refuses, naming the beat, when a take is used twice, a clip is shorter than its line needs, or the text will not fit the safe zone (270 px clear at the top, 670 at the bottom, 65 at the sides of 1080 x 1920). Each line is wrapped so no word sits alone on its last row, and gets a dark patch behind it scaled to the brightness of the graded frame under it. The sound is the camera's, levelled. A pick may carry its own `"lut"` and `"full_range": true` (a log clip recorded full range).
+- **voice** finds the pauses in a recording of the lines read aloud. The longest pauses are taken as the line breaks, each cut falls in the middle of its pause, and the next render puts the read over the camera sound. Leave a clear pause between lines.
+- **Limits.** The numbers are starting values from two pieces made by hand. The patch reads mean brightness, so type over a busy, high-contrast frame can still be hard to read: look at the check sheet. It needs `ffmpeg` and `ffprobe` on the path. It does not choose the words, write the briefs, add music or publish anything.
+
 ## Scheduling
 
 `run-weekly.sh` runs index, embed and caption in turn; schedule it with cron or launchd. It reads `FOOTAGE_PYTHON`, `FOOTAGE_LOG` and the configuration above.
