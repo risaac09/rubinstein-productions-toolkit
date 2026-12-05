@@ -64,9 +64,27 @@ def wrap(line, width=WRAP):
     return best
 
 
-def candidates(c, beats, prefix, k=3, find=None):
+def set_size(px):
+    """Type size in pixels on the 1080-wide frame; the row height and the wrap width follow it."""
+    global FONT_PX, ROW_PX, WRAP
+    if not 30 <= px <= 140:
+        raise ValueError("type size is 30 to 140 px")
+    FONT_PX, ROW_PX, WRAP = int(px), round(px * 80 / 62), max(10, round(24 * 62 / px))
+
+
+def passing(c, prefix):
+    """Ids of the shoot's shots that pass the quality gate, or None where the gate cannot read this shoot."""
+    from . import gate
+    try:
+        g = gate.load(c, prefix)
+    except ValueError:
+        return None
+    return {r["id"] for r, ok in zip(g.rows, g.ok) if ok and r}
+
+
+def candidates(c, beats, prefix, k=3, find=None, ok=None):
     """k candidate shots per beat from one shoot. A clip too short for its line is not offered, and a clip
-    that is some earlier beat's first candidate is not offered again."""
+    that is some earlier beat's first candidate is not offered again. ok: shot ids to keep to (the gate's passes)."""
     if find is None:
         from . import search
         find = search.find
@@ -74,8 +92,8 @@ def candidates(c, beats, prefix, k=3, find=None):
     for i, b in enumerate(beats):
         need = seconds(b["line"], last=i == len(beats) - 1)
         b["candidates"] = [{"shot": r["id"], "relpath": r["relpath"], "t": r["t"], "duration": r["duration"], "thumb": r["thumb"]}
-                           for r in find(c, b["brief"], limit=k * 6, prefix=prefix, max_per_clip=1, exclude_clips=tuple(used))
-                           if (r["duration"] or 0) >= need + 0.2][:k]
+                           for r in find(c, b["brief"], limit=k * 12, prefix=prefix, max_per_clip=1, exclude_clips=tuple(used))
+                           if (r["duration"] or 0) >= need + 0.2 and (ok is None or r["id"] in ok)][:k]
         b["pick"] = 0
         if b["candidates"]:
             used.add(b["candidates"][0]["relpath"])
@@ -193,10 +211,13 @@ def _save(piece, beats):
         json.dump(beats, f, indent=1, ensure_ascii=False)
 
 
-def find(c, piece, prefix, k=3, finder=None):
-    """lines.md to picks.json and sheet.jpg (a row a beat, candidates A, B, C)."""
+def find(c, piece, prefix, k=3, finder=None, gate=True):
+    """lines.md to picks.json and sheet.jpg (a row a beat, candidates A, B, C). Only shots that pass the quality gate
+    are offered, unless gate is false or the gate cannot read the shoot; beat 1's "gated" says which."""
+    ok = passing(c, prefix) if gate else None
     with open(os.path.join(piece, "lines.md")) as f:
-        beats = candidates(c, parse_lines(f.read()), prefix, k, finder)
+        beats = candidates(c, parse_lines(f.read()), prefix, k, finder, ok)
+    beats[0]["gated"] = ok is not None
     _save(piece, beats)
     sheet = Image.new("RGB", (k * 324, len(beats) * 204), (20, 20, 20))
     d = ImageDraw.Draw(sheet)
@@ -229,12 +250,16 @@ def voice(piece, take):
     return beats, bad
 
 
-def render(piece, tag="1", font=None, lut=None, resolve=None):
+def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None):
     """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen; then a voice guide and
     a check sheet with one frame a beat. A pick's own "lut" and "full_range" win over the arguments."""
     if resolve is None:
         from . import roots
         resolve = roots.local_paths
+    if size:
+        set_size(size)
+    if music and not os.path.exists(music):
+        raise ValueError(f"no music file at {music}")
     beats = _load(piece)
     bad = check(beats)
     if bad:
@@ -279,19 +304,26 @@ def render(piece, tag="1", font=None, lut=None, resolve=None):
     final = os.path.join(piece, f"{name}_draft{tag}_9x16.mp4")
     take = beats[0].get("voice")
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "list.txt")]
-    if take:  # the read sits over the camera sound, which drops under it
-        cmd += ["-i", take, "-filter_complex", "[0:a]volume=-14dB[bed];[bed][1:a]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
-                "-map", "0:v", "-map", "[a]"]
-    else:
-        cmd += ["-af", "loudnorm=I=-16:TP=-2:LRA=11"]
+    mix, ins = [f"[0:a]volume={-14 if take else 0}dB[a0]"], ["[a0]"]  # camera sound drops under a read
+    for src, db in ((take, 0), (music, -20 if take else -12)):
+        if src:
+            cmd += ["-i", src]
+            k = len(ins)
+            mix.append(f"[{k}:a]aresample=48000,volume={db}dB" + (f",afade=t=out:st={max(0.0, t0 - 1.5):.2f}:d=1.5" if src is music else "") + f"[a{k}]")
+            ins.append(f"[a{k}]")
+    cmd += ["-filter_complex", ";".join(mix) + f";{''.join(ins)}amix=inputs={len(ins)}:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
+            "-map", "0:v", "-map", "[a]"]
     _run(cmd + ["-c:v", "copy", "-ar", "48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", final])
     with open(os.path.join(piece, f"voice-guide-draft{tag}.md"), "w") as f:
         f.write("# Voice guide: read each line inside its window\n\n| # | In | Out | Line |\n|---|---|---|---|\n"
                 + "".join(f"| {n} | {a} | {z} | {line} |\n" for n, a, z, line, _, _ in guide))
+    stamp = lambda t: f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d},{int(round(t % 1 * 1000)) % 1000:03d}"
+    with open(os.path.join(piece, f"captions-draft{tag}.srt"), "w") as f:  # the lines as a sidecar, for a platform's own captions
+        f.write("".join(f"{n}\n{stamp(a)} --> {stamp(z)}\n{line}\n\n" for n, a, z, line, _, _ in guide))
     sheet = Image.new("RGB", (270 * len(guide), 480))
     for i, (_, a, z, *_rest) in enumerate(guide):
         _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(a + z) / 2:.2f}", "-i", final, "-frames:v", "1", "-vf", "scale=270:480", frame])
         sheet.paste(Image.open(frame), (270 * i, 0))
     sheet.save(os.path.join(piece, f"check-draft{tag}.jpg"), quality=85)
-    return {"file": final, "seconds": round(t0, 1), "voice": bool(take),
+    return {"file": final, "seconds": round(t0, 1), "voice": bool(take), "music": bool(music),
             "beats": [{"beat": n, "in": a, "out": z, "file": src, "luma": luma, "backing": round(backing(luma), 2)} for n, a, z, _, luma, src in guide]}

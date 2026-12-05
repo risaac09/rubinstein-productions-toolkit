@@ -55,6 +55,21 @@ def test_candidates_skip_short_clips_and_do_not_offer_a_first_pick_twice():
     assert [p["shot"] for p in beats[0]["candidates"]] == [2, 3]  # clip 1 is too short
     assert [p["shot"] for p in beats[1]["candidates"]] == [3, 4]  # clip 2 is beat 1's
     assert N.check(beats) == []
+    gated = N.candidates(None, N.parse_lines("One line here | wide\n"), "Shoots/day", find=_finder([_row(2), _row(3), _row(4)]), ok={3})
+    assert [p["shot"] for p in gated[0]["candidates"]] == [3]  # only the gate's passes
+
+
+def test_set_size_moves_rows_and_wrap_together_and_refuses_nonsense(monkeypatch):
+    for name in ("FONT_PX", "ROW_PX", "WRAP"):
+        monkeypatch.setattr(N, name, getattr(N, name))  # put back after the test
+    N.set_size(80)
+    assert (N.FONT_PX, N.ROW_PX, N.WRAP) == (80, 103, 19)
+    assert len(N.wrap("The boats were pulled up above the line of the tide.")) == 3
+    im = N.card("The boats were pulled up above the line of the tide.", 200)
+    left, _, right, _ = im.getchannel("A").point(lambda a: 255 if a > 200 else 0).getbbox()
+    assert left >= N.SAFE["side"] and right <= N.W - N.SAFE["side"]
+    with pytest.raises(ValueError):
+        N.set_size(500)
 
 
 def test_check_names_a_repeat_a_short_clip_a_rushed_line_and_a_missing_shot():
@@ -125,6 +140,8 @@ def test_render_and_voice_on_generated_clips(tmp_path):
     assert r["beats"][1]["backing"] == 0.6 > r["beats"][0]["backing"]  # the white clip gets the full patch
     assert Image.open(piece / "check-draft1.jpg").size == (540, 480)
     assert "| 2 |" in (piece / "voice-guide-draft1.md").read_text()
+    srt = (piece / "captions-draft1.srt").read_text()
+    assert srt.startswith("1\n00:00:00,000 --> 00:00:02,600\nFirst line here\n") and "\n2\n00:00:02,600 --> " in srt
 
     # a read: tone, a pause, tone. The cut lands in the pause and the take is mixed into the next render.
     take = tmp_path / "take.wav"
@@ -132,5 +149,5 @@ def test_render_and_voice_on_generated_clips(tmp_path):
                     "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", "-filter_complex", "[1:a]atrim=0:1[s];[0:a][s][2:a]concat=n=3:v=0:a=1", str(take)], check=True)
     beats, bad = N.voice(str(piece), str(take))
     assert bad == [] and abs(beats[0]["seconds"] - 3.0) < 0.15 and abs(beats[1]["seconds"] - 3.0) < 0.15
-    r = N.render(str(piece), tag="2", resolve=lambda rel: [str(tmp_path / rel)])
-    assert r["voice"] and abs(N._probe(r["file"])[0] - 6.0) < 0.3
+    r = N.render(str(piece), tag="2", resolve=lambda rel: [str(tmp_path / rel)], music=str(tmp_path / "a.mp4"))
+    assert r["voice"] and r["music"] and abs(N._probe(r["file"])[0] - 6.0) < 0.3

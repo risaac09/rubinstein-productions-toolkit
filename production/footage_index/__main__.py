@@ -798,7 +798,8 @@ def cmd_narrate(a):
     if a.action == "find":
         if not a.prefix:
             raise ValueError("narrate find needs --prefix (the shoot to search)")
-        beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k)
+        beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k, gate=a.gate)
+        print("shots that pass the quality gate only" if beats[0]["gated"] else "not gated: every indexed shot of the shoot is a candidate")
         for b in beats:
             print(f"{b['beat']:2d}. {b['line']}\n    " + ("; ".join(f"{'ABCDEFGH'[i]} {os.path.basename(p['relpath'])} @{p['t']:.0f}s" for i, p in enumerate(b["candidates"])) or "no shot long enough"))
         bad = narrate.check(beats)
@@ -811,10 +812,10 @@ def cmd_narrate(a):
         print("; ".join(f"{b['beat']} {b['seconds']:g} s" for b in beats))
         print("\n".join(bad) if bad else "every shot is long enough for the read; narrate render to hear it")
     else:
-        r = narrate.render(a.piece, a.tag, a.font, a.lut)
+        r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size)
         for b in r["beats"]:
             print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  text backing {b['backing']:.2f}")
-        print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only"))
+        print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only") + (", music under it" if r["music"] else ""))
 
 
 def _plan_opts(s):
@@ -878,6 +879,8 @@ def main(argv=None):
     s.add_argument("take", nargs="?", help="voice: a recording of the lines read aloud"); s.add_argument("--prefix", help="find: the shoot to search")
     s.add_argument("--k", type=int, default=3, help="find: candidates a beat"); s.add_argument("--tag", default="1", help="render: the draft's number")
     s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
+    s.add_argument("--music", help="render: a track to lay under the piece"); s.add_argument("--size", type=int, help="render: type size in px (62)")
+    s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer shots the quality gate fails too")
     a = p.parse_args(argv)
     if a.root:
         os.environ["FOOTAGE_ROOT"] = a.root
