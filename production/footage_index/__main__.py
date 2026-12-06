@@ -820,9 +820,9 @@ def cmd_narrate(a):
               + ("" if r["validated"] else " (not validated: rpresolve is not importable here)")
               + f"\nbuild it with assemble_timeline at 1080 x 1920; the lines are in {r['captions']} for the editor's subtitle import")
     else:
-        r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size)
+        r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size, place=a.place)
         for b in r["beats"]:
-            print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  " + (f"text backing {b['backing']:.2f}{', blurred behind' if b['blurred'] else ''}" if b["line"] else "no words"))
+            print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  " + (f"text {b['text']}, backing {b['backing']:.2f}{', blurred behind' if b['blurred'] else ''}" if b["line"] else "no words"))
         print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only") + (", music under it" if r["music"] else ""))
 
 
@@ -888,6 +888,7 @@ def main(argv=None):
     s.add_argument("--k", type=int, default=3, help="find: candidates a beat"); s.add_argument("--tag", default="1", help="render: the draft's number")
     s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
     s.add_argument("--music", help="render, manifest: a track to lay under the piece"); s.add_argument("--fps", type=float, default=30, help="manifest: the timeline's frame rate"); s.add_argument("--size", type=int, help="render: type size in px (62)")
+    s.add_argument("--place", action="store_true", help="render: put each line where its frame is calmest (high, centre or low)")
     s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer shots the quality gate fails too")
     a = p.parse_args(argv)
     if a.root:
