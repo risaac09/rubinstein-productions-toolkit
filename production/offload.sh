@@ -243,6 +243,7 @@ REMOTE_RE='^[A-Za-z0-9_][A-Za-z0-9_. -]+:'
 # lite_names: copy-relative paths on stdin; stdout is "L <lite file a video needs>" or
 # "C <path>" for a video whose lite name another video also needs, "U <path>" for a file that blocks the verdict: an unknown extension, or a video the lite
 # builder cannot make (r3d, and dng, which may be a CinemaDNG frame sequence). Fail closed: only the known non-video list needs nothing.
+# Panasonic card index files (.b00 .d00 .tbl .cpc .cpg) and DJI sidecars (.lrf, the camera's low-res copy of the .mp4 beside it; .scr; .db) are on that list.
 # The video list must cover production/rpresolve/card.py VIDEO (test-offload.sh checks it).
 lite_names() {
   awk '
@@ -254,7 +255,7 @@ lite_names() {
         if (!match(b, /\.[^.]*$/)) { print "U " f; continue }
         e = tolower(substr(b, RSTART + 1)); st = substr(b, 1, RSTART - 1)
         if (e ~ /^(r3d|dng)$/) { print "U " f; continue }
-        if (e ~ /^(jpg|jpeg|heic|heif|png|tif|tiff|arw|cr2|cr3|nef|raf|rw2|orf|xml|bin|txt|json|csv|xmp|thm|wav|aif|aiff|mp3|aac|m4a|flac|srt|cpi|bim|bdm|mpl|clpi|sif|rmd|ale)$/) continue
+        if (e ~ /^(jpg|jpeg|heic|heif|png|tif|tiff|arw|cr2|cr3|nef|raf|rw2|orf|xml|bin|txt|json|csv|xmp|thm|wav|aif|aiff|mp3|aac|m4a|flac|srt|cpi|bim|bdm|mpl|clpi|sif|rmd|ale|b00|d00|tbl|cpc|cpg|lrf|scr|db)$/) continue
         if (e !~ /^(mov|mp4|m4v|mts|m2ts|mxf|avi|mkv|braw)$/) { print "U " f; continue }
         v++; D[v] = d; B[v] = b; S[v] = st; E[v] = e; cnt[d "/" st]++
         if (e == "braw") braw[d "/" st] = 1
