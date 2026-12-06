@@ -344,18 +344,27 @@ def find(c, piece, prefix, k=3, finder=None, gate=True):
 def voice(piece, take):
     """Set each beat's seconds from the pauses in a read of the lines, and note the take for the render."""
     beats = _load(piece)
-    if any(not b["line"] for b in beats):
-        raise ValueError("a piece with a wordless shot cannot be retimed to a read yet: the read has no pause to place it by")
+    said = [b for b in beats if b["line"]]
     total, has_a = _probe(take)
     if not has_a:
         raise ValueError(f"{take} has no audio")
     err = _run(["ffmpeg", "-hide_banner", "-i", take, "-af", f"silencedetect=noise={SILENCE_DB}dB:d={SILENCE_S}", "-f", "null", "-"]).stderr
     starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", err)]
     ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", err)]
-    spans = windows(speech_spans(list(zip(starts, ends + [total] * (len(starts) - len(ends)))), total), len(beats), total)
-    for b, (a, z) in zip(beats, spans):
+    spans = windows(speech_spans(list(zip(starts, ends + [total] * (len(starts) - len(ends)))), total), len(said), total)
+    for b, (a, z) in zip(said, spans):
         b["seconds"] = round(z - a, 2)
-    beats[0]["voice"] = os.path.abspath(take)
+    take = os.path.abspath(take)
+    if len(said) < len(beats):  # the read has no pause for a wordless shot: splice the shot's silence into a copy of the take
+        cut, parts = iter(spans), []
+        for i, b in enumerate(beats):
+            parts.append("[0:a]atrim={}:{},asetpts=N/SR/TB".format(*next(cut)) if b["line"] else f"anullsrc=r=48000:cl=stereo,atrim=0:{hold_s(beats, i)}")
+            parts[-1] += f",aresample=48000,aformat=channel_layouts=stereo[p{i}]"
+        out = os.path.join(os.path.abspath(piece), "voice.wav")
+        _run(["ffmpeg", "-v", "error", "-y", "-i", take, "-filter_complex",
+              ";".join(parts) + ";" + "".join(f"[p{i}]" for i in range(len(beats))) + f"concat=n={len(beats)}:v=0:a=1[a]", "-map", "[a]", out])
+        take = out
+    beats[0]["voice"] = take
     bad = check(beats)
     _save(piece, beats)
     return beats, bad

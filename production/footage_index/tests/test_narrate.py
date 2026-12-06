@@ -3,6 +3,7 @@ real render on generated clips when ffmpeg is on the machine."""
 import test_footage as tf  # noqa: F401  first: it sets FOOTAGE_DB and friends before footage_index loads
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -212,11 +213,25 @@ def test_sequence_varies_scale_avoids_twins_and_used_takes_and_opens_wide():
     assert [b["pick"] for b in N.sequence([beat(1, (1, None), (2, None))])] == [0]  # nothing known: the search's order stands
 
 
-def test_check_refuses_a_hold_with_nothing_before_it_and_voice_refuses_a_wordless_shot(tmp_path):
+def test_check_refuses_a_hold_with_nothing_before_it():
     assert N.check([{"beat": 1, "line": "x", "brief": "=", "hold": True, "candidates": []}]) == ["beat 1: there is no shot before it to hold"]
-    (tmp_path / "picks.json").write_text(json.dumps(N.parse_lines("- | wide\n")))
-    with pytest.raises(ValueError, match="wordless"):
-        N.voice(str(tmp_path), "take.wav")
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg")
+def test_voice_splices_a_wordless_shot_into_the_read(tmp_path):
+    beats = N.parse_lines("First line here | x\n- | y\nThe second and last line. | z\n- | w\n")
+    for b in beats:
+        b["candidates"], b["pick"] = [{"shot": b["beat"], "relpath": f"{b['beat']}.mp4", "t": 4.5, "duration": 9.0, "thumb": None}], 0
+    (tmp_path / "picks.json").write_text(json.dumps(beats))
+    take = tmp_path / "take.wav"  # tone 2.5 s, pause 1 s, tone 2.5 s
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", "-filter_complex", "[1:a]atrim=0:1[s];[0:a][s][2:a]concat=n=3:v=0:a=1", str(take)], check=True)
+    beats, bad = N.voice(str(tmp_path), str(take))
+    assert bad == [] and [b.get("seconds") for b in beats] == [3.0, None, 3.0, None]
+    assert beats[0]["voice"] == str(tmp_path / "voice.wav") and abs(N._probe(beats[0]["voice"])[0] - (6.0 + 2 * N.SILENT_S)) < 0.1
+    quiet = subprocess.run(["ffmpeg", "-hide_banner", "-i", beats[0]["voice"], "-af", "silencedetect=noise=-35dB:d=2.9", "-f", "null", "-"], capture_output=True, text=True).stderr
+    # each silent shot sits where its beat does: the first joins the half pauses either side of it (2.5 to 6.5 s)
+    assert [round(float(x), 1) for x in re.findall(r"silence_start: ([\d.]+)", quiet)] == [2.5, 9.0]
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg")

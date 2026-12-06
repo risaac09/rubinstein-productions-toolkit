@@ -812,7 +812,7 @@ def cmd_narrate(a):
         if not a.take:
             raise ValueError("narrate voice needs the recording: narrate voice PIECE TAKE")
         beats, bad = narrate.voice(a.piece, a.take)
-        print("; ".join(f"{b['beat']} {b['seconds']:g} s" for b in beats))
+        print("; ".join(f"{b['beat']} {narrate.hold_s(beats, i):g} s" for i, b in enumerate(beats)))
         print("\n".join(bad) if bad else "every shot is long enough for the read; narrate render to hear it")
     elif a.action == "manifest":
         r = narrate.manifest(a.piece, a.fps, a.music)

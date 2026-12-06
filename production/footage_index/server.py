@@ -150,7 +150,7 @@ def narrate_voice(piece_dir: str, take: str) -> dict:
     """Retime a piece's beats to the pauses in a recording of its lines read aloud; the next narrate_render carries the read."""
     from . import narrate
     beats, problems = narrate.voice(piece_dir, take)
-    return {"seconds": [b["seconds"] for b in beats], "problems": problems}
+    return {"seconds": [narrate.hold_s(beats, i) for i in range(len(beats))], "problems": problems}
 
 
 @mcp.tool()
