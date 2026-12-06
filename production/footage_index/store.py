@@ -57,10 +57,11 @@ def clip_key(relpath, bytes_, abspath=None):
 
 
 def placement(relpath):
-    """(client flag, project) from where a clip sits: restricted when under the restricted_prefix setting (never, when it is
-    empty); the project is the second path component, else the whole path."""
-    prefix = config.get("restricted_prefix")
-    return int(bool(prefix) and split_rel(relpath).startswith(prefix)), relpath.split("/")[1] if "/" in relpath else relpath
+    """(client flag, project) from where a clip sits: restricted when under the restricted_prefix setting, one prefix or a
+    list of them (never, when it is empty); the project is the second path component, else the whole path."""
+    prefix, rel = config.get("restricted_prefix"), split_rel(relpath)
+    under = any(p and rel.startswith(p) for p in ([prefix] if isinstance(prefix, str) else prefix or []))
+    return int(under), relpath.split("/")[1] if "/" in relpath else relpath
 
 
 def under(prefix, col="cl.relpath"):
