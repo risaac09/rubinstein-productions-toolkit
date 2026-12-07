@@ -23,8 +23,15 @@ wordsnap, pacing): {"language", "text", "segments": [...]}, plus a
 segments as SubRip and as plain text. Run from production/:
 
     python3 -m rpresolve.transcribe AUDIO_OR_VIDEO --backend NAME
-        [--language CODE] [--model M] [--source FILE]
+        [--language CODE] [--model M] [--source FILE] [--prompt TEXT]
         [--out T.json] [--srt T.srt] [--txt T.txt]
+
+--prompt hands the engine opening text to continue from (mlx-whisper's
+initial_prompt, whisper-cli's --prompt). Whisper leaves most filler words out;
+a prompt that holds some ("Um, uh, er, so, okay, like, you know.") makes it
+write them. It is recorded in the "transcribe" block. A prompted pass is for
+finding fillers (trim-review --words): it can also write one that was not
+said, so check each on the waveform, and keep captions on the plain pass.
 
 Exit 0 on success, 2 when the backend is not usable or the input is bad.
 """
@@ -123,7 +130,7 @@ def find_mlx_model(model):
                           f"DIR or set RPRESOLVE_WHISPER_MODEL")
 
 
-def mlx_whisper(path, language, model=None, **_):
+def mlx_whisper(path, language, model=None, prompt=None, **_):
     try:
         import mlx_whisper as mw
     except ImportError:
@@ -132,7 +139,8 @@ def mlx_whisper(path, language, model=None, **_):
     local = find_mlx_model(model)
     try:
         res = mw.transcribe(path, path_or_hf_repo=local, word_timestamps=True,
-                            **({"language": language} if language else {}))
+                            **({"language": language} if language else {}),
+                            **({"initial_prompt": prompt} if prompt else {}))
     except Exception as e:  # the engine's own failures (bad audio, no ffmpeg) are not ours to classify
         raise TranscribeError(f"mlx-whisper failed: {e}")
     return normalize(res.get("segments"))
@@ -166,7 +174,7 @@ def _cpp_timeout(path):
     return max(CPP_TIMEOUT_FLOOR_S, CPP_TIMEOUT_PER_AUDIO_S * dur)
 
 
-def whisper_cpp(path, language, model=None, **_):
+def whisper_cpp(path, language, model=None, prompt=None, **_):
     exe = shutil.which("whisper-cli")
     if not exe:
         raise TranscribeError("whisper.cpp is not installed: no `whisper-cli` on PATH")
@@ -177,7 +185,7 @@ def whisper_cpp(path, language, model=None, **_):
     with tempfile.TemporaryDirectory() as tmp:
         prefix = os.path.join(tmp, "out")
         cmd = [exe, "-m", model, "-f", path, "-oj", "-ojf", "-of", prefix,
-               "-l", language or "auto"]
+               "-l", language or "auto"] + (["--prompt", prompt] if prompt else [])
         limit = _cpp_timeout(path)
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
@@ -222,9 +230,10 @@ BACKENDS = {"mlx-whisper": mlx_whisper, "whisper.cpp": whisper_cpp,
 
 # --- outputs ----------------------------------------------------------------
 
-def to_json(segments, backend, language=None):
+def to_json(segments, backend, language=None, prompt=None):
     return {"language": language, "text": " ".join(s["text"] for s in segments),
-            "segments": segments, "transcribe": {"backend": backend}}
+            "segments": segments,
+            "transcribe": {"backend": backend, **({"prompt": prompt} if prompt else {})}}
 
 
 def to_srt(segments):
@@ -246,6 +255,8 @@ def add_arguments(p):
     p.add_argument("--model", help="model directory or cached repo id (mlx-whisper), "
                                    "ggml file (whisper.cpp)")
     p.add_argument("--source", help="fake backend: the JSON file of segments")
+    p.add_argument("--prompt", help="opening text for the engine to continue from, e.g. filler "
+                                    "words so it writes them (mlx-whisper, whisper.cpp)")
     p.add_argument("--out", help="write the transcript JSON here (default: stdout)")
     p.add_argument("--srt", help="also write SubRip here")
     p.add_argument("--txt", help="also write plain text here")
@@ -262,10 +273,10 @@ def run(args):
             if problem:
                 raise TranscribeError(problem)
         segs = run_backend(args.backend, args.media, args.language,
-                           model=args.model, source=args.source)
+                           model=args.model, source=args.source, prompt=args.prompt)
         if not segs:
             raise TranscribeError("the backend returned no speech")
-        doc = json.dumps(to_json(segs, args.backend, args.language),
+        doc = json.dumps(to_json(segs, args.backend, args.language, args.prompt),
                          indent=2, ensure_ascii=False) + "\n"
         for path, text in ((args.out, doc),
                            (args.srt, to_srt(segs)), (args.txt, to_txt(segs))):
