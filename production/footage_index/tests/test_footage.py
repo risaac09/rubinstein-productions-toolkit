@@ -442,6 +442,9 @@ def test_gate_reasons_and_states(shoot):
                          ("door", "mostly_black")):
         assert {why[s] for s in ids[kind]} == {reason}, kind
     assert g.state == "graded" and g.summary()["passes"] == int(g.ok.sum()) > 10
+    k = G.counts(g.summary())
+    assert k["considered"] == g.n and k["passed"] == int(g.ok.sum()) and sum(k["dropped"].values()) == g.n - k["passed"]
+    assert k["dropped"]["soft"] >= len(ids["blur"]) and G.tell(k)[0] == f"{k['passed']} of {g.n} shots pass the gate"
     st = g.states
     assert set(st) == {"graded", "original:Cam/V-Log/VG"} and st["original:Cam/V-Log/VG"] == {"shots": 8, "unique": 8, "gated": None}
     assert st["graded"]["unique"] == st["graded"]["shots"] - 1 and st["graded"]["gated"] == int(g.ok.sum())  # the copy is not in the population
@@ -494,10 +497,21 @@ def test_pace_for_notes():
     assert edit.pace_for({"rules": {}, "bpm": [100, 140]}, 1, 0.4) == 0.85  # no flag, no change
 
 
+def test_gate_counts_warn_when_sharpness_overshoots_or_most_shots_go():
+    s = lambda rej, passes: {"shots": 100, "passes": passes, "rejects": rej}
+    assert G.counts(s({"soft": 30, "copy": 10}, 60))["warning"] is None  # 30 of the 90 it judged: under 35 percent
+    w = G.counts(s({"soft": 30, "dark": 20}, 50))["warning"]  # 30 of the 80 it judged: over 35 percent
+    assert "sharpness rule dropped 30 of the 80" in w and "under half" not in w and "--sheet" in w
+    k = G.counts(s({"soft": 10, "other_state": 60}, 30))
+    assert "under half the shots pass (30 of 100)" in k["warning"] and "sharpness" not in k["warning"]
+    assert G.tell(k) == ["30 of 100 shots pass the gate", "dropped: soft 10, other_state 60", "warning: " + k["warning"]]
+
+
 def test_plan_gated_one_state_exclusions_diversity(shoot, monkeypatch):
     c, ids = shoot
     g = G.load(c, SH, exclude={"takes": ["P1900005"]})
     f = edit.fill_slots(c, METHOD, SH + "/", gate=g)
+    assert f["gate"] == G.counts(g.summary())  # the plan says what the gate held back
     ok = {g.rows[i]["id"] for i in range(g.n) if g.ok[i]}
     picks = [s for s in f["slots"] if s.get("path")]
     assert len(picks) == 4 and all(s["shot_id"] in ok for s in picks)

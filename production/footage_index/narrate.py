@@ -110,14 +110,15 @@ def set_size(px):
     FONT_PX, ROW_PX, WRAP = int(px), round(px * 80 / 62), max(10, round(24 * 62 / px))
 
 
-def passing(c, prefix):
-    """Ids of the shoot's shots that pass the quality gate, or None where the gate cannot read this shoot."""
+def gate_reasons(c, prefix):
+    """({shot id: None if it passes, else the gate's reason}, gate.counts) for the shoot, or (None, None) where the gate
+    cannot read it."""
     from . import gate
     try:
         g = gate.load(c, prefix)
     except ValueError:
-        return None
-    return {r["id"] for r, ok in zip(g.rows, g.ok) if ok and r}
+        return None, None
+    return {r["id"]: why for r, why in zip(g.rows, g.reason) if r}, gate.counts(g.summary())
 
 
 def _scale(caption):
@@ -125,9 +126,11 @@ def _scale(caption):
     return next((k for k in ("wide", "medium", "close") if s.startswith(k)), None)
 
 
-def candidates(c, beats, prefix, k=3, find=None, ok=None):
-    """k candidate shots per beat from one shoot. A clip too short for its line (and the lines that hold it) is not
-    offered, and a clip that is some earlier beat's first candidate is not offered again. ok: shot ids to keep to."""
+def candidates(c, beats, prefix, k=3, find=None, reasons=None, strict=False):
+    """k candidate shots per beat from one shoot, then up to k the gate failed, each marked "gated" with its reason so a
+    person reading the sheet sees what the gate withheld. A clip too short for its line (and the lines that hold it) is not
+    offered, and a clip that is some earlier beat's first candidate is not offered again. reasons: {shot id: None or the
+    gate's reason}; a shot outside it, or on the person's own exclude list, is never offered, and strict offers passes only."""
     if find is None:
         from . import search
         find = search.find
@@ -136,11 +139,14 @@ def candidates(c, beats, prefix, k=3, find=None, ok=None):
         b["candidates"], b["pick"] = [], 0
         if b.get("hold"):
             continue
-        need = run_s(beats, i)
-        b["candidates"] = [{"shot": r["id"], "relpath": r["relpath"], "t": r["t"], "duration": r["duration"], "thumb": r["thumb"],
-                            "scale": _scale(r.get("caption"))}
-                           for r in find(c, b["brief"], limit=k * 12, prefix=prefix, max_per_clip=1, exclude_clips=tuple(used))
-                           if (r["duration"] or 0) >= need + 0.2 and (ok is None or r["id"] in ok)][:k]
+        need, ok, held = run_s(beats, i), [], []
+        for r in find(c, b["brief"], limit=k * 12, prefix=prefix, max_per_clip=1, exclude_clips=tuple(used)):
+            why = None if reasons is None else reasons.get(r["id"], "excluded")
+            if (r["duration"] or 0) < need + 0.2 or why == "excluded" or (why and strict):
+                continue
+            (held if why else ok).append({"shot": r["id"], "relpath": r["relpath"], "t": r["t"], "duration": r["duration"],
+                                          "thumb": r["thumb"], "scale": _scale(r.get("caption")), "gated": why})
+        b["candidates"] = (ok[:k] + held[:k])[:len(LETTERS)]
         if b["candidates"]:
             used.add(b["candidates"][0]["relpath"])
     return beats
@@ -158,7 +164,7 @@ def sequence(beats, vectors=None):
         def cost(ip):
             i, p = ip
             a, z = vectors.get(p["shot"]), vectors.get(prev["shot"]) if prev else None
-            return (i + (1e6 if p["relpath"] in taken else 0)
+            return (i + (1e6 if p["relpath"] in taken else 0) + (1e3 if p.get("gated") else 0)
                     + (2 if prev and p.get("scale") and p["scale"] == prev.get("scale") else 0)
                     + (4 if a is not None and z is not None and float(a @ z) > DUP_COS else 0)
                     + (2 if prev is None and p.get("scale") not in (None, "wide") else 0))
@@ -201,6 +207,7 @@ def check(beats):
     return bad
 
 
+LETTERS = "ABCDEFGH"  # candidates a beat, at most
 PLACES = ("high", "centre", "low")  # where in the safe zone a line sits
 
 
@@ -317,17 +324,18 @@ def _vectors(c, beats):
         return {}
 
 
-def find(c, piece, prefix, k=3, finder=None, gate=True):
-    """lines.md to picks.json and sheet.jpg (a row a beat, candidates A, B, C), the picks set by sequence(). Only shots
-    that pass the quality gate are offered, unless gate is false or the gate cannot read the shoot; beat 1's "gated"
-    says which."""
-    ok = passing(c, prefix) if gate else None
+def find(c, piece, prefix, k=3, finder=None, gate=True, strict=False):
+    """lines.md to picks.json and sheet.jpg (a row a beat: the gate's passes first, then the shots it failed, marked with
+    the reason), the picks set by sequence(). gate false, or a shoot the gate cannot read, offers every shot unmarked;
+    strict offers passes only. Beat 1's "gated" says whether the gate was read and "gate" holds its counts (gate.counts)."""
+    reasons, counts = gate_reasons(c, prefix) if gate else (None, None)
     with open(os.path.join(piece, "lines.md")) as f:
-        beats = candidates(c, parse_lines(f.read()), prefix, k, finder, ok)
+        beats = candidates(c, parse_lines(f.read()), prefix, k, finder, reasons, strict)
     sequence(beats, _vectors(c, beats) if finder is None else None)
-    beats[0]["gated"] = ok is not None
+    beats[0]["gated"], beats[0]["gate"], beats[0]["strict"] = reasons is not None, counts, bool(strict and reasons is not None)
     _save(piece, beats)
-    sheet = Image.new("RGB", (k * 324, len(beats) * 204), (20, 20, 20))
+    cols = max([k] + [len(b["candidates"]) for b in beats])
+    sheet = Image.new("RGB", (cols * 324, len(beats) * 204), (20, 20, 20))
     d = ImageDraw.Draw(sheet)
     for r, b in enumerate(beats):
         for i, p in enumerate(b["candidates"]):
@@ -335,7 +343,8 @@ def find(c, piece, prefix, k=3, finder=None, gate=True):
                 im = Image.open(p["thumb"]).convert("RGB")
                 im.thumbnail((320, 180))
                 sheet.paste(im, (i * 324, r * 204 + 20))
-            d.text((i * 324 + 4, r * 204 + 4), f"{b['beat']}{'ABCDEFGH'[i]}{' *' if i == b['pick'] else ''}  {os.path.basename(p['relpath'])} @{p['t']:.0f}s",
+            d.text((i * 324 + 4, r * 204 + 4), f"{b['beat']}{LETTERS[i]}{' *' if i == b['pick'] else ''}  {os.path.basename(p['relpath'])} @{p['t']:.0f}s"
+                   + (f"  GATE: {p['gated']}" if p.get("gated") else ""),
                    fill=(255, 255, 255))
     sheet.save(os.path.join(piece, "sheet.jpg"), quality=88)
     return beats

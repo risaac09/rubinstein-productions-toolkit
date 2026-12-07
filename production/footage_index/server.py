@@ -117,13 +117,15 @@ def plan_story(pick: str, prefix: str | None = None, slots: int = 8, music: str 
 
 
 @mcp.tool()
-def narrate_find(piece_dir: str, prefix: str, k: int = 3, gate: bool = True) -> dict:
+def narrate_find(piece_dir: str, prefix: str, k: int = 3, gate: bool = True, strict_gate: bool = False) -> dict:
     """Candidate shots for written lines. piece_dir holds lines.md, one `LINE | PICTURE BRIEF` a row, written by a person.
     Writes picks.json (k candidates a beat from the shoot under prefix; "pick" chooses, 0 is the first) and sheet.jpg
-    there. problems lists every reason the picks cannot be rendered yet."""
+    there. problems lists every reason the picks cannot be rendered yet. Each beat offers the gate's passes first, then up to k
+    shots it failed, each with "gated" set to the reason; strict_gate offers passes only. "gate" counts what the gate
+    considered, passed and dropped by reason, with a warning to read `gate --sheet` when it drops much."""
     from . import narrate
-    beats = narrate.find(store.connect(readonly=True), piece_dir, prefix, k, gate=gate)
-    return {"beats": beats, "problems": narrate.check(beats), "sheet": os.path.join(piece_dir, "sheet.jpg")}
+    beats = narrate.find(store.connect(readonly=True), piece_dir, prefix, k, gate=gate, strict=strict_gate)
+    return {"beats": beats, "gate": beats[0]["gate"], "problems": narrate.check(beats), "sheet": os.path.join(piece_dir, "sheet.jpg")}
 
 
 @mcp.tool()

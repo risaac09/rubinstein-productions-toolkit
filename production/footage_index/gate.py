@@ -307,6 +307,32 @@ def shot_flags(rows):
     return out
 
 
+BEFORE_SHARP = ("excluded", "copy", "other_state", "dark", "blown", "mostly_black")  # reasons decided before the sharpness rule
+
+
+def counts(s):
+    """What a gate withheld, from a summary() (a Gate's or story's Pool's): shots considered, how many passed, how many each
+    reason dropped, and a warning when the sharpness rule dropped more of the shots it judged than its percentile predicts
+    or under half the shots passed. The thresholds were set on one shoot: the warning sends the person to the sheet."""
+    n, passed, rej = s["shots"], s["passes"], dict(s["rejects"])
+    judged = n - sum(rej.get(r, 0) for r in BEFORE_SHARP)  # the shots that reached the sharpness rule
+    warn = []
+    if judged and rej.get("soft", 0) > -(-judged * SHARP_PCT // 100):
+        warn.append(f"the sharpness rule dropped {rej['soft']} of the {judged} shots it judged, more than its "
+                    f"{SHARP_PCT}th percentile predicts")
+    if n and passed * 2 < n:
+        warn.append(f"under half the shots pass ({passed} of {n})")
+    return {"considered": n, "passed": passed, "dropped": rej,
+            "warning": "; ".join(warn) + "; read `gate PREFIX --sheet DIR` before trusting what passes" if warn else None}
+
+
+def tell(k):
+    """counts() as printed lines: passed of considered, the drops by reason, and the warning when there is one."""
+    return ([f"{k['passed']} of {k['considered']} shots pass the gate"]
+            + ([ "dropped: " + ", ".join(f"{w} {n}" for w, n in k["dropped"].items())] if k["dropped"] else [])
+            + ([f"warning: {k['warning']}"] if k["warning"] else []))
+
+
 def load(c, prefix, state=None, exclude=None):
     return Gate(c, prefix, state, exclude)
 
