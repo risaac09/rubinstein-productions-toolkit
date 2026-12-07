@@ -1,0 +1,1 @@
+offload.sh safe --lite: a lite tree with no manifest passes as a mirror when the card's SHA256SUMS beside it equals the copy's, each BRAW's lite file is its camera proxy byte for byte, each other lite file runs as long as its original, and every lite file is on the remote; the record says lite_kind mirror or manifest.

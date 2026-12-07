@@ -43,6 +43,16 @@
 # would pass; the tool has no way to tell. A BRAW video's lite file is its camera Proxy .mp4, copied byte for byte (its hash is the
 # proxy's line in SHA256SUMS, recorded in the manifest); with no proxy, `lite` refuses.
 #
+# A lite tree made by another builder, with no manifest, is judged as a mirror: the builder copied the
+# card's SHA256SUMS beside the lite folder (<lite-dir>.SHA256SUMS), and that file must equal the copy's
+# byte for byte. Then each BRAW's lite file must be its camera Proxy .mp4 byte for byte (a BRAW decoded
+# some other way is refused), each other lite file must run as long as its original (ffprobe, within
+# 0.1 s plus 0.1%) and carry its creation_time when the original has one, and no two lite files may hold
+# the same bytes for different originals. Every video still
+# needs its lite file, and the rclone check must match every one. The record says "lite_kind mirror"
+# (or "lite_kind manifest"). Limit: a mirror ties each transcode to its clip by duration and capture
+# time, not by hash; two clips with neither a capture time nor a 0.1 s difference in length can swap.
+#
 # Exit: 0 ok, 1 copy or check failed, 2 refused (usage, gate, destination).
 # Check a finished copy later: cd <CAM>-<id6> && shasum -a 256 -c ../<CAM>-<id6>.SHA256SUMS
 set -u -o pipefail
@@ -280,6 +290,7 @@ lite_names() {
 LITE_MANIFEST=offload-lite-manifest.txt
 LITE_FRESH="make a fresh lite folder for this card with: offload.sh lite <new-lite-dir> <copy-dir>; never edit or reuse another card's lite folder"
 FFMPEG_BIN="${FFMPEG_BIN:-ffmpeg}"
+FFPROBE_BIN="${FFPROBE_BIN:-ffprobe}"
 
 is_sha() { printf '%s' "$1" | grep -qE '^[0-9a-f]{64}$'; }
 
@@ -312,6 +323,53 @@ lite_manifest_check() {
   done <<NEEDMAP
 $needmap
 NEEDMAP
+}
+
+# lite_mirror_check LITE COPY ID NEEDMAP: a lite tree with no manifest, built beside a copy of the card's
+# sidecars (a mirror of the archive under a parallel root). Refuse (exit 1) unless the SHA256SUMS beside
+# LITE is byte for byte this card's, every BRAW's lite file is its camera Proxy .mp4 (the hash SHA256SUMS
+# records), every other lite file runs as long as its original (ffprobe, within 0.1 s plus 0.1%) and carries
+# its capture time (creation_time) when the original has one, and no two
+# lite files hold the same bytes for different originals. The presence of each lite file is checked before.
+# probe FILE: "<duration>\t<creation_time>" from ffprobe; either empty when unreadable or absent. A tag
+# the file holds twice (an .mp4 that kept a .MOV's metadata) prints as "a;b": the first is the file's.
+probe() {
+  "$FFPROBE_BIN" -v error -show_entries format=duration:format_tags=creation_time -of default=nw=1 "$1" < /dev/null 2>/dev/null \
+    | awk -F= '$1 == "duration" && d == "" { d = $2 } $1 == "TAG:creation_time" && t == "" { split($2, v, ";"); t = v[1] } END { printf "%s\t%s", d, t }'
+}
+lite_mirror_check() {
+  local lite="$1" dir="$2" id="$3" needmap="$4" base l s h e pr ps ds dl seen=""
+  base=$(basename "$dir")
+  [ -f "$lite.SHA256SUMS" ] || fail "NOT safe to format: the lite copy has no manifest naming its card ($LITE_MANIFEST) and no SHA256SUMS beside it, so it cannot be tied to card $id; $LITE_FRESH"
+  cmp -s "$lite.SHA256SUMS" "$dir.SHA256SUMS" \
+    || fail "NOT safe to format: the SHA256SUMS beside the lite dir is not this card's $base.SHA256SUMS (another card's lite tree, or the card changed since); card $id"
+  command -v "$FFPROBE_BIN" > /dev/null || die "no ffprobe ($FFPROBE_BIN): cannot compare lite files with their originals"
+  while IFS=$'\t' read -r l s; do
+    [ -n "$l" ] || continue
+    h=$(shasum -a 256 < "$lite/$l" 2>/dev/null | cut -d' ' -f1)
+    is_sha "$h" || fail "NOT safe to format: cannot hash lite file $l; card $id"
+    ps=$(awk -v f="$s" 'substr($0, 67) == f { print substr($0, 1, 64); exit }' "$dir.SHA256SUMS")
+    e=$(printf '%s' "${s##*.}" | tr 'A-Z' 'a-z')
+    if [ "$e" = braw ]; then
+      # A BRAW's lite file must be its camera proxy, byte for byte: a decoded BRAW cannot be tied to its clip.
+      pr="${s%/*}"; [ "$pr" = "$s" ] && pr="" || pr="$pr/"
+      pr="${pr}Proxy/$(basename "${s%.*}").mp4"
+      [ "$h" = "$(awk -v f="$pr" 'substr($0, 67) == f { print substr($0, 1, 64); exit }' "$dir.SHA256SUMS")" ] \
+        || fail "NOT safe to format: lite file $l is not the camera proxy $pr of $s byte for byte, so it cannot be tied to its clip; card $id"
+    else
+      ds=$(probe "$dir/$s"); dl=$(probe "$lite/$l")
+      awk -v a="${ds%%$'\t'*}" -v b="${dl%%$'\t'*}" 'BEGIN { if (a !~ /^[0-9.]+$/ || b !~ /^[0-9.]+$/ || a + 0 <= 0) exit 1; d = a - b; if (d < 0) d = -d; exit !(d <= 0.1 + a / 1000) }' \
+        || fail "NOT safe to format: lite file $l does not run as long as $s (${dl%%$'\t'*} s against ${ds%%$'\t'*} s), so it is not that clip's lite copy; card $id"
+      # The camera's capture time, where the original has one, must carry over (a transcode keeps its metadata).
+      [ -z "${ds#*$'\t'}" ] || [ "${ds#*$'\t'}" = "${dl#*$'\t'}" ] \
+        || fail "NOT safe to format: lite file $l does not carry the capture time of $s (${dl#*$'\t'} against ${ds#*$'\t'}), so it is not that clip's lite copy; card $id"
+    fi
+    seen="$seen$h"$'\t'"$ps"$'\t'"$l"$'\n'
+  done <<NEEDMAP
+$needmap
+NEEDMAP
+  local dup; dup=$(printf '%s' "$seen" | awk -F'\t' '{ if ($1 in o && o[$1] != $2) print $3; o[$1] = $2 }')
+  [ -z "$dup" ] || fail "NOT safe to format: lite files with the same bytes stand for different originals: $(printf '%s' "$dup" | tr '\n' ' '); card $id"
 }
 
 # cmd_lite LITE COPY: make the lite copy and its manifest in one step, into a folder that does not
@@ -435,7 +493,10 @@ cmd_safe() {
     lite="$p"
     while :; do
       [ "$p" -ef "$dir" ] && die "lite dir $lite is the copy or inside it; the lite tier needs its own tree"
-      [ -f "$p.SHA256SUMS" ] && die "lite dir $lite is inside the offloaded card folder $p; the lite tier needs its own tree"
+      # A lite tree with no manifest carries the card's sidecars beside it; lite_mirror_check ties them to this card.
+      if [ "$p" != "$lite" ] || [ -e "$lite/$LITE_MANIFEST" ]; then
+        [ -f "$p.SHA256SUMS" ] && die "lite dir $lite is inside the offloaded card folder $p; the lite tier needs its own tree"
+      fi
       [ -e "$p/.git" ] && die "lite dir $lite is inside a git working tree ($p); make the lite folder elsewhere"
       [ "$p" = / ] && break
       p=$(dirname "$p")
@@ -476,7 +537,7 @@ cmd_safe() {
   (cd "$dir" && shasum -a 256 -c "../$base.SHA256SUMS" > /dev/null 2>&1) \
     || fail "NOT safe to format: $dir no longer matches $base.SHA256SUMS; card $id"
   # Lite tier: every video needs its lite file, and those files are what rclone checks.
-  local src="$dir" need="" needmap=""
+  local src="$dir" need="" needmap="" kind=""
   if [ -n "$lite" ]; then
     src="$lite"
     local cls bad clash
@@ -499,8 +560,12 @@ NEED
     extra=$( (cd "$lite" && find . -type f -iname '*.mp4' | sed 's|^\./||' | tr 'A-Z' 'a-z' | LC_ALL=C sort) | LC_ALL=C comm -23 - <(printf '%s\n' "$need" | tr 'A-Z' 'a-z' | LC_ALL=C sort) ) \
       || fail "cannot list $lite"
     [ -z "$extra" ] || fail "NOT safe to format: the lite dir holds .mp4 files no video on this card needs (another card's lite tree?): $(printf '%s' "$extra" | tr '\n' ' '); card $id"
-    lite_manifest_check "$lite" "$dir" "$id" "$needmap"
-    need=$(printf '%s\n%s\n' "$need" "$LITE_MANIFEST")
+    if [ -e "$lite/$LITE_MANIFEST" ] || [ ! -f "$lite.SHA256SUMS" ]; then
+      lite_manifest_check "$lite" "$dir" "$id" "$needmap"
+      need=$(printf '%s\n%s\n' "$need" "$LITE_MANIFEST"); kind=manifest
+    else
+      lite_mirror_check "$lite" "$dir" "$id" "$needmap"; kind=mirror
+    fi
   fi
   local log match; log=$(mktemp) && match=$(mktemp) || fail "mktemp failed"
   # shellcheck disable=SC2064
@@ -523,7 +588,7 @@ NEED
   local unmatched; unmatched=$( { if [ -n "$lite" ]; then printf '%s\n' "$need"; else cut -c67- "$dir.SHA256SUMS"; fi; } | LC_ALL=C sort | LC_ALL=C comm -23 - <(LC_ALL=C sort "$match")) \
     || fail "NOT safe to format: cannot compare rclone's matches with $base.SHA256SUMS; card $id"
   [ -z "$unmatched" ] || fail "NOT safe to format: rclone did not match $(printf '%s' "$unmatched" | tr '\n' ' ') (a filter?); card $id"
-  local tier="tier full"; [ -z "$lite" ] || tier=$(printf 'tier lite\nlite_dir %s' "$lite")
+  local tier="tier full"; [ -z "$lite" ] || tier=$(printf 'tier lite\nlite_dir %s\nlite_kind %s' "$lite" "$kind")
   # A lite pass does not undo an earlier full-tier record for this card: keep that one.
   if [ -n "$lite" ] && printf '%s\n' "$prev" | grep -qx "card_id $id" && printf '%s\n' "$prev" | grep -qx "tier full"; then
     printf '%s\n' "$prev" > "$dir.offsite.txt" || fail "cannot write $dir.offsite.txt"
@@ -534,7 +599,11 @@ NEED
   fi
   if [ -n "$lite" ]; then
     echo "SAFE TO FORMAT: card $id is verified at $dir and a lite copy ($lite) is at $remote"
-    echo "limit: the manifest was written when the lite files were made from this card; a hand-typed manifest would also pass"
+    if [ "$kind" = mirror ]; then
+      echo "limit: no manifest; the lite tree is tied to this card by the SHA256SUMS beside it, each BRAW by its proxy's hash and each other clip by its duration and capture time only"
+    else
+      echo "limit: the manifest was written when the lite files were made from this card; a hand-typed manifest would also pass"
+    fi
   else echo "SAFE TO FORMAT: card $id is verified at $dir and at $remote"; fi
 }
 
