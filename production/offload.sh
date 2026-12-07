@@ -47,9 +47,11 @@
 # card's SHA256SUMS beside the lite folder (<lite-dir>.SHA256SUMS), and that file must equal the copy's
 # byte for byte. Then each BRAW's lite file must be its camera Proxy .mp4 byte for byte (a BRAW decoded
 # some other way is refused), each other lite file must run as long as its original (ffprobe, within
-# 1 s plus 1%), and no two lite files may hold the same bytes for different originals. Every video still
+# 0.1 s plus 0.1%) and carry its creation_time when the original has one, and no two lite files may hold
+# the same bytes for different originals. Every video still
 # needs its lite file, and the rclone check must match every one. The record says "lite_kind mirror"
-# (or "lite_kind manifest"). Limit: a mirror ties each transcode to its clip by duration, not by hash.
+# (or "lite_kind manifest"). Limit: a mirror ties each transcode to its clip by duration and capture
+# time, not by hash; two clips with neither a capture time nor a 0.1 s difference in length can swap.
 #
 # Exit: 0 ok, 1 copy or check failed, 2 refused (usage, gate, destination).
 # Check a finished copy later: cd <CAM>-<id6> && shasum -a 256 -c ../<CAM>-<id6>.SHA256SUMS
@@ -326,8 +328,15 @@ NEEDMAP
 # lite_mirror_check LITE COPY ID NEEDMAP: a lite tree with no manifest, built beside a copy of the card's
 # sidecars (a mirror of the archive under a parallel root). Refuse (exit 1) unless the SHA256SUMS beside
 # LITE is byte for byte this card's, every BRAW's lite file is its camera Proxy .mp4 (the hash SHA256SUMS
-# records), every other lite file runs as long as its original (ffprobe, within 1 s plus 1%), and no two
+# records), every other lite file runs as long as its original (ffprobe, within 0.1 s plus 0.1%) and carries
+# its capture time (creation_time) when the original has one, and no two
 # lite files hold the same bytes for different originals. The presence of each lite file is checked before.
+# probe FILE: "<duration>\t<creation_time>" from ffprobe; either empty when unreadable or absent. A tag
+# the file holds twice (an .mp4 that kept a .MOV's metadata) prints as "a;b": the first is the file's.
+probe() {
+  "$FFPROBE_BIN" -v error -show_entries format=duration:format_tags=creation_time -of default=nw=1 "$1" < /dev/null 2>/dev/null \
+    | awk -F= '$1 == "duration" && d == "" { d = $2 } $1 == "TAG:creation_time" && t == "" { split($2, v, ";"); t = v[1] } END { printf "%s\t%s", d, t }'
+}
 lite_mirror_check() {
   local lite="$1" dir="$2" id="$3" needmap="$4" base l s h e pr ps ds dl seen=""
   base=$(basename "$dir")
@@ -348,10 +357,12 @@ lite_mirror_check() {
       [ "$h" = "$(awk -v f="$pr" 'substr($0, 67) == f { print substr($0, 1, 64); exit }' "$dir.SHA256SUMS")" ] \
         || fail "NOT safe to format: lite file $l is not the camera proxy $pr of $s byte for byte, so it cannot be tied to its clip; card $id"
     else
-      ds=$("$FFPROBE_BIN" -v error -show_entries format=duration -of csv=p=0 "$dir/$s" < /dev/null 2>/dev/null | head -n 1)
-      dl=$("$FFPROBE_BIN" -v error -show_entries format=duration -of csv=p=0 "$lite/$l" < /dev/null 2>/dev/null | head -n 1)
-      awk -v a="$ds" -v b="$dl" 'BEGIN { if (a !~ /^[0-9.]+$/ || b !~ /^[0-9.]+$/ || a + 0 <= 0) exit 1; d = a - b; if (d < 0) d = -d; exit !(d <= 1 + a / 100) }' \
-        || fail "NOT safe to format: lite file $l does not run as long as $s (${dl:-unreadable} s against ${ds:-unreadable} s), so it is not that clip's lite copy; card $id"
+      ds=$(probe "$dir/$s"); dl=$(probe "$lite/$l")
+      awk -v a="${ds%%$'\t'*}" -v b="${dl%%$'\t'*}" 'BEGIN { if (a !~ /^[0-9.]+$/ || b !~ /^[0-9.]+$/ || a + 0 <= 0) exit 1; d = a - b; if (d < 0) d = -d; exit !(d <= 0.1 + a / 1000) }' \
+        || fail "NOT safe to format: lite file $l does not run as long as $s (${dl%%$'\t'*} s against ${ds%%$'\t'*} s), so it is not that clip's lite copy; card $id"
+      # The camera's capture time, where the original has one, must carry over (a transcode keeps its metadata).
+      [ -z "${ds#*$'\t'}" ] || [ "${ds#*$'\t'}" = "${dl#*$'\t'}" ] \
+        || fail "NOT safe to format: lite file $l does not carry the capture time of $s (${dl#*$'\t'} against ${ds#*$'\t'}), so it is not that clip's lite copy; card $id"
     fi
     seen="$seen$h"$'\t'"$ps"$'\t'"$l"$'\n'
   done <<NEEDMAP
@@ -589,7 +600,7 @@ NEED
   if [ -n "$lite" ]; then
     echo "SAFE TO FORMAT: card $id is verified at $dir and a lite copy ($lite) is at $remote"
     if [ "$kind" = mirror ]; then
-      echo "limit: no manifest; the lite tree is tied to this card by the SHA256SUMS beside it, each BRAW by its proxy's hash and each other clip by its duration only"
+      echo "limit: no manifest; the lite tree is tied to this card by the SHA256SUMS beside it, each BRAW by its proxy's hash and each other clip by its duration and capture time only"
     else
       echo "limit: the manifest was written when the lite files were made from this card; a hand-typed manifest would also pass"
     fi

@@ -363,11 +363,15 @@ check "--lite without a directory is a usage error" '[ "$rc" -eq 2 ]'
 run safe --lite "$T/lite" "$ld"
 check "lite form needs the remote" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "usage"'
 # A lite tree with no manifest, built as a mirror with the card's sidecars beside it (another builder's shape).
-# ffprobe fake: 1.0 s for a file whose bytes start "short", else 10.0 s.
+# ffprobe fake: 1.0 s for a file whose bytes start "short", else 10.0 s; 9.95 s for "near"; capture time
+# 2026-01-01 for every file, 2027-01-01 for a path containing FAKE_CTIME_ODD.
 cat > "$T/bin/ffprobe" <<'EOF2'
 #!/bin/sh
 for a; do f="$a"; done
-if head -c 5 "$f" | grep -q short; then echo 1.0; else echo 10.0; fi
+case "$(head -c 5 "$f")" in short) echo duration=1.0 ;; near*) echo duration=9.95 ;; *) echo duration=10.0 ;; esac
+# A lite .mp4 holds the tag twice, as a real transcode that kept its metadata does: ffprobe prints "a;a".
+case "$f" in *"${FAKE_CTIME_ODD:-//none//}"*) echo TAG:creation_time=2027-01-01T00:00:00.000000Z ;;
+  */mir/*) echo "TAG:creation_time=2026-01-01T00:00:00.000000Z;2026-01-01T00:00:00.000000Z" ;; *) echo TAG:creation_time=2026-01-01T00:00:00.000000Z ;; esac
 EOF2
 chmod +x "$T/bin/ffprobe"; export FFPROBE_BIN="$T/bin/ffprobe"
 rm -f "$ld.offsite.txt"
@@ -375,7 +379,7 @@ run safe --lite "$T/lite" "$ld" remote:bucket/lite
 check "a manifest lite tree records lite_kind manifest" '[ "$rc" -eq 0 ] && grep -qx "lite_kind manifest" "$ld.offsite.txt"'
 mir() { rm -rf "$T/mir"; mkdir "$T/mir"; cp -R "$T/lite.orig" "$T/mir/L"; rm "$T/mir/L/offload-lite-manifest.txt"; cp "$ld.SHA256SUMS" "$T/mir/L.SHA256SUMS"; cp "$ld.card.json" "$T/mir/L.card.json"; }
 mir; run safe --lite "$T/mir/L" "$ld" remote:bucket/lite
-check "a complete mirror lite tree passes and records lite_kind mirror" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT" && grep -qx "lite_kind mirror" "$ld.offsite.txt" && grep -qx "lite_dir $TP/mir/L" "$ld.offsite.txt" && printf "%s" "$out" | grep -q "by its duration only"'
+check "a complete mirror lite tree passes and records lite_kind mirror" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT" && grep -qx "lite_kind mirror" "$ld.offsite.txt" && grep -qx "lite_dir $TP/mir/L" "$ld.offsite.txt" && printf "%s" "$out" | grep -q "duration and capture time only"'
 mir; rm "$T/mir/L/DCIM/A/C0001.mp4"
 run safe --lite "$T/mir/L" "$ld" remote:bucket/lite
 check "a partial mirror is not safe and names the missing file" '[ "$rc" -eq 1 ] && printf "%s" "$out" | grep -q "DCIM/A/C0001.mp4" && [ ! -e "$ld.offsite.txt" ]'
@@ -388,6 +392,12 @@ check "a lite tree with neither a manifest nor the sidecar is not safe" '[ "$rc"
 mir; echo short > "$T/mir/L/DCIM/C/X1.mov.mp4"
 run safe --lite "$T/mir/L" "$ld" remote:bucket/lite
 check "a mirror lite file shorter than its original is not safe" '[ "$rc" -eq 1 ] && printf "%s" "$out" | grep -q "does not run as long" && printf "%s" "$out" | grep -q "DCIM/C/X1.mov.mp4" && [ ! -e "$ld.offsite.txt" ]'
+mir; echo near > "$T/mir/L/DCIM/C/X1.mov.mp4"
+run safe --lite "$T/mir/L" "$ld" remote:bucket/lite
+check "a mirror lite file within 0.1 s of its original passes" '[ "$rc" -eq 0 ]'
+rm -f "$ld.offsite.txt"
+mir; out=$(FAKE_CTIME_ODD="mir/L/DCIM/C/X1.mov.mp4" "$O" safe --lite "$T/mir/L" "$ld" remote:bucket/lite 2>&1); rc=$?
+check "a mirror lite file with another capture time is not safe" '[ "$rc" -eq 1 ] && printf "%s" "$out" | grep -q "capture time" && [ ! -e "$ld.offsite.txt" ]'
 mir; echo decoded > "$T/mir/L/DCIM/B/R001.mp4"
 run safe --lite "$T/mir/L" "$ld" remote:bucket/lite
 check "a mirror BRAW lite that is not its camera proxy is not safe" '[ "$rc" -eq 1 ] && printf "%s" "$out" | grep -q "camera proxy" && [ ! -e "$ld.offsite.txt" ]'
