@@ -56,8 +56,22 @@ def test_candidates_skip_short_clips_and_do_not_offer_a_first_pick_twice():
     assert [p["shot"] for p in beats[0]["candidates"]] == [2, 3]  # clip 1 is too short
     assert [p["shot"] for p in beats[1]["candidates"]] == [3, 4]  # clip 2 is beat 1's
     assert N.check(beats) == []
-    gated = N.candidates(None, N.parse_lines("One line here | wide\n"), "Shoots/day", find=_finder([_row(2), _row(3), _row(4)]), ok={3})
-    assert [p["shot"] for p in gated[0]["candidates"]] == [3]  # only the gate's passes
+
+
+
+def test_candidates_offer_what_the_gate_withholds_after_the_passes_marked_and_sequence_prefers_a_pass():
+    pool = _finder([_row(i) for i in range(1, 8)])
+    why = {1: "soft", 2: "excluded", 3: None, 4: "copy", 5: None, 6: "motion"}  # 7 is outside the gate: never offered
+    beats = N.candidates(None, N.parse_lines("One line here | wide\n"), "Shoots/day", k=2, find=pool, reasons=why)
+    got = [(p["shot"], p["gated"]) for p in beats[0]["candidates"]]
+    assert got == [(3, None), (5, None), (1, "soft"), (4, "copy")]  # passes first, then the failed, the exclude list never
+    N.sequence(beats)
+    assert beats[0]["pick"] == 0
+    strict = N.candidates(None, N.parse_lines("One line here | wide\n"), "Shoots/day", k=2, find=pool, reasons=why, strict=True)
+    assert [p["shot"] for p in strict[0]["candidates"]] == [3, 5]  # the old behaviour: passes only
+    # a beat with no pass still gets the failed shots, and the pick falls on one of them, marked
+    only = N.candidates(None, N.parse_lines("One line here | wide\n"), "Shoots/day", k=2, find=pool, reasons={1: "soft", 6: "dark"})
+    assert [(p["shot"], p["gated"]) for p in only[0]["candidates"]] == [(1, "soft"), (6, "dark")]
 
 
 def test_set_size_moves_rows_and_wrap_together_and_refuses_nonsense(monkeypatch):

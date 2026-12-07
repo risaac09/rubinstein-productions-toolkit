@@ -616,12 +616,15 @@ def cmd_methods(a):
 
 
 def cmd_gate(a):
-    from . import edit
+    from . import edit, gate as G
     g = edit.build_gate(store.connect(readonly=True), a.prefix, a.state)
     s = g.summary()
+    s["gate"] = G.counts(s)
     print(f"{s['prefix']}: {s['shots']} shots, {s['unique']} after one colour state and one copy per take, {s['passes']} pass (colour state {s['state']})")
     for why, n in s["rejects"].items():
         print(f"  {why:12s} {n}")
+    if s["gate"]["warning"]:
+        print(f"warning: {s['gate']['warning']}")
     for k, v in s["states"].items():
         print(f"  state {k}: {v['shots']} shots, {v['unique']} unique" + (f", {v['gated']} pass" if v["gated"] is not None else ""))
     if a.sheet:
@@ -659,7 +662,15 @@ def cmd_sheet(a):
     print(f"{r['clips']} clip(s), {r['cells']} cell(s), {len(r['sheets'])} sheet(s) in {a.out}; cells in {a.out}/sheets.json")
 
 
+def _print_gate(k):
+    """A gate's counts (gate.counts), as every command that applies the gate prints them."""
+    from . import gate
+    if k:
+        print("\n".join(gate.tell(k)))
+
+
 def _print_fills(fills, d, wrote):
+    _print_gate(fills.get("gate"))
     for s in fills["slots"]:
         print(f"{s['slot']:2d}. {s['role']:14s} " + (f"{s['relpath']}  {s['in_s']:.2f}-{s['out_s']:.2f}s  sim {s['sim']}"
                                                    if s.get("path") else f"UNFILLED: {s['unfilled']}"))
@@ -722,6 +733,7 @@ def cmd_plan(a):
                 print(f"v{v['variant']} {v['method']:18s} theme {v['theme'] or '-':8s} score {v['score']}  {v['takes']} takes"
                       + (f", unfilled {v['unfilled']}" if v["unfilled"] else "")
                       + (f"\n    {v['plate_note']}" if v["plate_note"] else ""))
+            _print_gate(vs[0].get("gate") if vs else None)
             if budget["short"]:
                 print(f"take budget: {budget['gated_takes']} gated takes for {budget['need']:g} needed by {a.variants} variants; "
                       "fewer variants, or a reuse method, would fill")
@@ -732,6 +744,7 @@ def cmd_plan(a):
             print(f"v{v['variant']} {v['method']:18s} look {v['look'] or '-':14s} pace {v['pace']:<5} score {v['score']}  "
                   f"{v['takes']} takes" + (f", unfilled {v['unfilled']}" if v["unfilled"] else "") + f"\n    {'; '.join(v['reasons'])}"
                   + (f"\n    {v['plate_note']}" if v["plate_note"] else ""))
+        _print_gate(vs[0].get("gate") if vs else None)
         print(f"wrote {len(vs)} plans and variants.json to {root}")
         return
     if len(a.args) != 2:
@@ -755,14 +768,17 @@ def cmd_plan(a):
 def cmd_story(a):
     """story PREFIX [PREFIX ...]: what the shoot's pictures could carry, and the lettered options. With --pick: the plan for
     one of them. Several prefixes are read as one shoot."""
-    from . import story
+    from . import gate as G, story
     if a.pick is not None:  # a plan writes the shoot's profile row, so its connection is read-write
         return _print_fills(*story.plan(store.connect(), a.prefix, a.pick, n=a.slots, music=a.music, state=a.state,
                                         trim_mode=a.trim, moves=a.moves))
     r = story.find(store.connect(readonly=True), a.prefix, a.state, moves=a.moves)
     states = ", ".join(f"{k} {n}" for k, n in r["states"].items())
-    print(f"{', '.join(r['prefixes'])}: {r['gated']} shots pass the gate ({'colour states: ' + states if len(r['states']) > 1 else 'colour state ' + str(r['state'])})"
+    head, *rest = G.tell(r["gate"])
+    print(f"{', '.join(r['prefixes'])}: {head} ({'colour states: ' + states if len(r['states']) > 1 else 'colour state ' + str(r['state'])})"
           + (f", clock {r['clock']}, {len(r['scenes'])} scenes" if r["clock"] else ""))
+    if rest:
+        print("\n".join(rest))
     if len(r["prefixes"]) > 1:
         for p, n in r["prefixes"].items():
             print(f"  {p} gave {n}")
@@ -798,8 +814,10 @@ def cmd_narrate(a):
     if a.action == "find":
         if not a.prefix:
             raise ValueError("narrate find needs --prefix (the shoot to search)")
-        beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k, gate=a.gate)
-        print("shots that pass the quality gate only" if beats[0]["gated"] else "not gated: every indexed shot of the shoot is a candidate")
+        beats = narrate.find(store.connect(readonly=True), a.piece, a.prefix, a.k, gate=a.gate, strict=a.strict_gate)
+        _print_gate(beats[0]["gate"])
+        print(("passes only (--strict-gate)" if beats[0]["strict"] else "passes first; a shot the gate failed follows them, marked GATE: reason")
+              if beats[0]["gated"] else "not gated: every indexed shot of the shoot is a candidate")
         for b in beats:
             print(f"{b['beat']:2d}. {b['line'] or '(no words)'}" + (f"  [{b['relation']}]" if b.get("relation") else "") + "\n    "
                   + ("holds the shot before it" if b.get("hold") else "; ".join(
@@ -889,7 +907,8 @@ def main(argv=None):
     s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
     s.add_argument("--music", help="render, manifest: a track to lay under the piece"); s.add_argument("--fps", type=float, default=30, help="manifest: the timeline's frame rate"); s.add_argument("--size", type=int, help="render: type size in px (62)")
     s.add_argument("--place", action="store_true", help="render: put each line where its frame is calmest (high, centre or low)")
-    s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer shots the quality gate fails too")
+    s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer every shot unmarked, without reading the quality gate")
+    s.add_argument("--strict-gate", action="store_true", help="find: offer only shots that pass the gate (the old behaviour)")
     a = p.parse_args(argv)
     if a.root:
         os.environ["FOOTAGE_ROOT"] = a.root

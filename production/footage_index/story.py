@@ -623,7 +623,7 @@ def _analyse(c, prefix, state=None, moves=True):
     for i in np.flatnonzero(g.ok):
         gave[next(p for p in ps if g.rows[i]["relpath"].startswith(p))] += 1
     res = {"story": 1, "prefix": prefix if len(ps) == 1 else ps, "prefixes": gave, "state": g.state, "states": g.states, "clock": None,
-           "gated": gated, "dropped": g.summary()["rejects"],
+           "gated": gated, "dropped": g.summary()["rejects"], "gate": G.counts(g.summary()),
            "scale": None, "scenes": [], "thread": None, "shapes": {}, "found": False, "mode": None, "options": [], "skipped": [],
            "moves": None, "dir": d, "note": None}
     os.makedirs(d, exist_ok=True)
@@ -731,7 +731,7 @@ def plan(c, prefix, pick, n=8, music=None, state=None, trim_mode="motion", moves
         filled.append(edit.fill(m, slot, k, r, edit._span(r, slot["seconds"], trim_mode, handle), slot["seconds"], handle))
     used = sorted({r["state"] for r in rows})  # the states in this cut, which may be fewer than the shoot's
     fills = {"fills": 1, "method": m["id"], "shoot": ps[0], **({"shoots": ps} if len(ps) > 1 else {}), "music": music, "slots": filled,
-             "state": used[0] if len(used) == 1 else "mixed",
+             "state": used[0] if len(used) == 1 else "mixed", "gate": res["gate"],
              "story": {"shape": o["shape"], "kind": o["kind"], "strength": o["strength"], "mode": md["name"], "line": o["line"],
                        "picks": {str(p["shot_id"]): {key: p[key] for key in ("scene", "fit", "join_in")} for p in picks}}}
     d = edit.out_dir(m["id"], _name(res["prefix"]))

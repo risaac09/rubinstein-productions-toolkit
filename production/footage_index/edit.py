@@ -739,7 +739,7 @@ def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="
     if notes:
         out["cuts_on_onset"] = moved
     if g is not None:
-        out["state"] = g.state
+        out["state"], out["gate"] = g.state, G.counts(g.summary())
     return out
 
 
@@ -851,7 +851,7 @@ def variants(c, prefix, n=6, music=None, methods=None, gate=None, trim_mode="mot
         with open(os.path.join(_mk(d), "method.json"), "w") as f:
             json.dump(m, f, indent=1)
         out.append({"variant": k + 1, "dir": d, "method": m["id"], "look": look, "pace": pace,
-                    "score": round(score, 3), "reasons": reasons, "takes": len(takes),
+                    "score": round(score, 3), "reasons": reasons, "takes": len(takes), "gate": fills.get("gate"),
                     "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills),
                     "wrote": _write(m, fills, d)})
     out.sort(key=lambda v: -v["score"])
@@ -900,7 +900,7 @@ def variants_within(c, method, prefix, n=4, music=None, gate=None, trim_mode="mo
         sc = [x["score"] for x in fills["slots"] if x.get("score") is not None]
         out.append({"variant": k + 1, "dir": d, "method": method["id"], "theme": theme, "takes": len(takes),
                     "score": round(float(np.mean(sc)), 3) if sc else 0.0,
-                    "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills),
+                    "gate": fills.get("gate"), "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills),
                     "wrote": _write(method, fills, d)})
     out.sort(key=lambda v: -v["score"])
     with open(os.path.join(root, "variants.json"), "w") as f:

@@ -919,7 +919,7 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     cli.main(["story", SH])
     out = capsys.readouterr().out
     assert asked == [{"readonly": True}]  # finding only reads, so it is safe beside a running indexer
-    assert out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), clock file times, 9 scenes\n")
+    assert out.startswith("Shoots/harvest-day/: 54 of 54 shots pass the gate (colour state original:Cam/V-Log/VG), clock file times, 9 scenes\n")
     assert "  scene  1: 3 takes, 6 shots; wide " in out and "  scene  9: 3 takes" in out
     with open(os.path.join(d, "story.json")) as f:
         res = json.load(f)
@@ -954,7 +954,7 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     db[0] = few
     cli.main(["story", SH])
     out = capsys.readouterr().out
-    assert out == (f"Shoots/harvest-day/: 8 shots pass the gate (colour state original:Cam/V-Log/VG)\n"
+    assert out == (f"Shoots/harvest-day/: 8 of 8 shots pass the gate (colour state original:Cam/V-Log/VG)\n"
                    f"8 shot(s) passed the gate; a story needs 12 or more\n0 option(s); sheets and story.json in {d}\n")
     with pytest.raises(SystemExit) as e:  # a prefix that matches no clip
         cli.main(["story", "Shoots/harvest-night"])
@@ -962,7 +962,7 @@ def test_story_command_prints_options_and_exits_nonzero_on_a_bad_pick(lab, monke
     # two cameras: the first line says how many shots each colour state gave
     db[0] = two
     cli.main(["story", SH])
-    assert capsys.readouterr().out.startswith("Shoots/harvest-day/: 54 shots pass the gate (colour states: original:Cam/V-Log/VG 30, "
+    assert capsys.readouterr().out.startswith("Shoots/harvest-day/: 54 of 54 shots pass the gate (colour states: original:Cam/V-Log/VG 30, "
                                               "original:Cam B/Natural/709 24), clock file times, 9 scenes\n")
 
 
@@ -1054,7 +1054,7 @@ def test_story_command_takes_several_prefixes(lab, monkeypatch, capsys):
     d = edit.out_dir("story", story._name((SH + "/", OTHER + "/")))
     cli.main(["story", SH, OTHER])
     out = capsys.readouterr().out
-    assert out.startswith("Shoots/harvest-day/, Cards/river-walk/: 54 shots pass the gate (colour state original:Cam/V-Log/VG), "
+    assert out.startswith("Shoots/harvest-day/, Cards/river-walk/: 54 of 54 shots pass the gate (colour state original:Cam/V-Log/VG), "
                           "clock file times, 9 scenes\n  Shoots/harvest-day/ gave 30\n  Cards/river-walk/ gave 24\n")
     assert out.rstrip().endswith(f"sheets and story.json in {d}; plan one with --pick LETTER")
     cli.main(["story", SH, OTHER, "--pick", "A", "--slots", "5", "--trim", "centre"])
