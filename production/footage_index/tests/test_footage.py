@@ -441,14 +441,17 @@ def test_gate_reasons_and_states(shoot):
     for kind, reason in (("dark", "dark"), ("blown", "blown"), ("orig", "other_state"), ("copy", "copy"), ("door", "mostly_black")):
         assert {why[s] for s in ids[kind]} == {reason} and {flag[s] for s in ids[kind]} == {None}, kind
     # judged against the shoot's own spread: these pass, flagged and ranked under every unflagged shot's own score
-    for kind, f in (("blur", "soft"), ("side", "sideways"), ("smear", "motion"), ("keeper", "keeper")):
+    # a blurred shot fails the keeper probe as well as the sharpness cut, and keeper is the flag that acts, so it is named
+    for kind, f in (("blur", "keeper"), ("side", "sideways"), ("smear", "motion"), ("keeper", "keeper")):
         assert {why[s] for s in ids[kind]} == {None} and {flag[s] for s in ids[kind]} == {f}, kind
     i = next(i for i in range(g.n) if g.flag[i] == "keeper")
     assert g.base[i] == pytest.approx(g.keeper[i] + G.SHARP_W * g.sharp_z[i] - G.FLAG_PEN)
+    i = next(i for i in range(g.n) if g.flag[i] == "soft")  # a label only: no penalty
+    assert g.base[i] == pytest.approx(g.keeper[i] + G.SHARP_W * g.sharp_z[i])
     assert g.state == "graded" and g.summary()["passes"] == int(g.ok.sum()) > 10
     k = G.counts(g.summary())
     assert k["considered"] == g.n and k["passed"] == int(g.ok.sum()) and sum(k["dropped"].values()) == g.n - k["passed"]
-    assert "soft" not in k["dropped"] and k["flagged"]["soft"] >= len(ids["blur"]) and k["flagged"] == g.summary()["flags"]
+    assert "soft" not in k["dropped"] and k["flagged"]["keeper"] >= len(ids["blur"]) and k["flagged"]["soft"] and k["flagged"] == g.summary()["flags"]
     assert G.tell(k)[0] == f"{k['passed']} of {g.n} shots pass the gate" and G.tell(k)[2].startswith("flagged, still offered: ")
     st = g.states
     assert set(st) == {"graded", "original:Cam/V-Log/VG"} and st["original:Cam/V-Log/VG"] == {"shots": 8, "unique": 8, "gated": None}
@@ -524,6 +527,21 @@ def test_plan_gated_one_state_exclusions_diversity(shoot, monkeypatch):
     assert {s["state"] for s in picks} == {"graded"} and f["state"] == "graded"  # one colour state
     assert len({s["take"] for s in picks}) == 4  # the copy of P1900030 and its original are one take
     assert "P1900005" not in {s["take"] for s in picks}
+    # a flagged shot comes after every unflagged one that fits, whatever its score; with nothing else left it still fills
+    # a shot flagged motion or keeper comes after every other one that fits, whatever its score; soft and sideways only
+    # label, so such a shot is picked when its score wins; with nothing else left a pushed shot still fills
+    pushed = np.array([x in G.PUSH for x in g.flag])
+    label = np.array([x in ("soft", "sideways") for x in g.flag])
+    by_id = {g.rows[i]["id"]: g.flag[i] for i in range(g.n)}
+    g.base = g.base + 100.0 * pushed
+    again = [s for s in edit.fill_slots(c, METHOD, SH + "/", gate=g)["slots"] if s.get("path")]
+    assert pushed.any() and len(again) == 4 and not any(by_id[s["shot_id"]] in G.PUSH for s in again)
+    g.base = g.base + 1000.0 * label
+    again = [s for s in edit.fill_slots(c, METHOD, SH + "/", gate=g)["slots"] if s.get("path")]
+    assert label.any() and any(by_id[s["shot_id"]] in ("soft", "sideways") for s in again)
+    g.flag = ["keeper"] * g.n
+    assert len([s for s in edit.fill_slots(c, METHOD, SH + "/", gate=g)["slots"] if s.get("path")]) == 4
+    g = G.load(c, SH, exclude={"takes": ["P1900005"]})
     vs = [fake_text("x")] and [np.frombuffer(c.execute("SELECT embedding FROM vec_shots WHERE shot_id=?", (s["shot_id"],)).fetchone()[0], np.float32) for s in picks]
     assert all(float(a @ b) < edit.MAX_COS for i, a in enumerate(vs) for b in vs[:i])  # the dup place is used once
     o = edit.fill_slots(c, METHOD, SH + "/", gate=G.load(c, SH, state="original:Cam/V-Log/VG"))
@@ -752,6 +770,9 @@ def composed(shoot, monkeypatch, tmp_path):
     sheet maker that seals each key as rpstills.absheet does (<out>.key/key.json). Its letters run backwards from the input
     order, so a test cannot pass by reading a letter as a position. Returns (c, sheets, fills, d): sheets[slot] is {letter:
     thumb} in candidate order, kept for the test only; no command prints it."""
+    # These tests need slots 2 and 4 to share a free take among their five candidates. They were written around a pool
+    # where the shoot's soft third stood behind the rest, so they keep that here; the default (G.PUSH) has its own test.
+    monkeypatch.setattr(G, "PUSH", ("motion", "keeper", "soft", "sideways"))
     import types
     c, _ = shoot
     sheets = {}
