@@ -112,10 +112,11 @@ def set_size(px):
 
 def gate_reasons(c, prefix):
     """({shot id: None if it passes, else the gate's reason}, gate.counts) for the shoot, or (None, None) where the gate
-    cannot read it."""
-    from . import gate
+    cannot read it. Read through story's Pool, so each camera is judged against its own shots and a second camera is not
+    dropped whole as another colour state."""
+    from . import gate, story
     try:
-        g = gate.load(c, prefix)
+        g = story.Pool(c, prefix)
     except ValueError:
         return None, None
     return {r["id"]: why for r, why in zip(g.rows, g.reason) if r}, gate.counts(g.summary())

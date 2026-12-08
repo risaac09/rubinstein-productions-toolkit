@@ -372,7 +372,8 @@ def source(c, prefix, p, state=None):
             return source(c, prefix, p, st)
     why = {}
     for i in idx:
-        why[g.reason[i] or "pass"] = why.get(g.reason[i] or "pass", 0) + 1
+        k = g.reason[i] or (f"flag:{g.flag[i]}" if g.flag[i] else "pass")  # a flagged keyframe passes the gate
+        why[k] = why.get(k, 0) + 1
     picked = {g.take[i] for i in idx}
     best = {}   # take -> its keyframe with the highest base score, among the plan's population
     for i in np.flatnonzero(g.pop):

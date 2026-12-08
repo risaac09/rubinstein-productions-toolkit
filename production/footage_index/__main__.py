@@ -623,6 +623,8 @@ def cmd_gate(a):
     print(f"{s['prefix']}: {s['shots']} shots, {s['unique']} after one colour state and one copy per take, {s['passes']} pass (colour state {s['state']})")
     for why, n in s["rejects"].items():
         print(f"  {why:12s} {n}")
+    for why, n in s["flags"].items():
+        print(f"  flagged {why:12s} {n} (still pass, ranked lower)")
     if s["gate"]["warning"]:
         print(f"warning: {s['gate']['warning']}")
     for k, v in s["states"].items():

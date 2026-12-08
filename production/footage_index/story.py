@@ -125,12 +125,13 @@ class Pool:
                 own[t] = k
         takes = {r["clip_id"]: t for r, t in zip(first.rows, first.take)}  # worked out once: same_take is the slow part
         self.gates = {k: first if k == first.state else G.Gate(c, prefix, k, exclude, takes) for k in names if k in own.values()}
-        self.first, self.reason = first, list(first.reason)
+        self.first, self.reason, self.flag = first, list(first.reason), list(first.flag)
         self.ok, self.base, self.size = np.zeros(self.n, bool), np.array(first.base, np.float64), np.array(first.size)
         for k, g in self.gates.items():
             m = self.state_of == k
             self.ok[m], self.base[m], self.size[m] = g.ok[m], g.base[m], g.size[m]
             for i in np.flatnonzero(m):
+                self.flag[i] = g.flag[i]  # judged against its own state's spread
                 self.reason[i] = g.reason[i] if own.get(self.take[i]) == k else self.reason[i] or "other_state"
         self.ok &= np.array([r is None for r in self.reason], bool)
         # a row of a state that gives the pool nothing (the first gate's own, when it owns no take; a render) is another state's
@@ -153,12 +154,8 @@ class Pool:
         return self.zcache[text]
 
     def summary(self):
-        rej = {}
-        for r in self.reason:
-            if r:
-                rej[r] = rej.get(r, 0) + 1
         return {"prefix": self.prefix, "shots": self.n, "passes": int(self.ok.sum()), "state": self.state,
-                "rejects": dict(sorted(rej.items(), key=lambda kv: -kv[1])), "states": self.states}
+                "rejects": G.tally(self.reason), "flags": G.tally(f for f, ok in zip(self.flag, self.ok) if ok), "states": self.states}
 
 
 def _takes(g):
