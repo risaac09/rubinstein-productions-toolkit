@@ -1,6 +1,10 @@
 """Per-shoot quality gate, computed on demand for the shots under a prefix (no schema change, nothing written to
 footage.db). Search ranks by similarity to a query; that returned soft, smeared, black, blank and sideways frames
-and the same take twice. The gate decides which shots may be candidates at all, and every rejection has a reason."""
+and the same take twice. The gate removes only what a measurement of the frame itself settles (dark, blown, mostly
+black), a second copy of a take, another colour state and a person's exclusions; each has a reason. Soft, smeared,
+weak and sideways are judged against the shoot's own spread, so they failed a fixed share of every shoot however
+well it was shot (about two thirds of 25 shoots, measured 2026-12-08): they are flags that lower a shot's rank and
+show on a sheet, and never remove it."""
 import json
 import os
 import re
@@ -12,13 +16,14 @@ from PIL import Image, ImageDraw
 from . import embed, search, store
 
 # Every threshold below was measured on one shoot and must be re-read on each new shoot
-# (`footage gate PREFIX --sheet DIR`, then look at the rejects).
-SHARP_PCT = 35      # reject below this percentile of log sharpness within the shoot
+# (`footage gate PREFIX --sheet DIR`, then look at the rejects and the flagged rows).
+FLAG_PEN = 1.0      # taken off the base score of a flagged shot, so a picker reaches for an unflagged one first
+SHARP_PCT = 35      # flag below this percentile of log sharpness within the shoot
 LUMA_LO, LUMA_HI = 0.10, 0.90  # stored mean luma outside this band is black or blown out
-MOTION_PCT = 92     # reject above this percentile of the shoot's stored motion cue (smear)
-KEEPER_MIN = -0.3   # keeper z (good photo minus worst bad-photo probe) must be above this
+MOTION_PCT = 92     # flag above this percentile of the shoot's stored motion cue (smear)
+KEEPER_MIN = -0.3   # flag a keeper z (good photo minus worst bad-photo probe) at or under this
 BLACK_PX, BLACK_MAX = 0.04, 0.55   # a frame with more than BLACK_MAX of its pixels under BLACK_PX (a doorway, a lens cap)
-SIDE_MAX = 0.8      # sideways z (rotated-frame probe minus good probe) must be below this
+SIDE_MAX = 0.8      # flag a sideways z (rotated-frame probe minus good probe) at or over this
 SHARP_W = 0.6       # base score = keeper z + SHARP_W * sharpness z
 CLUSTER_COS = 0.90  # greedy embedding clusters, a stand-in for "the same place or person"
 COPY_DT = 0.05      # keyframes of two copies of one take sit at the same second
@@ -153,7 +158,7 @@ class Gate:
                 self.rows[pos[r["id"]]] = dict(r)
         n = len(self.rows)
         self.n = n
-        self.reason, self.zcache = [None] * n, {}
+        self.reason, self.flag, self.zcache = [None] * n, [None] * n, {}
         if not n:  # nothing embedded yet: every array empty, so a consumer sees no shots instead of a missing attribute
             self.ok = self.pop = np.zeros(0, bool)
             self.base = self.face = self.dur = self.fps = self.kid = self.sharp_z = self.motion_z = np.zeros(0)
@@ -226,13 +231,14 @@ class Gate:
             elif (black[i] or 0) > BLACK_MAX:
                 self.reason[i] = "mostly_black"
             elif ls[i] < sharp_cut and fin[i]:
-                self.reason[i] = "soft"
+                self.flag[i] = "soft"
             elif mot[i] > mot_cut:
-                self.reason[i] = "motion"
+                self.flag[i] = "motion"
             elif self.keeper[i] <= KEEPER_MIN:
-                self.reason[i] = "keeper"
+                self.flag[i] = "keeper"
             elif self.side[i] >= SIDE_MAX:
-                self.reason[i] = "sideways"
+                self.flag[i] = "sideways"
+        self.base = self.base - FLAG_PEN * np.array([f is not None for f in self.flag])
         for i in np.flatnonzero(pop):
             counts[self.state][2] += self.reason[i] is None
         self.states = {k: {"shots": a_, "unique": b_, "gated": c_ if k == self.state else None}
@@ -265,17 +271,16 @@ class Gate:
         return out
 
     def summary(self):
-        rej = {}
-        for r in self.reason:
-            if r:
-                rej[r] = rej.get(r, 0) + 1
         return {"prefix": self.prefix, "shots": self.n, "unique": int(self.pop.sum()), "passes": int(self.ok.sum()), "state": self.state,
-                "rejects": dict(sorted(rej.items(), key=lambda kv: -kv[1])), "states": self.states}
+                "rejects": tally(self.reason), "flags": tally(self.flag), "states": self.states}
 
     def sheet(self, out, per=8, seed=0):
-        """One contact sheet: a row of passes, then a row of rejects for each reason (a seeded sample), to read by eye."""
+        """One contact sheet: a row of unflagged passes, a row for each flag (these pass), then a row of rejects for each
+        reason (a seeded sample), to read by eye."""
         rng = np.random.default_rng(seed)
-        groups = [("pass", [i for i in range(self.n) if self.ok[i]])]
+        groups = [("pass", [i for i in range(self.n) if self.ok[i] and not self.flag[i]])]
+        for why in self.summary()["flags"]:
+            groups.append((f"flag:{why}", [i for i in range(self.n) if self.flag[i] == why]))
         for why in self.summary()["rejects"]:
             groups.append((why, [i for i in range(self.n) if self.reason[i] == why]))
         items = []
@@ -307,29 +312,34 @@ def shot_flags(rows):
     return out
 
 
-BEFORE_SHARP = ("excluded", "copy", "other_state", "dark", "blown", "mostly_black")  # reasons decided before the sharpness rule
+def tally(xs):
+    """{value: count} of the non-empty values, most frequent first."""
+    out = {}
+    for x in xs:
+        if x:
+            out[x] = out.get(x, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+
+STRUCTURAL = ("excluded", "copy", "other_state")  # drops that hide no picture: the same picture passes elsewhere, or a person ruled it out
 
 
 def counts(s):
     """What a gate withheld, from a summary() (a Gate's or story's Pool's): shots considered, how many passed, how many each
-    reason dropped, and a warning when the sharpness rule dropped more of the shots it judged than its percentile predicts
-    or under half the shots passed. The thresholds were set on one shoot: the warning sends the person to the sheet."""
+    reason dropped, how many passed with each flag, and a warning when the frame rules (dark, blown, mostly black) dropped
+    over half the shots they judged. Those thresholds were set on one shoot: the warning sends the person to the sheet."""
     n, passed, rej = s["shots"], s["passes"], dict(s["rejects"])
-    judged = n - sum(rej.get(r, 0) for r in BEFORE_SHARP)  # the shots that reached the sharpness rule
-    warn = []
-    if judged and rej.get("soft", 0) > -(-judged * SHARP_PCT // 100):
-        warn.append(f"the sharpness rule dropped {rej['soft']} of the {judged} shots it judged, more than its "
-                    f"{SHARP_PCT}th percentile predicts")
-    if n and passed * 2 < n:
-        warn.append(f"under half the shots pass ({passed} of {n})")
-    return {"considered": n, "passed": passed, "dropped": rej,
-            "warning": "; ".join(warn) + "; read `gate PREFIX --sheet DIR` before trusting what passes" if warn else None}
+    judged = n - sum(rej.get(r, 0) for r in STRUCTURAL)
+    warn = f"under half the shots the frame rules judged pass ({passed} of {judged}); read `gate PREFIX --sheet DIR` before trusting what passes"
+    return {"considered": n, "passed": passed, "dropped": rej, "flagged": dict(s.get("flags") or {}),
+            "warning": warn if judged and passed * 2 < judged else None}
 
 
 def tell(k):
-    """counts() as printed lines: passed of considered, the drops by reason, and the warning when there is one."""
+    """counts() as printed lines: passed of considered, the drops by reason, the flags, and the warning when there is one."""
     return ([f"{k['passed']} of {k['considered']} shots pass the gate"]
-            + ([ "dropped: " + ", ".join(f"{w} {n}" for w, n in k["dropped"].items())] if k["dropped"] else [])
+            + (["dropped: " + ", ".join(f"{w} {n}" for w, n in k["dropped"].items())] if k["dropped"] else [])
+            + (["flagged, still offered: " + ", ".join(f"{w} {n}" for w, n in k["flagged"].items())] if k.get("flagged") else [])
             + ([f"warning: {k['warning']}"] if k["warning"] else []))
 
 

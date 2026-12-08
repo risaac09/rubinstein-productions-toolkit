@@ -437,14 +437,19 @@ def test_gate_reasons_and_states(shoot):
     c, ids = shoot
     g = G.load(c, SH)
     why = {g.rows[i]["id"]: g.reason[i] for i in range(g.n)}
-    for kind, reason in (("blur", "soft"), ("dark", "dark"), ("blown", "blown"), ("side", "sideways"),
-                         ("smear", "motion"), ("keeper", "keeper"), ("orig", "other_state"), ("copy", "copy"),
-                         ("door", "mostly_black")):
-        assert {why[s] for s in ids[kind]} == {reason}, kind
+    flag = {g.rows[i]["id"]: g.flag[i] for i in range(g.n)}
+    for kind, reason in (("dark", "dark"), ("blown", "blown"), ("orig", "other_state"), ("copy", "copy"), ("door", "mostly_black")):
+        assert {why[s] for s in ids[kind]} == {reason} and {flag[s] for s in ids[kind]} == {None}, kind
+    # judged against the shoot's own spread: these pass, flagged and ranked under every unflagged shot's own score
+    for kind, f in (("blur", "soft"), ("side", "sideways"), ("smear", "motion"), ("keeper", "keeper")):
+        assert {why[s] for s in ids[kind]} == {None} and {flag[s] for s in ids[kind]} == {f}, kind
+    i = next(i for i in range(g.n) if g.flag[i] == "keeper")
+    assert g.base[i] == pytest.approx(g.keeper[i] + G.SHARP_W * g.sharp_z[i] - G.FLAG_PEN)
     assert g.state == "graded" and g.summary()["passes"] == int(g.ok.sum()) > 10
     k = G.counts(g.summary())
     assert k["considered"] == g.n and k["passed"] == int(g.ok.sum()) and sum(k["dropped"].values()) == g.n - k["passed"]
-    assert k["dropped"]["soft"] >= len(ids["blur"]) and G.tell(k)[0] == f"{k['passed']} of {g.n} shots pass the gate"
+    assert "soft" not in k["dropped"] and k["flagged"]["soft"] >= len(ids["blur"]) and k["flagged"] == g.summary()["flags"]
+    assert G.tell(k)[0] == f"{k['passed']} of {g.n} shots pass the gate" and G.tell(k)[2].startswith("flagged, still offered: ")
     st = g.states
     assert set(st) == {"graded", "original:Cam/V-Log/VG"} and st["original:Cam/V-Log/VG"] == {"shots": 8, "unique": 8, "gated": None}
     assert st["graded"]["unique"] == st["graded"]["shots"] - 1 and st["graded"]["gated"] == int(g.ok.sum())  # the copy is not in the population
@@ -497,14 +502,15 @@ def test_pace_for_notes():
     assert edit.pace_for({"rules": {}, "bpm": [100, 140]}, 1, 0.4) == 0.85  # no flag, no change
 
 
-def test_gate_counts_warn_when_sharpness_overshoots_or_most_shots_go():
-    s = lambda rej, passes: {"shots": 100, "passes": passes, "rejects": rej}
-    assert G.counts(s({"soft": 30, "copy": 10}, 60))["warning"] is None  # 30 of the 90 it judged: under 35 percent
-    w = G.counts(s({"soft": 30, "dark": 20}, 50))["warning"]  # 30 of the 80 it judged: over 35 percent
-    assert "sharpness rule dropped 30 of the 80" in w and "under half" not in w and "--sheet" in w
-    k = G.counts(s({"soft": 10, "other_state": 60}, 30))
-    assert "under half the shots pass (30 of 100)" in k["warning"] and "sharpness" not in k["warning"]
-    assert G.tell(k) == ["30 of 100 shots pass the gate", "dropped: soft 10, other_state 60", "warning: " + k["warning"]]
+def test_gate_counts_warn_when_the_frame_rules_drop_most_shots():
+    s = lambda rej, passes, flags=None: {"shots": 100, "passes": passes, "rejects": rej, "flags": flags or {}}
+    # a second camera and copies are structure, not a verdict on the pictures: 30 of the 30 judged pass
+    assert G.counts(s({"other_state": 60, "copy": 10}, 30))["warning"] is None
+    k = G.counts(s({"dark": 50, "copy": 20}, 30, {"soft": 9}))  # 30 of the 80 the frame rules judged
+    assert "under half the shots the frame rules judged pass (30 of 80)" in k["warning"] and "--sheet" in k["warning"]
+    assert G.tell(k) == ["30 of 100 shots pass the gate", "dropped: dark 50, copy 20", "flagged, still offered: soft 9",
+                         "warning: " + k["warning"]]
+    assert G.counts({"shots": 5, "passes": 5, "rejects": {}})["flagged"] == {}  # a summary from before flags existed
 
 
 def test_plan_gated_one_state_exclusions_diversity(shoot, monkeypatch):
