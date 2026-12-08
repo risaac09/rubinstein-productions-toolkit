@@ -3,8 +3,8 @@ footage.db). Search ranks by similarity to a query; that returned soft, smeared,
 and the same take twice. The gate removes only what a measurement of the frame itself settles (dark, blown, mostly
 black), a second copy of a take, another colour state and a person's exclusions; each has a reason. Soft, smeared,
 weak and sideways are judged against the shoot's own spread, so they failed a fixed share of every shoot however
-well it was shot (about two thirds of 25 shoots, measured 2026-12-08): they are flags that lower a shot's rank and
-show on a sheet, and never remove it."""
+well it was shot (about two thirds of 25 shoots, measured 2026-12-08): they are flags that show on a sheet and never
+remove a shot. Two of them (PUSH: motion, keeper) also put a shot behind the others in an automatic pick."""
 import json
 import os
 import re
@@ -17,7 +17,10 @@ from . import embed, search, store
 
 # Every threshold below was measured on one shoot and must be re-read on each new shoot
 # (`footage gate PREFIX --sheet DIR`, then look at the rejects and the flagged rows).
-FLAG_PEN = 1.0      # taken off the base score of a flagged shot, so a picker reaches for an unflagged one first
+FLAG_PEN = 1.0      # taken off the base score of a shot flagged in PUSH
+# The flags that put a shot behind the others in an automatic pick. soft and sideways only label a sheet: an action
+# camera is a bit soft and is often mounted turned, and of 40 sampled "sideways" shots on one such shoot one was turned.
+PUSH = ("motion", "keeper")
 SHARP_PCT = 35      # flag below this percentile of log sharpness within the shoot
 LUMA_LO, LUMA_HI = 0.10, 0.90  # stored mean luma outside this band is black or blown out
 MOTION_PCT = 92     # flag above this percentile of the shoot's stored motion cue (smear)
@@ -230,15 +233,15 @@ class Gate:
                 self.reason[i] = "blown"
             elif (black[i] or 0) > BLACK_MAX:
                 self.reason[i] = "mostly_black"
-            elif ls[i] < sharp_cut and fin[i]:
-                self.flag[i] = "soft"
-            elif mot[i] > mot_cut:
+            elif mot[i] > mot_cut:  # the two in PUSH first, so a shot that is also soft keeps the flag that acts
                 self.flag[i] = "motion"
             elif self.keeper[i] <= KEEPER_MIN:
                 self.flag[i] = "keeper"
+            elif ls[i] < sharp_cut and fin[i]:
+                self.flag[i] = "soft"
             elif self.side[i] >= SIDE_MAX:
                 self.flag[i] = "sideways"
-        self.base = self.base - FLAG_PEN * np.array([f is not None for f in self.flag])
+        self.base = self.base - FLAG_PEN * np.array([f in PUSH for f in self.flag])
         for i in np.flatnonzero(pop):
             counts[self.state][2] += self.reason[i] is None
         self.states = {k: {"shots": a_, "unique": b_, "gated": c_ if k == self.state else None}

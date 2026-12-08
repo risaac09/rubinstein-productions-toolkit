@@ -178,7 +178,7 @@ def _takes(g):
     takes = []
     for key, idx in by.items():
         idx.sort(key=lambda i: g.rows[i]["t"])
-        best, e = max(idx, key=lambda i: g.base[i]), first.get(key)
+        best, e = max(idx, key=lambda i: (g.flag[i] not in G.PUSH, g.base[i])), first.get(key)  # a keyframe not flagged motion or keeper first
         dur = float(g.dur[best])
         takes.append({"key": key, "shots": idx, "vec": _unit(g.V[idx].mean(axis=0)), "dur": dur, "best": best,
                       "rel": g.rows[best]["relpath"], "start": shot.get(key), "file": None if e is None else g.rows[e]["mtime"] - dur,

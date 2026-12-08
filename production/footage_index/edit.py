@@ -161,7 +161,10 @@ def gate_row(c, g, i, sim, score, fps_short=False):
 
 
 def _gated(c, method, slot, g, seconds, used, limit, ctx):
-    """Best gated shots for a slot: gate base + role fit + query text - prior uses - diversity penalties."""
+    """Best gated shots for a slot: gate base + role fit + query text - prior uses - diversity penalties. A shot the gate
+    flagged motion or keeper (G.PUSH) comes after every other one that fits, whatever its score: on nine shoots a score
+    penalty alone put a flagged shot in 69 of 594 slots, several worse than the shot they replaced. soft and sideways
+    do not count here."""
     ctx = ctx or {}
     need = ctx.get("need", seconds) + LEN_MARGIN
     sim = g.V @ embed.text(slot["query"])
@@ -194,7 +197,8 @@ def _gated(c, method, slot, g, seconds, used, limit, ctx):
     for fmin in ([fps_min, None] if fps_min else [None]):
         m = mask & (g.fps >= fmin) if fmin else mask
         out, seen = [], set()
-        for i in np.argsort(-np.where(m, score, -np.inf)):
+        flagged = np.array([f in G.PUSH for f in g.flag])
+        for i in np.lexsort((-score, flagged, ~m)):  # fitting first, then unpushed before pushed, then by score
             if not m[i] or len(out) >= limit:
                 break
             if g.take[i] in seen:
