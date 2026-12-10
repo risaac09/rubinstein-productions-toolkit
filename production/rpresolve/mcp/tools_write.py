@@ -33,7 +33,7 @@ from .. import cli
 from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import camerabins, clipkeywords
+from .. import camerabins, clipkeywords, retag
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .. import snapshot
@@ -82,7 +82,7 @@ def _journalled(tool, args, run, wid_box=None):
         with snapshot.recording(on_snapshot):
             result = run()
     except BaseException as e:
-        done = {k: getattr(e, k) for k in ("relinked", "stabilized", "effects_added", "keywords_written", "moved", "queued", "undo")
+        done = {k: getattr(e, k) for k in ("relinked", "stabilized", "effects_added", "keywords_written", "moved", "retagged", "queued", "undo")
                 if getattr(e, k, None)}
         if taken:
             done["snapshot"] = taken
@@ -99,7 +99,7 @@ def _journalled(tool, args, run, wid_box=None):
     warn = journal.finish(wid, tool, status, result.get("summary"),
                           {k: result.get(k) for k in ("counts", "would_create", "created",
                                                       "applied", "left_behind", "plan_sha",
-                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "moved", "queued", "undo",
+                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "moved", "retagged", "queued", "undo",
                                                       "snapshot", "warnings")
                            if k in result})
     result["journal"] = {"id": wid, "path": journal.path()}
@@ -1402,6 +1402,40 @@ def camera_bins(args, ctx):
     return r
 
 
+def retag_input_space(args, ctx):
+    _require_sha(args)
+    wid_box = []
+
+    def run():
+        r = retag.retag_input_space(ctx.session.get(), args["project"], folder=args["folder"],
+                                    clips=args.get("clips"), dry_run=args["dry_run"],
+                                    project_id=args.get("project_id"),
+                                    check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"),
+                                    before_write=lambda undo: journal.note(
+                                        wid_box[0], "retag_input_space", "undo", undo))
+        c = ", ".join(f"{n} {k}" for k, n in sorted(r["counts"].items())) or "no clips"
+        rows = r["results"]
+        planned = [retag.describe(e) for e in rows if e["result"] == "planned"]
+        person = [e["name"] for e in rows if e["result"] == "needs a person"]
+        r["summary"] = (f"in '{r['folder']}': {c}"
+                        + (f"; would retag {'; '.join(planned[:10])}"
+                           + (f" and {len(planned) - 10} more" if len(planned) > 10 else "")
+                           if planned else "")
+                        + ("; each tag read back" if r["retagged"] else "")
+                        + (f"; NEEDS A PERSON (detect could not pin): {', '.join(person[:10])}"
+                           if person else "")
+                        + (f"; PROBLEMS: {'; '.join(r['problems'])}" if r["problems"] else "")
+                        + _how(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        r = _go("retag_input_space", args, run, wid_box)
+    page = _page(r.pop("results"), args)
+    r["results"] = page.pop("rows")
+    r.update(page)
+    return r
+
+
 # ---------------------------------------------------------------------------
 # registration
 # ---------------------------------------------------------------------------
@@ -2410,3 +2444,29 @@ def register(registry):
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
         camera_bins, title="Sort pool clips into camera bins", annotations=WRITE))
+    registry.add(Tool(
+        "retag_input_space",
+        "Set the Input Color Space and Data Level of clips already in the media pool to what "
+        "detect reads from each clip's file, the tags ingest writes at import, for a pool "
+        "imported before it or tagged wrong. Walks one bin (folder, default the whole pool) and "
+        "its sub-bins, or only the clips named (unique ids or exact names; a name that is not "
+        "found or names two clips is reported, never guessed). The dry run lists per clip the "
+        "current tags, the proposed tags and why; a clip already tagged so is skipped. A clip "
+        "detect cannot pin (review) or a corrupt file is never tagged and is listed as needing "
+        "a person; an offline clip and a camera RAW (BRAW) clip are listed and not touched; a "
+        "project that is not colour managed is refused. Each change is a WARNING, and so is a "
+        "clip graded on any timeline (its look changes with its input). A real run exports a "
+        ".drp snapshot first, journals each clip's tags before, writes, and reads every tag back "
+        "exactly. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "folder": {"type": "string", "default": "",
+                       "description": "The bin to walk, with its sub-bins, as a path from the root "
+                       "('Source/Panasonic DC-S5M2'); empty for the whole pool."},
+            "clips": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "string", "minLength": 1},
+                      "description": "Only these clips under folder: unique ids or exact names."},
+            **PAGING, "limit": _limit(100, 500),
+            **DRY_RUN},
+         "required": ["project"], "additionalProperties": False},
+        retag_input_space, title="Retag pool clips' input colour space", annotations=WRITE))

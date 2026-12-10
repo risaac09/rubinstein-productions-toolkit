@@ -11,7 +11,8 @@ hand with Resolve open on the sandbox; CI never runs it.
         [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
         [--ingest <camera file not yet in the pool>] \\
         [--manifest <cut manifest> --clip <clip name>] [--captions] \\
-        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>]
+        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
+        [--retag <a pool clip's unique id; retag_input_space sets its input tags from detect>]
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -45,6 +46,8 @@ from rpresolve import api, grade  # noqa: E402
 SERVER = HERE.parent / "resolve_mcp.py"
 # Counters Resolve updates itself when a new timeline uses a clip.
 VOLATILE_CLIP_PROPS = {"Usage"}
+# What retag_input_space may change on the one clip --retag names.
+RETAG_PROPS = {"Input Color Space", "Data Level"}
 FAILS = []
 
 
@@ -139,6 +142,8 @@ def main():
     ap.add_argument("--clip")
     ap.add_argument("--bin", help="a media-pool bin of video clips for timeline_from_clips")
     ap.add_argument("--fcpxml", help="an FCPXML file for import_timeline (its media must exist)")
+    ap.add_argument("--retag", help="a pool clip's unique id; retag_input_space sets its Input "
+                    "Color Space and Data Level from detect (the only change to a clip that existed)")
     ap.add_argument("--captions", action="store_true",
                     help="Also run create_captions on the copy")
     a = ap.parse_args()
@@ -163,6 +168,7 @@ def main():
     P = {"project": a.project, "project_id": a.project_id}
     c = Client()
     job_id = made_folder = None
+    retagged = set()  # clip ids whose RETAG_PROPS may change
     try:
         print("Reads")
         err, st = c.tool("resolve_status")
@@ -239,6 +245,13 @@ def main():
         if a.ingest:
             err, r = c.both("ingest", **P, paths=[a.ingest])
             check(not err and r["exit_status"] in (0, 2), "ingest ran")
+        if a.retag:
+            err, r = c.both("retag_input_space", **P, clips=[a.retag])
+            rows = r.get("results") or []
+            retagged.update(x["id"] for x in rows if x.get("id"))
+            check(not err and r.get("problems") == [] and
+                  [x["result"] for x in rows] in (["retagged"], ["already tagged"]),
+                  "retag_input_space set the clip's input tags from detect and read them back")
         if a.captions:
             err, r = c.both("create_captions", **P, timeline=dup_name)
             check(not err and r.get("items", 0) > 0 and not r.get("ui_restore_problems"),
@@ -280,7 +293,8 @@ def main():
     for k, v in before["clips"].items():
         now = after["clips"].get(k) or {}
         keys = sorted(key for key in set(v) | set(now)
-                      if key not in VOLATILE_CLIP_PROPS and v.get(key) != now.get(key))
+                      if key not in VOLATILE_CLIP_PROPS and v.get(key) != now.get(key)
+                      and not (k in retagged and key in RETAG_PROPS))
         if keys:
             changed[v.get("Clip Name") or k] = keys
     check(not changed, "every pre-existing clip's properties are unchanged" +

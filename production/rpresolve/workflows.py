@@ -101,6 +101,14 @@ def detect(paths):
 # ingest
 # ---------------------------------------------------------------------------
 
+def require_color_managed(project):
+    """Raise Refused unless the project is DaVinci YRGB Color Managed, naming what it is."""
+    mode = str(project.GetSetting("colorScienceMode") or "")
+    if not mode.startswith("davinciYRGBColorManaged"):
+        raise Refused(f"colorScienceMode is '{mode}'. Input color space tags only take effect "
+                      "under DaVinci YRGB Color Managed; set it in Project Settings first.")
+
+
 def ingest(resolve, project_name, paths, parent="Source", dry_run=False, project_id=None,
            rows=None, check_cancel=None, expect_sha=None):
     """Detect, plan and (unless dry_run) import and tag, in the open project
@@ -108,10 +116,7 @@ def ingest(resolve, project_name, paths, parent="Source", dry_run=False, project
     missing, flagged, exit_status, plan_sha}. exit_status: 0 done as planned,
     2 something needs a person (Review, corrupt, VFR), 1 any FAILED row."""
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
-    mode = str(project.GetSetting("colorScienceMode") or "")
-    if not mode.startswith("davinciYRGBColorManaged"):
-        raise Refused(f"colorScienceMode is '{mode}'. Input color space tags only take effect "
-                      "under DaVinci YRGB Color Managed; set it in Project Settings first.")
+    require_color_managed(project)
     missing = []
     if rows is None:
         rows, missing = rpdetect.detect_paths(paths)
