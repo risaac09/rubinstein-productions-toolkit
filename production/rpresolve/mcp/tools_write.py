@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import clipkeywords
@@ -526,6 +526,104 @@ def transform_apply(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("transform_apply", args, run)
+
+
+def _items_summary(r, doing, done, tool):
+    """The summary of the per-item colour writes (cdl_apply, copy_grade, color_versions)."""
+    tl, n = r["timeline"]["name"], len(r["targets"])
+    rest = (f"; {len(r['unchanged'])} unchanged" if r["unchanged"] else "") + \
+           (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
+    if r["dry_run"]:
+        return f"would {doing} {n} item(s) on '{tl}' V{r['timeline']['track']}{rest}" + _how(r)
+    if not n:
+        return f"nothing to write on '{tl}'{rest}"
+    ok = sum(1 for x in r["results"] if x["ok"])
+    r["applied"] = ok
+    return (f"{done} {ok} of {len(r['results'])} item(s) on '{tl}', read back{rest}" +
+            (f"; {tool.upper()} LEAKED to {len(r['leaks'])} item(s) elsewhere"
+             if r["leaks"] else "; no other item's grade changed") + _ui(r))
+
+
+def cdl_apply(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = gradewrite.cdl_apply(ctx.session.get(), args["project"], args["timeline"],
+                                 args["items"], track=args["track"], dry_run=args["dry_run"],
+                                 project_id=args.get("project_id"),
+                                 check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        r["summary"] = _items_summary(r, "set the CDL of", "set the CDL of", "cdl")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("cdl_apply", args, run)
+
+
+def copy_grade(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = gradewrite.copy_grade(ctx.session.get(), args["project"], args["timeline"],
+                                  args["source"], args["targets"], track=args["track"],
+                                  overwrite=args["overwrite"], dry_run=args["dry_run"],
+                                  project_id=args.get("project_id"),
+                                  check_cancel=ctx.check_cancel,
+                                  expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        src = r["source"]
+        r["summary"] = _items_summary(r, f"copy the grade of #{src['index']} {src['name']} to",
+                                      f"copied the grade of #{src['index']} to", "grade")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("copy_grade", args, run)
+
+
+def color_versions(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = gradewrite.color_versions(
+            ctx.session.get(), args["project"], args["timeline"], args["action"],
+            args["items"], track=args["track"], name=args.get("name"), take=args.get("take"),
+            group=args.get("group"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        what = args["action"].replace("_", " ") + " '" + str(
+            {"select_take": args.get("take"), "assign_group": args.get("group")}.get(
+                args["action"], args.get("name"))) + "'"
+        r["summary"] = _items_summary(r, f"{what} on", f"did {what} on", "grade")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("color_versions", args, run)
+
+
+def export_frame(args, ctx):
+    _require_sha(args)
+    path = _abs(args["path"], "path")
+
+    def run():
+        r = framewrite.export_frame(ctx.session.get(), args["project"], args["timeline"], path,
+                                   frame=args["frame"], roi=args.get("roi"),
+                                   max_dimension=args.get("max_dimension"),
+                                   quality=args.get("quality"), dry_run=args["dry_run"],
+                                   project_id=args.get("project_id"),
+                                   expect_sha=args.get("plan_sha"))
+        where = f"frame {r['frame']} of '{r['timeline']['name']}'"
+        if r["dry_run"]:
+            r["summary"] = f"would export {where} to {r['path']}" + _how(r)
+        elif r["written"]:
+            r["summary"] = (f"exported {where} to {r['path']} ({r['width']}x{r['height']})"
+                            + _ui(r))
+        else:
+            r["summary"] = f"FAILED to export {where}: {r.get('error')}" + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("export_frame", args, run)
 
 
 def stabilize(args, ctx):
@@ -1767,6 +1865,114 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "items"], "additionalProperties": False},
         transform_apply, title="Rotate, zoom and position items", annotations=DESTRUCTIVE))
+    tl_field = {"type": "string", "minLength": 1,
+                "description": "The timeline's name or unique id (one not ending ' [auto]' is "
+                               "warned and snapshotted first)."}
+    track_field = {"type": "integer", "minimum": 1, "default": 1,
+                   "description": "The video track (default V1)."}
+    triple = {"type": "array", "minItems": 3, "maxItems": 3,
+              "items": {"type": "number", "minimum": -100, "maximum": 100}}
+    WARN = ("A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted "
+            "(duplicated as '<name> [snapshot <date time>]') before the real run writes. ")
+    LEAK = ("After the real run every other item on this track and every item on other "
+            "timelines using the same media is compared with before (graph, version, group, "
+            "each node's CDL); a change is reported as a leak. ")
+    registry.add(Tool(
+        "cdl_apply",
+        "Set the ASC CDL of one node (slope, offset and power as three numbers each, "
+        "saturation as one) on named items of one video track from an explicit list, with "
+        "TimelineItem.SetCDL, and read each back with GetCDL (new in Resolve 21.2). A value "
+        "left out keeps the node's own. " + WARN + "Refused: an item with no node graph, a "
+        "node past its graph's count (node is from 1), a remote grade version (shared with "
+        "every timeline using the clip), an entry with nothing to set. An entry the node "
+        "already carries writes nothing; a node whose CDL is not neutral is replaced with a "
+        "warning and its old values stay in the result (current). " + LEAK +
+        "Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "object", "properties": {
+                          "index": {"type": "integer", "minimum": 1,
+                                    "description": "Raw track position (timeline_items)."},
+                          "node": {"type": "integer", "minimum": 1, "default": 1},
+                          "slope": triple, "offset": triple, "power": triple,
+                          "saturation": {"type": "number", "minimum": 0, "maximum": 4}},
+                          "required": ["index"], "additionalProperties": False}},
+            **DRY_RUN},
+         "required": ["project", "timeline", "items"], "additionalProperties": False},
+        cdl_apply, title="Set a node's CDL", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "copy_grade",
+        "Copy the grade of one item (source) onto other items (targets) of the same video "
+        "track with TimelineItem.CopyGrades: the current node stack layer, replacing each "
+        "target's graph. Each target is read back against the source (its graph and every "
+        "node's CDL). " + WARN + "Refused: the source among the targets, a source with no "
+        "node graph, a target whose grade version is remote, a target whose graph is not "
+        "default unless overwrite is true. " + LEAK +
+        "Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "source": {"type": "integer", "minimum": 1,
+                       "description": "The item to copy from (raw track position)."},
+            "targets": {"type": "array", "minItems": 1, "maxItems": 500,
+                        "items": {"type": "integer", "minimum": 1}},
+            "overwrite": {"type": "boolean", "default": False,
+                          "description": "Replace a target graph that is not default."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "source", "targets"],
+         "additionalProperties": False},
+        copy_grade, title="Copy a grade to other items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "color_versions",
+        "One change per call on named items of one video track, each read back: add_version "
+        "(a new local grade version `name`), load_version (make the local version `name` "
+        "current), select_take (take `take`, from 1, of a take selector) or assign_group "
+        "(put the items in the project's existing colour group `group`). Versions are local "
+        "only, since a remote one is shared with every timeline using the clip. " + WARN +
+        "Refused: a missing name, take or group, a version the item does not have, an item "
+        "that is not a take selector or a take past its count, a group the project does not "
+        "have (make it in Resolve). An item already in that state writes nothing. " + LEAK +
+        "Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(gradewrite.ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The version, for add_version and load_version."},
+            "take": {"type": "integer", "minimum": 1, "description": "For select_take."},
+            "group": {"type": "string", "minLength": 1, "description": "For assign_group."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        color_versions, title="Grade versions, takes and colour groups",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "export_frame",
+        "Write one frame of a timeline (frame, 0-based from its start) to an image file with "
+        "Timeline.ExportFrame (new in Resolve 21.2): the graded, composited picture, or only "
+        "a region of it (roi as fractions of the frame, jpg and png only), optionally capped "
+        "to max_dimension pixels on the long edge. The path is absolute, .jpg, .png or .tif, "
+        "must not exist, and is refused inside a git tree or iCloud. Nothing in the project "
+        "changes; the current timeline, page and the timeline's playhead are put back. The "
+        "file is checked on disk. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "frame": {"type": "integer", "minimum": 0, "default": 0},
+            "path": {"type": "string", "minLength": 1},
+            "roi": {"type": "object", "properties": {
+                k: {"type": "number", "minimum": 0, "maximum": 1}
+                for k in ("x", "y", "width", "height")},
+                "required": ["x", "y", "width", "height"], "additionalProperties": False},
+            "max_dimension": {"type": "integer", "minimum": 16, "maximum": 16384},
+            "quality": {"type": "integer", "minimum": 1, "maximum": 100,
+                        "description": "JPEG quality (default 100)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "path"], "additionalProperties": False},
+        export_frame, title="Export a timeline frame", annotations=WRITE))
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "

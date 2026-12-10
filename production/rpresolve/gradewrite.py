@@ -1,0 +1,356 @@
+"""
+gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade and color_versions,
+on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
+write back and compares the grades of every other item using the same media, on other
+timelines and on this track, before and after (a change there is a leak). A timeline whose
+name does not end ' [auto]' is warned and snapshotted first (rpresolve.snapshot).
+
+Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
+src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5:
+- SetCDL takes every value as text ("1.0 1.0 1.0"), as Resolve's README example does
+  (normalize_cdl_payload); keys are matched in any case (canonicalize_cdl_keys).
+- NodeIndex is 1-based and is checked against the item's node graph first, since a
+  missing node makes SetCDL return False with no reason (_cdl_node_preflight).
+- CopyGrades copies the current node stack layer onto every target in one call and
+  replaces the targets' whole graph (_safe_copy_grade).
+- Versions are named, type 0 local and 1 remote; takes are 1-based; a colour group is
+  found by name in Project.GetColorGroupsList (timeline_item_color, timeline_item_takes).
+The plan, guard, journal and read-back are this toolkit's.
+"""
+
+from rpresolve import api, grade, snapshot
+from rpresolve.workflows import Refused, _media_id, _shared_items, plan_sha
+
+CDL_KEYS = ("slope", "offset", "power")
+IDENTITY = {"slope": [1.0, 1.0, 1.0], "offset": [0.0, 0.0, 0.0], "power": [1.0, 1.0, 1.0],
+            "saturation": 1.0}
+TOLERANCE = 1e-3
+ACTIONS = ("add_version", "load_version", "select_take", "assign_group")
+
+
+def _floats(v, n):
+    parts = v.split() if isinstance(v, str) else list(v) if isinstance(v, (list, tuple)) else [v]
+    if len(parts) != n:
+        raise ValueError(v)
+    return [float(p) for p in parts]
+
+
+def cdl_norm(cdl):
+    """{slope, offset, power, saturation} as floats from a CDL dict as Resolve gives or
+    takes it (keys in any case, values as text, lists or numbers); None when unreadable."""
+    if not isinstance(cdl, dict):
+        return None
+    c = {str(k).lower(): v for k, v in cdl.items()}
+    try:
+        out = {k: _floats(c[k], 3) for k in CDL_KEYS}
+        out["saturation"] = _floats(c["saturation"], 1)[0]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return out
+
+
+def cdl_payload(node, cdl):
+    """The SetCDL map, every value as text (Resolve's README example)."""
+    return {"NodeIndex": str(node),
+            **{k.title(): " ".join(f"{x:g}" for x in cdl[k]) for k in CDL_KEYS},
+            "Saturation": f"{cdl['saturation']:g}"}
+
+
+def same_cdl(a, b):
+    if not a or not b:
+        return False
+    return all(abs(x - y) <= TOLERANCE for k in CDL_KEYS for x, y in zip(a[k], b[k])) and \
+        abs(a["saturation"] - b["saturation"]) <= TOLERANCE
+
+
+def read_cdl(item, node):
+    """The node's CDL (TimelineItem.GetCDL, new in Resolve 21.2), or None."""
+    get = getattr(item, "GetCDL", None)
+    try:
+        return cdl_norm(get(node)) if get else None
+    except Exception:
+        return None
+
+
+def _sig(item):
+    """What a grade leak would change: the graph, version, group and each node's CDL."""
+    g = grade.read_grade(item)
+    if not g:
+        return None
+    return (g["fingerprint"], repr(g["version"]), g["color_group"],
+            tuple(repr(read_cdl(item, n)) for n in range(1, g["num_nodes"] + 1)))
+
+
+def _open(resolve, project_name, project_id, timeline, track, indexes, what):
+    """pm, project, pin, tl, the track's items; refuses a track or index that is not there
+    or an index given twice."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    _, tl = api.find_timeline(project, timeline)
+    tracks = int(tl.GetTrackCount("video") or 0)
+    if not 1 <= track <= tracks:
+        raise Refused(f"'{tl.GetName()}' has {tracks} video track(s).")
+    all_items = tl.GetItemListInTrack("video", track) or []
+    if not indexes:
+        raise Refused(f"no items: name at least one item for {what}")
+    twice = sorted({n for n in indexes if indexes.count(n) > 1})
+    if twice:
+        raise Refused(f"item(s) {twice} given more than once; give each item once")
+    bad = [n for n in indexes if not 1 <= n <= len(all_items)]
+    if bad:
+        raise Refused(f"no item(s) {bad} on V{track} ({len(all_items)} item(s)).")
+    return pm, project, pin, tl, all_items
+
+
+def _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy):
+    return {"project": {"name": pin.name, "id": pin.unique_id},
+            "timeline": {"name": tl.GetName(), "unique_id": tl.GetUniqueId(), "track": track,
+                         "other_tracks": api.other_video_tracks(tl, track)},
+            "targets": [{k: v for k, v in t.items() if k != "media_id"} for t in targets],
+            "unchanged": [{k: v for k, v in t.items() if k != "media_id"} for t in unchanged],
+            "results": [], "leaks": [], "warnings": warnings, "plan_sha": sha,
+            "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
+
+
+def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one):
+    """Snapshot when policy says so, then call one(item, target) -> (ok, detail) per target
+    under the UI snapshot, and fill results, leaks and exit_status."""
+    if policy:
+        snapshot.timeline(project, tl)
+    tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
+    shared = _shared_items(project, tl_id, {t["media_id"] for t in targets if t["media_id"]})
+    hit = {t["index"] for t in targets}
+    rest = [(f"{tl_name} V{out['timeline']['track']} #{n}", it)
+            for n, it in enumerate(all_items, 1) if n not in hit]
+    watched = shared + rest
+    before = [_sig(it) for _, it in watched]
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        for t in targets:
+            if check_cancel:
+                check_cancel()
+            pin.check(pm)
+            ok, detail = one(all_items[t["index"] - 1], t)
+            out["results"].append({"index": t["index"], "name": t["name"], "ok": ok,
+                                   "detail": detail})
+    out["leaks"] = [label for (label, it), b in zip(watched, before) if _sig(it) != b]
+    out["ui_restore_problems"] = snap.problems
+    failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
+    out["exit_status"] = 1 if failed else 0
+    return out
+
+
+def cdl_apply(resolve, project_name, timeline, items, track=1, dry_run=False, project_id=None,
+              check_cancel=None, expect_sha=None):
+    """Set the ASC CDL (slope, offset and power as three numbers each, saturation as one) of
+    one node of named items, from an explicit list of {index, node, slope, offset, power,
+    saturation} (index the raw track position from 1, node from 1, default 1), and read each
+    back with GetCDL. A value left out keeps the node's own, which needs GetCDL. Refused: an
+    item with no node graph, a node past the graph's count, a grade version that is remote
+    (shared with every timeline using the clip), an entry with nothing to set. An entry the
+    node already carries writes nothing; a node whose CDL is not neutral is replaced with a
+    warning, and its old values stay in the result."""
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            [e["index"] for e in items], "the CDL")
+    policy = snapshot.not_auto(tl.GetName(), "the CDL")
+    targets, unchanged, warnings = [], [], []
+    for e in sorted(items, key=lambda e: e["index"]):
+        n, node = e["index"], int(e.get("node") or 1)
+        it = all_items[n - 1]
+        given = {k: e[k] for k in (*CDL_KEYS, "saturation") if e.get(k) is not None}
+        if not given:
+            raise Refused(f"item {n}: nothing to set (give slope, offset, power or saturation)")
+        g = grade.read_grade(it)
+        if not g:
+            raise Refused(f"item {n}: it has no node graph")
+        if node > g["num_nodes"]:
+            raise Refused(f"item {n} has {g['num_nodes']} node(s); the API cannot add node "
+                          f"{node} (NodeIndex is from 1)")
+        if (g.get("version") or {}).get("type") == "remote":
+            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                          "using the clip")
+        now = read_cdl(it, node)
+        if now is None and len(given) < 4:
+            raise Refused(f"item {n}: give slope, offset, power and saturation; this build "
+                          "cannot read the node's CDL to keep the rest")
+        want = {k: [float(x) for x in given[k]] if k in CDL_KEYS else float(given[k])
+                for k in given}
+        want = {**(now or IDENTITY), **want}
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "node": node,
+               "cdl": want, "current": now}
+        if same_cdl(now, want):
+            row["why"] = "the node already carries this CDL"
+            unchanged.append(row)
+            continue
+        if now is not None and not same_cdl(now, IDENTITY):
+            warnings.append(f"#{n} {row['name']}: node {node}'s CDL is not neutral and is "
+                            "replaced (current keeps it)")
+        targets.append(row)
+    sha = plan_sha("cdl_apply", pin.unique_id, tl.GetUniqueId(), track,
+                   [(t["index"], t["name"], t["node"], t["cdl"], t["current"]) for t in targets])
+    out = _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the CDL plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        if not it.SetCDL(cdl_payload(t["node"], t["cdl"])):
+            return False, "SetCDL returned False (a still or generator item takes no CDL)"
+        back = read_cdl(it, t["node"])
+        if back is None:
+            return False, "SetCDL returned True but GetCDL could not read the node back"
+        return same_cdl(back, t["cdl"]), {"read_back": back}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
+                  policy, one)
+
+
+def copy_grade(resolve, project_name, timeline, source, targets, track=1, overwrite=False,
+               dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """Copy the grade of item `source` onto items `targets` of the same video track
+    (TimelineItem.CopyGrades: the current node stack layer, replacing the targets' graph),
+    and read each target back against the source: the graph and every node's CDL. Refused:
+    a source in the targets, a source with no node graph, a target whose grade version is
+    remote, a target whose graph is not default unless overwrite is true."""
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            [source, *targets], "copy_grade")
+    policy = snapshot.not_auto(tl.GetName(), "the copied grade")
+    src = all_items[source - 1]
+    sg = grade.read_grade(src)
+    if not sg:
+        raise Refused(f"source item {source} has no node graph")
+    rows, warnings = [], []
+    for n in sorted(targets):
+        it = all_items[n - 1]
+        g = grade.read_grade(it)
+        if not g:
+            raise Refused(f"item {n}: it has no node graph")
+        if (g.get("version") or {}).get("type") == "remote":
+            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                          "using the clip")
+        if not grade.is_default_graph(g["fingerprint"]):
+            if not overwrite:
+                raise Refused(f"item {n}: its graph is not default ({g['num_nodes']} node(s)); "
+                              "pass overwrite true to replace it")
+            warnings.append(f"#{n} {it.GetName()}: its graph ({g['num_nodes']} node(s)) is "
+                            "replaced")
+        rows.append({"index": n, "name": it.GetName(), "media_id": _media_id(it),
+                     "fingerprint": g["fingerprint"]})
+    want = _sig(src)
+    sha = plan_sha("copy_grade", pin.unique_id, tl.GetUniqueId(), track, source, want,
+                   [(t["index"], t["name"], t["fingerprint"]) for t in rows], overwrite)
+    out = _out(pin, tl, track, [{k: v for k, v in t.items() if k != "fingerprint"}
+                                for t in rows], [], warnings, sha, dry_run, policy)
+    out["source"] = {"index": source, "name": src.GetName(), "num_nodes": sg["num_nodes"]}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the copy plan changed since the dry run; run the dry run again")
+    if policy:
+        snapshot.timeline(project, tl)
+    policy = []  # the snapshot is taken; _write must not take another
+    items = [all_items[t["index"] - 1] for t in rows]
+    copied = []
+
+    def one(it, t):
+        if not copied:
+            pin.check(pm)
+            copied.append(bool(src.CopyGrades(items)))
+        if not copied[0]:
+            return False, "CopyGrades returned False"
+        g, sg_now = grade.read_grade(it), grade.read_grade(src)
+        if not g or g["fingerprint"] != sg_now["fingerprint"]:
+            return False, "the target's graph does not read back as the source's"
+        bad = [n for n in range(1, sg_now["num_nodes"] + 1)
+               if read_cdl(src, n) is not None and not same_cdl(read_cdl(it, n),
+                                                                 read_cdl(src, n))]
+        return (not bad), (f"node(s) {bad} read a different CDL" if bad else "read back")
+
+    return _write(resolve, project, pm, pin, tl, all_items, rows, out, check_cancel, policy,
+                  one)
+
+
+def _groups(project):
+    return {g.GetName(): g for g in (project.GetColorGroupsList() or [])}
+
+
+def color_versions(resolve, project_name, timeline, action, items, track=1, name=None,
+                   take=None, group=None, dry_run=False, project_id=None, check_cancel=None,
+                   expect_sha=None):
+    """One of: add_version (a new local grade version `name` on each item), load_version
+    (make the item's local version `name` current), select_take (take `take`, from 1, of a
+    take selector), assign_group (put the item in the project's existing colour group
+    `group`). Each is read back. Refused: a missing name, take or group; a version the item
+    does not have; an item that is not a take selector or a take past its count; a group the
+    project does not have. Versions are local only: a remote one is shared with every
+    timeline using the clip. An item already in the asked state writes nothing."""
+    if action not in ACTIONS:
+        raise Refused(f"action must be one of {', '.join(ACTIONS)}")
+    need = {"add_version": name, "load_version": name, "select_take": take,
+            "assign_group": group}[action]
+    if need in (None, ""):
+        raise Refused(f"{action} needs " + {"select_take": "take"}.get(
+            action, "group" if action == "assign_group" else "name"))
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            list(items), action)
+    policy = snapshot.not_auto(tl.GetName(), f"{action.replace('_', ' ')}")
+    groups = _groups(project) if action == "assign_group" else {}
+    if action == "assign_group" and group not in groups:
+        raise Refused(f"the project has no colour group '{group}' (it has: "
+                      f"{', '.join(sorted(groups)) or 'none'}); make it in Resolve first")
+    targets, unchanged = [], []
+    for n in sorted(items):
+        it = all_items[n - 1]
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
+        if action in ("add_version", "load_version"):
+            have = list(it.GetVersionNameList(0) or [])
+            cur = grade.item_version(it) or {}
+            row["current"] = cur.get("name")
+            if action == "add_version":
+                done = name in have
+            else:
+                if name not in have:
+                    raise Refused(f"item {n} has no local version '{name}' (it has: "
+                                  f"{', '.join(have) or 'none'})")
+                done = cur.get("name") == name and cur.get("type") == "local"
+        elif action == "select_take":
+            count = int(it.GetTakesCount() or 0)
+            if not count:
+                raise Refused(f"item {n} is not a take selector")
+            if not 1 <= take <= count:
+                raise Refused(f"item {n} has {count} take(s); take is from 1")
+            row["current"] = it.GetSelectedTakeIndex()
+            done = row["current"] == take
+        else:
+            g = it.GetColorGroup()
+            row["current"] = g.GetName() if g else None
+            done = row["current"] == group
+        (unchanged if done else targets).append(row)
+    sha = plan_sha("color_versions", pin.unique_id, tl.GetUniqueId(), track, action, need,
+                   [(t["index"], t["name"], t["current"]) for t in targets])
+    out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+    out["action"] = action
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        if action == "add_version":
+            ok = it.AddVersion(name, 0) and name in (it.GetVersionNameList(0) or [])
+            return bool(ok), "added and listed" if ok else "AddVersion did not list the version"
+        if action == "load_version":
+            ok = it.LoadVersionByName(name, 0)
+            now = grade.item_version(it) or {}
+            return bool(ok) and now.get("name") == name, {"read_back": now}
+        if action == "select_take":
+            ok = it.SelectTakeByIndex(take)
+            now = it.GetSelectedTakeIndex()
+            return bool(ok) and now == take, {"read_back": now}
+        ok = it.AssignToColorGroup(groups[group])
+        g = it.GetColorGroup()
+        now = g.GetName() if g else None
+        return bool(ok) and now == group, {"read_back": now}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
+                  one)
