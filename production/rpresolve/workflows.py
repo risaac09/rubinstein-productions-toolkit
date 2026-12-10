@@ -2305,15 +2305,68 @@ CAPTION_LANGUAGES = {
     "sv": "AUTO_CAPTION_SWEDISH"}
 CAPTION_LINE_BREAKS = {"single": "AUTO_CAPTION_LINE_SINGLE",
                        "double": "AUTO_CAPTION_LINE_DOUBLE"}
-# After CreateSubtitlesFromAudio returns True with no items yet, how long to
-# look again before calling it a failure (the live call returned only once
-# the items were there; this covers a Resolve that returns early).
+# Resolve 21.1.1 (2026-10-02) made CreateSubtitlesFromAudio asynchronous: it
+# returns True once the job has started, and Project.GetCreateSubtitlesFromAudioStatus
+# reports it ('Initializing', 'Analyzing', then 'Complete' or 'Failed'). Before
+# that (live 2026-09-29, 21.0) the call returned only once the items were there,
+# and there was no status. A Resolve with no status, or one whose status never
+# turns active, gets CAPTION_SETTLE_S for the items to appear; one whose job runs
+# is waited on until the job is over or the budget is spent (transcription runs
+# about 10 s per minute of audio).
 CAPTION_SETTLE_S = 3.0
+CAPTION_WAIT_MIN_S = 60.0
+CAPTION_WAIT_PER_MINUTE_S = 30.0
+CAPTION_ACTIVE = ("Initializing", "Analyzing")
 # The page CreateSubtitlesFromAudio is called from. Live, 2026-09-29: from the
 # Deliver page it returns False and makes nothing (0.2 s to 11 s); from the
 # Edit page it returns True with the items made (22 in 36 s). Other pages are
 # untried.
 CAPTION_PAGE = "edit"
+
+
+def _caption_status(project):
+    """Project.GetCreateSubtitlesFromAudioStatus as a dict; {} on a Resolve
+    without it (before 21.1.1)."""
+    st = api._safe_call(project, "GetCreateSubtitlesFromAudioStatus")
+    return st if isinstance(st, dict) else {}
+
+
+def _caption_wait_s(tl):
+    frames = (api._safe_call(tl, "GetEndFrame") or 0) - (api._safe_call(tl, "GetStartFrame") or 0)
+    from .deliver import fps_number
+    fps = fps_number(api._safe_call(tl, "GetSetting", "timelineFrameRate")) or 25.0
+    return max(CAPTION_WAIT_MIN_S, frames / fps / 60.0 * CAPTION_WAIT_PER_MINUTE_S)
+
+
+def _wait_for_captions(project, tl, returned, budget_s, check_cancel=None):
+    """(items per subtitle track, first item, job statuses seen, error) once
+    the caption job is over. The status right after the call can be stale
+    ('Inactive', or an earlier job's 'Complete'), so a job counts as running
+    only once it has read active; until then the items get CAPTION_SETTLE_S
+    to appear, and a running job is waited on until it ends or budget_s is
+    spent. A False return gets no wait."""
+    now = time.monotonic()
+    deadline = now + (budget_s if returned else 0)
+    settle = now + (CAPTION_SETTLE_S if returned else 0)
+    trace, was_active = [], False
+    while True:
+        st = _caption_status(project)  # before the items: a Complete job has placed them
+        after, first = _subtitle_items(tl)
+        status = st.get("JobStatus")
+        if status and (not trace or trace[-1] != status):
+            trace.append(status)
+        active = status in CAPTION_ACTIVE
+        was_active = was_active or active
+        if status in ("Failed", "Cancelled"):
+            return after, first, trace, st.get("Error") or status
+        if not active and (any(after) or (was_active and status == "Complete")):
+            return after, first, trace, None
+        now = time.monotonic()
+        if now >= deadline or (not was_active and now >= settle):
+            return after, first, trace, None
+        if check_cancel:
+            check_cancel()
+        time.sleep(0.5)
 
 
 def _subtitle_items(tl):
@@ -2416,12 +2469,16 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
     Resolve lacks a constant the settings need. The timeline is made
     current and the Edit page opened for the call (Resolve transcribes the
     current timeline, and returns False from the Deliver page), and the
-    current timeline and page are put back after. The call returning
-    True proves nothing, so the subtitle tracks are read back: at least one
-    item must be there. Returns {project, timeline, language, shape,
-    settings, subtitle_tracks_before, subtitle_tracks_after, items,
-    first_item, returned, plan_sha, dry_run, withheld_spans, warnings,
-    ui_restore_problems, exit_status}. withheld_spans and warnings come
+    current timeline and page are put back after. Since Resolve 21.1.1 the
+    call returns True once the job has started, so the job is waited on
+    through Project.GetCreateSubtitlesFromAudioStatus (job_status is the
+    statuses seen, error a failed job's reason, previous_job the stale
+    status read before the call), and the subtitle tracks are read back:
+    at least one item must be there. Returns {project, timeline, language,
+    shape, settings, subtitle_tracks_before, subtitle_tracks_after, items,
+    first_item, returned, previous_job, job_status, error, plan_sha,
+    dry_run, withheld_spans, warnings, ui_restore_problems, exit_status}.
+    withheld_spans and warnings come
     from caption_screen: where the sidecars say the audio is sung or music,
     which auto captions cannot skip."""
     from . import deliver
@@ -2463,6 +2520,8 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
         raise Refused("this Resolve does not define " + ", ".join(f"resolve.{n}" for n in missing)
                       + " (an unknown constant reads as None), so the caption settings cannot "
                       "be given; check the scripting README's Auto Caption Settings.")
+    # Keyed by the resolve.SUBTITLE_* constants; 21.2.1 also takes the stub's string
+    # keys (language, charsPerLine, lineBreak), both measured live 2026-12-10.
     settings = {consts["SUBTITLE_LANGUAGE"]: consts[names["SUBTITLE_LANGUAGE"]],
                 consts["SUBTITLE_CHARS_PER_LINE"]: chosen["chars_per_line"],
                 consts["SUBTITLE_LINE_BREAK"]: consts[names["SUBTITLE_LINE_BREAK"]]}
@@ -2473,7 +2532,8 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
            "timeline": {"name": tl_name, "unique_id": tl_id, "size": list(size)},
            "language": code, "shape": shape, "settings": names,
            "subtitle_tracks_before": before, "subtitle_tracks_after": None, "items": 0,
-           "first_item": None, "returned": None, "plan_sha": sha, "dry_run": dry_run,
+           "first_item": None, "returned": None, "previous_job": None, "job_status": [],
+           "error": None, "plan_sha": sha, "dry_run": dry_run,
            "withheld_spans": withheld, "warnings": warnings,
            "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
     if dry_run:
@@ -2500,12 +2560,11 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
         if any(_subtitle_items(tl)[0]):
             raise Refused(f"'{tl_name}' gained subtitle items since the plan; nothing was "
                           "transcribed.")
+        budget = _caption_wait_s(tl)
+        out["previous_job"] = _caption_status(project)  # app-wide and stale: the last job's
         out["returned"] = bool(tl.CreateSubtitlesFromAudio(settings))
-        after, first = _subtitle_items(tl)
-        deadline = time.monotonic() + (CAPTION_SETTLE_S if out["returned"] else 0)
-        while not any(after) and time.monotonic() < deadline:
-            time.sleep(0.5)
-            after, first = _subtitle_items(tl)
+        after, first, out["job_status"], out["error"] = _wait_for_captions(
+            project, tl, out["returned"], budget, check_cancel)
         out["first_item"] = first
     out["subtitle_tracks_after"] = after
     out["items"] = sum(after)
