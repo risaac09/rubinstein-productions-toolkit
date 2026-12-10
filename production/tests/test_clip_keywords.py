@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
-from rpresolve import api, clipkeywords as ck, cmd_clip_keywords_check, workflows  # noqa: E402
+from rpresolve import api, clipkeywords as ck, cmd_clip_keywords_check, snapshot, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import Cancelled, ToolContext  # noqa: E402
 
@@ -237,25 +237,28 @@ class TestTool(Base):
 
     def test_real_run_adds_keywords_sets_empty_descriptions_and_reads_back(self):
         dry, real = self.real()
-        self.assertEqual(real["exit_status"], 2, real)  # B's description was kept: a person looks
+        self.assertEqual(real["exit_status"], 0, real)
         self.assertEqual(self.a.meta["Keywords"], "Beach, Sunset, Crowd")  # beach is already there
         self.assertEqual(self.a.meta["Description"], "Wide crowd")
         self.assertEqual(self.b.meta["Keywords"], "dusk")
-        self.assertEqual(self.b.meta["Description"], "Already described")  # never overwritten
+        self.assertEqual(self.b.meta["Description"], "New words")  # replaced, with a warning
         self.assertEqual(self.c.meta, {"Keywords": "dawn", "Description": "Empty before"})
         by = {r["clip"]: r for r in real["results"]}
-        self.assertEqual(by["id-b"]["description"], "kept: the clip has another description")
+        self.assertEqual(by["id-b"]["description"], "replaced: the clip had another description")
         self.assertEqual(by["id-b"]["result"], "written")
-        self.assertEqual([e["event"] for e in self.events()], ["started", "undo", "finished"])
+        self.assertIn("WARNING: 1 clip(s) have another description", dry["summary"])
+        self.assertEqual([e["event"] for e in self.events()], ["started", "snapshot", "undo", "finished"])
+        self.assertTrue(real["snapshot"][0]["path"].endswith(".drp"))
         # only Keywords and Description were ever set
         self.assertEqual({c[2][1] for c in self.sets()}, {"Keywords", "Description"})
 
-    def test_a_description_the_clip_already_has_is_left_alone_even_for_the_same_keywords(self):
+    def test_a_description_the_clip_already_has_is_replaced_with_a_warning(self):
         self.write_plan(HEAD + "id-b\t\tDifferent words\n")
         dry, real = self.real()
-        self.assertEqual(self.sets(), [])
-        self.assertEqual(real["results"][0]["result"], "unchanged")
-        self.assertEqual(real["exit_status"], 2)  # reported, a person looks
+        self.assertEqual(dry["results"][0]["description"], "replaced: the clip had another description")
+        self.assertEqual(self.b.meta["Description"], "Different words")
+        self.assertEqual(real["undo"][0]["description_before"], "Already described")
+        self.assertEqual(real["exit_status"], 0)
 
     def test_a_second_run_changes_nothing(self):
         self.real()
@@ -372,6 +375,7 @@ class TestTool(Base):
         self.assertEqual(self.sets(), [])
 
     def test_the_write_never_removes_a_keyword_or_replaces_a_description_set_since_planning(self):
+        # e has no "before": the description read empty at plan time
         dry = self.run_tool()
         e = {"keywords_added": ["dawn"], "kw": ["dawn"], "set_desc": True, "desc": "Mine",
              "new_kw": "dawn", "name": "C.MOV"}
@@ -406,20 +410,27 @@ class TestTool(Base):
         self.assertEqual(before["id-a"]["keywords_before"], "Beach, Sunset")
         self.assertEqual(before["id-b"]["description_before"], "Already described")
         pre = seen[0]
-        self.assertEqual([e["event"] for e in pre], ["started", "undo"])
-        self.assertEqual({u["id"] for u in pre[1]["detail"]}, {"id-a", "id-b", "id-c"})
+        self.assertEqual([e["event"] for e in pre], ["started", "snapshot", "undo"])
+        self.assertEqual({u["id"] for u in pre[2]["detail"]}, {"id-a", "id-b", "id-c"})
         self.assertIn("undo", self.events()[-1]["detail"])
 
-    def test_a_kept_description_is_reported_even_when_keywords_were_written(self):
+    def test_a_replaced_description_is_in_the_real_runs_warnings(self):
         _, real = self.real()
-        self.assertEqual(real["exit_status"], 2)
         self.assertIn("another description", real["summary"])
+        self.assertTrue(any("B.MOV" in w for w in real["warnings"]))
 
-    def test_a_whitespace_only_description_is_not_overwritten(self):
+    def test_a_whitespace_only_description_is_replaced_with_a_warning(self):
         self.b.meta["Description"] = "   "
         self.write_plan(HEAD + "id-b\t\tNew\n")
         dry = self.run_tool()
-        self.assertEqual(dry["results"][0]["result"], "unchanged")
+        self.assertEqual(dry["results"][0]["description"], "replaced: the clip had another description")
+
+    def test_a_failed_snapshot_writes_nothing(self):
+        dry = self.run_tool()
+        self.resolve.pm.export_fails = True
+        with self.assertRaisesRegex(snapshot.SnapshotFailed, "nothing was written"):
+            self.run_tool(dry_run=False, plan_sha=dry["plan_sha"])
+        self.assertEqual(self.sets(), [])
 
     def test_a_plan_with_a_problem_never_reaches_resolve(self):
         self.write_plan(HEAD + "id-a\tx\tone\ttwo\n")

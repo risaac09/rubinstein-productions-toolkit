@@ -1,7 +1,8 @@
 """
 camera_sound against the shared fakes: each clip's own sound lands on A1 under its picture
 (same clip, source frames, record frame), the picture is left alone, a spilled second stream
-is reported and never deleted, and the refusals (not [auto], A1 not empty, no plan_sha).
+is reported and never deleted, the refusals (A1 not empty, no plan_sha), and a warning
+(not [auto]) instead of a refusal.
 
 Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
@@ -79,8 +80,11 @@ class TestCameraSound(Base):
         self.assertIn("no sound placed", real["problems"][0])
 
     def test_refusals(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\]"):
-            call("camera_sound", {"timeline": "Edit"}, self.resolve)
+        self.auto.name = "All"  # a timeline a person made: a warning, not a refusal
+        dry = call("camera_sound", {"timeline": "All"}, self.resolve)
+        self.assertIn("WARNING: 'All' is not an [auto] timeline", dry["summary"])
+        self.assertEqual(len(dry["warnings"]), 1)
+        self.auto.name = TL
         with self.assertRaisesRegex(workflows.Refused, "plan_sha"):
             call("camera_sound", {"timeline": TL, "dry_run": False}, self.resolve)
         stale = call("camera_sound", {"timeline": TL}, self.resolve)["plan_sha"]

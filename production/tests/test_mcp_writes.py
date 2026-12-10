@@ -301,7 +301,8 @@ class TestCut(Base):
 # test files, the hand-run live harness live_mcp_sandbox.py among them, are not scanned.
 
 # Never, in any scanned file: opening, creating, closing, importing, restoring, archiving,
-# saving or exporting a project is a human decision made in Resolve (api.py rule 2); starting
+# saving or exporting a project is a human decision made in Resolve (api.py rule 2; the one
+# save-and-export is the snapshot, in ALLOWED_DELETES below); starting
 # a render is the person's step; nothing is deleted; no eval or exec.
 FORBIDDEN = {"LoadProject", "CreateProject", "SaveProject", "StartRendering", "eval", "exec",
              "DeleteProject", "ImportProject", "CloseProject", "RestoreProject",
@@ -346,7 +347,11 @@ ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "D
                        ("q1", "q9", "q12", "_scratch_timeline", "s_q1", "s_q12", "s_r7"),
                        {"CloseProject", "CreateProject", "DeleteProject", "LoadProject",
                         "SaveProject", "StartRendering", "DeleteEffects",
-                        "DeleteFusionCompByName", "DeleteTimelines", "DeleteColorGroup"})}
+                        "DeleteFusionCompByName", "DeleteTimelines", "DeleteColorGroup"}),
+                   # The write guard's project snapshot (Isaac, 2026-12-10): a write that changes a
+                   # pool clip or a project setting exports the open project to a .drp first.
+                   # ExportProject writes the saved state, so it saves first. Inside project() only.
+                   "rpresolve/snapshot.py": (("project",), {"SaveProject", "ExportProject"})}
 
 
 def allowed_lines(path, funcs):

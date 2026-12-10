@@ -47,6 +47,7 @@
 #   RP_PIPELINE_CONFIG           rpresolve project                 none (paths on the command line)         you keep the landing, work, sheets and indexer settings in a JSON file.
 #   RPRESOLVE_MCP_OUT            Resolve MCP server                ~/Library/Caches/rpresolve/mcp            tool output needs another folder.
 #   RPRESOLVE_MCP_JOURNAL        Resolve MCP server                ~/Library/Logs/rpresolve-mcp/writes.jsonl the write journal needs another file.
+#   RPRESOLVE_MCP_SNAPSHOTS      Resolve MCP server                snapshots/ beside the write journal       project snapshots (.drp) need another folder; never iCloud.
 #   RPRESOLVE_MCP_NO_RESOLVE     Resolve MCP session               unset                                     tests: 1 makes every Resolve connect fail.
 #   RPRESOLVE_SETTINGS_GUARD     rpresolve settingsguard           off                                       you want new-timeline settings reported: on, 1, yes or true.
 #   VERTCUT_PYTHON               tools/vertcut/vertcut             ~/.venvs/rp-tools/bin/python              the Python with Pillow is another one.

@@ -8,15 +8,24 @@ SetCurrentFolder, ...) that the fake does not implement. The setters the
 write tools need are implemented, and record themselves in CALLS too.
 """
 
+import atexit
 import contextlib
 import copy
 import itertools
 import json
 import os
+import shutil
+import tempfile
 from unittest import mock
 
 
 CALLS = []
+
+# Project snapshots (rpresolve.snapshot) go to a scratch folder for the whole test run, never
+# beside the real write journal.
+if not os.environ.get("RPRESOLVE_MCP_SNAPSHOTS"):
+    os.environ["RPRESOLVE_MCP_SNAPSHOTS"] = tempfile.mkdtemp(prefix="rp-snapshots-")
+    atexit.register(shutil.rmtree, os.environ["RPRESOLVE_MCP_SNAPSHOTS"], True)
 MUTATING_PREFIXES = ("Set", "Open", "Load", "Create", "Delete", "Add", "Import", "Append",
                      "Start", "Stop", "Save", "Close", "Duplicate", "Apply", "Insert",
                      "Move", "Relink", "Export", "Refresh", "Clear", "Replace")
@@ -656,8 +665,23 @@ class Project(Fake):
 class ProjectManager(Fake):
     def __init__(self, project):
         self.project = project
+        self.save_fails = False  # SaveProject answers False
+        self.export_fails = False  # ExportProject answers False and writes nothing
 
     def GetCurrentProject(self): return self.project
+
+    def SaveProject(self):
+        _log(self, "SaveProject")
+        return not self.save_fails
+
+    def ExportProject(self, name, path, with_stills_and_luts=True):
+        # Resolve 21.2.1 stub: ExportProject(projectName, filePath, withStillsAndLUTs=True) -> bool.
+        _log(self, "ExportProject", name, path)
+        if self.export_fails or name != self.project.GetName():
+            return False
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"project": name, "timelines": [t.GetName() for t in self.project.timelines]}, f)
+        return True
 
 
 class Resolve(Fake):

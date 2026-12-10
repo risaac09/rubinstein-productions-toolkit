@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
-from rpresolve import api, clipline, colormgmt, workflows  # noqa: E402
+from rpresolve import api, clipline, colormgmt, snapshot, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import ToolContext  # noqa: E402
 
@@ -101,15 +101,20 @@ class TestSetColorManagement(Base):
         self.assertEqual(real["applied"], [{"key": "colorScienceMode", "was": "davinciYRGB",
                                             "now": "davinciYRGBColorManagedv2"}])
         self.assertEqual(project.settings["colorScienceMode"], "davinciYRGBColorManagedv2")
-        self.assertEqual([e["event"] for e in self.journal()], ["started", "finished"])
-        self.assertEqual(self.journal()[1]["status"], "ok")
-        self.assertEqual(self.journal()[1]["detail"]["applied"], real["applied"])
+        self.assertEqual([e["event"] for e in self.journal()], ["started", "snapshot", "finished"])
+        self.assertEqual(self.journal()[2]["status"], "ok")
+        self.assertEqual(self.journal()[2]["detail"]["applied"], real["applied"])
+        (snap,) = real["snapshot"]
+        self.assertEqual(self.journal()[1]["detail"], snap)
+        self.assertTrue(snap["path"].endswith(".drp") and os.path.isfile(snap["path"]))
+        self.assertIn("SNAPSHOT taken first: project exported to", real["summary"])
 
-    def test_it_never_creates_loads_or_saves_a_project(self):
+    def test_it_never_creates_or_loads_a_project_and_saves_only_to_export_its_snapshot(self):
         project, resolve = self.fresh()
         run_twice("set_color_management", {}, resolve)
-        names = {c[1] for c in rf.CALLS}
-        self.assertTrue(names <= {"SetSetting"}, names)
+        names = [c[1] for c in rf.CALLS]
+        self.assertTrue(set(names) <= {"SetSetting", "SaveProject", "ExportProject"}, names)
+        self.assertLess(names.index("ExportProject"), names.index("SetSetting"))
 
     def test_an_already_managed_project_is_left_alone_even_with_work_in_it(self):
         project, resolve = self.fresh(mode="davinciYRGBColorManagedv2")
@@ -123,7 +128,7 @@ class TestSetColorManagement(Base):
         self.assertEqual(real["applied"], [])
         self.assertEqual(self.calls("SetSetting"), [])
 
-    def test_a_project_with_a_timeline_or_a_clip_is_refused_and_nothing_is_written(self):
+    def test_a_project_with_a_timeline_or_a_clip_is_a_warning_and_the_dry_run_writes_nothing(self):
         for what in ("timeline", "clip", "both"):
             with self.subTest(what):
                 rf.CALLS.clear()
@@ -132,11 +137,24 @@ class TestSetColorManagement(Base):
                     project.add(rf.Timeline("Edit", "tl-1"))
                 if what in ("clip", "both"):
                     project.pool.root.subs[0].clips.append(video("A.MOV", "c-1"))
-                with self.assertRaises(workflows.Refused) as cm:
-                    call("set_color_management", {}, resolve)
-                self.assertIn("not a fresh project", str(cm.exception))
+                dry = call("set_color_management", {}, resolve)
+                self.assertTrue(dry["summary"].startswith(
+                    "WARNING: 'RP Automation Sandbox' is not a fresh project"), dry["summary"])
+                self.assertIn("not a fresh project", dry["warnings"][-1])
                 self.assertEqual(project.settings["colorScienceMode"], "davinciYRGB")
-                self.assertEqual(self.calls("SetSetting"), [])
+                self.assertEqual(rf.mutating_calls(), [])
+
+    def test_a_failed_snapshot_stops_the_write(self):
+        project, resolve = self.fresh()
+        project.add(rf.Timeline("Edit", "tl-1"))
+        dry = call("set_color_management", {}, resolve)
+        resolve.pm.export_fails = True
+        with self.assertRaisesRegex(snapshot.SnapshotFailed, "ExportProject .* failed; nothing was written"):
+            call("set_color_management", {"dry_run": False, "plan_sha": dry["plan_sha"]}, resolve)
+        self.assertEqual(self.calls("SetSetting"), [])
+        self.assertEqual(project.settings["colorScienceMode"], "davinciYRGB")
+        self.assertEqual([e["event"] for e in self.journal()], ["started", "finished"])
+        self.assertEqual(self.journal()[1]["status"], "error")
 
     def test_empty_bins_do_not_count_against_a_fresh_project(self):
         project, resolve = self.fresh()
@@ -164,7 +182,7 @@ class TestSetColorManagement(Base):
         self.assertIn("modal dialog", real["failed"]["problem"])
         self.assertIn("FAILED", real["summary"])
         self.assertIn("Nothing is rolled back", real["summary"])
-        self.assertEqual(self.journal()[1]["status"], "failed")
+        self.assertEqual(self.journal()[-1]["status"], "failed")
 
     def test_the_wrong_project_is_refused(self):
         project, resolve = self.fresh()
@@ -535,10 +553,10 @@ class TestManagedDwgPreset(Base):
         self.assertEqual(project.settings["colorSpaceTimeline"], "DaVinci WG/Intermediate")
         self.assertEqual(project.settings["colorSpaceOutput"], "Rec.709 Gamma 2.4")
 
-    def test_a_project_with_work_is_still_refused(self):
+    def test_a_project_with_work_is_warned(self):
         project = rf.Project(root=rf.Folder("Master", subs=[rf.Folder("Source")]))
         project.settings["colorScienceMode"] = "davinciYRGBColorManagedv2"
         project.add(rf.Timeline("Edit", "tl-1"))
         resolve = rf.Resolve(project, page="media")
-        with self.assertRaisesRegex(Exception, "not a fresh project"):
-            call("set_color_management", {"preset": "managed-dwg"}, resolve)
+        dry = call("set_color_management", {"preset": "managed-dwg"}, resolve)
+        self.assertIn("WARNING: 'RP Automation Sandbox' is not a fresh project", dry["summary"])

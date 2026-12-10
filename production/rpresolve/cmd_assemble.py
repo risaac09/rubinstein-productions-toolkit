@@ -62,7 +62,7 @@ from rpresolve import delivercheck as dc
 from rpresolve import musicbed, transitions
 from rpresolve import squeeze as rpsqueeze
 from rpresolve import paths as rppaths
-from rpresolve import windowplate
+from rpresolve import snapshot, windowplate
 from rpresolve.workflows import AUTO, Refused, _check, check_exclude, plan_sha
 
 NAME = "assemble"
@@ -148,11 +148,12 @@ def plan(manifest, exclude=None):
     except rpsqueeze.SqueezeError as e:
         raise Refused(str(e))
     # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: only
-    # from a person's record, and never on a BRAW file, which Resolve desqueezes by its own tag.
+    # from a person's record. A BRAW file is written with a warning (desqueeze_plan): Resolve
+    # desqueezes it by its own tag, so a PAR as well may squeeze it twice.
     # A factor below 1 is a squeeze in the height. The clip's pixel aspect ratio has no setting
     # for that, so it is never written; each item of that source takes Zoom X = factor instead.
     squeeze = [{"path": p, "factor": f, "where": where,
-                "set": f > 1 and where == "record" and not p.lower().endswith(".braw")}
+                "set": f > 1 and where == "record"}
                for p, (f, where) in wide.items() if f and f != 1]
     for row in spans:
         f = wide[row["path"]][0]
@@ -492,7 +493,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
            "plan_sha": sha, "ledger": report,
            "dry_run": dry_run,
            "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
-           "ui_restore_problems": [], "exit_status": 0}
+           "ui_restore_problems": [], "exit_status": 0,
+           "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]}
     if dry_run:
         return out
     ledgercheck.refuse_unless_overridden(report)
@@ -500,6 +502,9 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
         raise Refused("the plan changed since the dry run (the manifest, the name, the "
                       "project's frame rate or a source's colour differ); run the dry run "
                       "again and review it")
+    # A PAR written on a clip that was in the pool before this run changes a person's clip.
+    if any(r["action"] != "already" and r["current"] is not None for r in desqueeze):
+        snapshot.project(pm, project)
     if bed:
         out["bed"]["result"] = _bake(bed)
         if music_lvl:
@@ -723,9 +728,10 @@ def par_text(factor):
 
 def desqueeze_plan(root, p):
     """One row per source this run sets a pixel aspect ratio on: {path, factor, par, current,
-    action}. current is what the clip in the 'methods [auto]' bin reads now (None when the
-    run will import it); action 'set' (square, or not imported yet), 'already' (holds the
-    wanted value) or 'left' (holds another non-square value: reported, never changed)."""
+    action, warning}. current is what the clip in the 'methods [auto]' bin reads now (None
+    when the run will import it); action 'set' (square, or not imported yet), 'already'
+    (holds the wanted value) or 'replace' (holds another non-square value, replaced with a
+    warning). A BRAW file is set with a warning too."""
     folder = _bin(None, root, make=False)
     in_bin = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []} if folder else {}
     rows = []
@@ -735,25 +741,32 @@ def desqueeze_plan(root, p):
         clip = in_bin.get(r["path"])
         now = str(clip.GetClipProperty(PAR) or "") if clip else None
         want = par_text(r["factor"])
+        action = "already" if now == want else "set" if now in (None, "", SQUARE) else "replace"
+        base = os.path.basename(r["path"])
+        warn = [f"{base} reads Pixel Aspect Ratio '{now}'; it is replaced by {want}"
+                ] if action == "replace" else []
+        if action != "already" and r["path"].lower().endswith(".braw"):
+            warn.append(f"{base} is a BRAW file, which Resolve desqueezes by its own tag; a PAR "
+                        "of " + want + " as well may squeeze it twice")
         rows.append({"path": r["path"], "factor": r["factor"], "par": want, "current": now,
-                     "action": "already" if now == want else
-                     "set" if now in (None, "", SQUARE) else "left"})
+                     "action": action, "warning": "; ".join(warn) or None})
     return rows
 
 
 def _desqueeze(out, have):
     """Before the timeline exists: set each planned clip's PAR through the checked write. A
-    clip already holding another non-square value is a problem and is not written."""
+    clip whose non-square value is not the one planned (it changed since the dry run) is a
+    problem and is not written."""
     for row in out["desqueeze"]:
         clip, base = have[row["path"]], os.path.basename(row["path"])
         now = str(clip.GetClipProperty(PAR) or "")  # the plan may be older than the pool
-        row["current"] = now
+        planned, row["current"] = row["current"], now
         if now == row["par"]:
             row["result"] = "already"
-        elif now not in ("", SQUARE):
+        elif now not in ("", SQUARE) and now != planned:
             row["result"] = f"left: reads '{now}'"
-            out["problems"].append(f"pixel aspect ratio: {base} reads '{now}', the card record "
-                                   f"says {row['par']}x; left as it is, set it in Clip Attributes")
+            out["problems"].append(f"pixel aspect ratio: {base} reads '{now}', not the '{planned}' "
+                                   "the dry run saw; left as it is, dry run again")
         else:
             try:
                 row["current"] = api.set_clip_property_checked(clip, PAR, row["par"])
