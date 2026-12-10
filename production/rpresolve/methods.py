@@ -30,7 +30,7 @@ METHOD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
                           "edit-methods")
 LOOK_DIR = os.path.join(os.path.dirname(METHOD_DIR), "lutlab-looks")
 FITS = ("travel", "event", "outdoor", "people", "food", "night", "motion", "portrait", "nature")
-ASPECTS = ("16:9", "9:16")
+ASPECTS = ("16:9", "9:16", "2.39:1")
 ROLES = ("establishing", "hero", "figure", "face", "group", "detail", "movement", "place", "closer")
 MOVES = ("push-in", "static", "tilt-up", "pan", "handheld", "forward")
 TRANSITIONS = ("cut", "dissolve", "dip", "wipe")

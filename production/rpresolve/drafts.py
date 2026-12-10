@@ -80,7 +80,7 @@ from . import squeeze as rpsqueeze
 from . import paths as rppaths
 
 LUT_ROOT = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT/lutlab"
-SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
+SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "2.39:1": (1280, 536)}  # 536: 2.388, the even height nearest 2.39
 DRAWN = {"zoom-push", "crop-window", "dip-to-black", "exposure-flash", "text-word",
          "person-matte-text", "scale-window", "retime", "reframe-pan"}
 WINDOW_DRIFT = "the window stays centred where the macro's centre drifts about 0.05"
