@@ -1612,16 +1612,33 @@ class TestDesqueeze(Base):
         self.assertEqual(self.clip(self.two).props["PAR"], "1.5")
         self.assertEqual(self.clip(self.one).props["PAR"], "Square")  # spherical: untouched
 
-    def test_a_clip_holding_another_non_square_value_is_reported_and_left(self):
+    def test_a_clip_holding_another_non_square_value_is_replaced_with_a_warning_and_a_snapshot(self):
         first = self.go(dry_run=False, expect_sha=self.go()["plan_sha"])
         self.assertEqual(first["problems"], [])
+        self.assertEqual(first["policy_warnings"], [])
+        self.assertFalse([c for c in rf.CALLS if c[1] == "ExportProject"])  # imported by the run
         self.clip(self.two).props["PAR"] = "2"
         self.project.timelines.pop()  # build again under a new name
-        r = self.go(name="Again [auto]", dry_run=False,
-                    expect_sha=self.go(name="Again [auto]")["plan_sha"])
-        self.assertEqual(r["desqueeze"][0]["action"], "left")
-        self.assertEqual(self.clip(self.two).props["PAR"], "2")
-        self.assertTrue(any("pixel aspect ratio" in x for x in r["problems"]), r["problems"])
+        dry = self.go(name="Again [auto]")
+        self.assertEqual(dry["desqueeze"][0]["action"], "replace")
+        self.assertEqual(dry["policy_warnings"], ["two.mov reads Pixel Aspect Ratio '2'; it is "
+                                                  "replaced by 1.5"])
+        r = self.go(name="Again [auto]", dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual((r["desqueeze"][0]["result"], r["problems"]), ("set", []))
+        self.assertEqual(self.clip(self.two).props["PAR"], "1.5")
+        names = [c[1] for c in rf.CALLS]
+        self.assertLess(names.index("ExportProject"), len(names) - names[::-1].index("SetClipProperty"))
+
+    def test_a_value_that_changed_since_the_dry_run_is_left(self):
+        self.go(dry_run=False, expect_sha=self.go()["plan_sha"])
+        self.clip(self.two).props["PAR"] = "2"
+        self.project.timelines.pop()
+        dry = self.go(name="Again [auto]")
+        self.clip(self.two).props["PAR"] = "1.33"  # a person changed it after the plan
+        with mock.patch.object(a, "desqueeze_plan", lambda root, p: dry["desqueeze"]):
+            r = self.go(name="Again [auto]", dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertTrue(r["desqueeze"][0]["result"].startswith("left"), r["desqueeze"])
+        self.assertEqual(self.clip(self.two).props["PAR"], "1.33")
 
     def test_a_clip_that_already_holds_the_factor_is_not_written(self):
         self.go(dry_run=False, expect_sha=self.go()["plan_sha"])
@@ -1636,7 +1653,7 @@ class TestDesqueeze(Base):
             r = self.go(dry_run=False, expect_sha=self.go()["plan_sha"])
         self.assertTrue(any("PAR" in x for x in r["problems"]), r["problems"])
 
-    def test_a_braw_file_is_never_written(self):
+    def test_a_braw_file_with_only_its_own_tag_is_not_written(self):
         braw = os.path.join(os.path.dirname(self.one), "three.braw")
         Path(braw).write_bytes(b"x")
         self.manifest["sources"].append({"id": "s3", "path": braw})
@@ -1647,6 +1664,19 @@ class TestDesqueeze(Base):
             p = a.plan(self.manifest)
         row = next(r for r in p["squeeze"] if r["path"] == braw)
         self.assertEqual((row["where"], row["set"]), ("file tag", False))
+
+    def test_a_braw_file_a_person_recorded_is_set_with_a_warning(self):
+        braw = os.path.join(os.path.dirname(self.one), "three.braw")
+        Path(braw).write_bytes(b"x")
+        self.manifest["sources"].append({"id": "s3", "path": braw})
+        self.manifest["clips"][0]["spans"].append({"source": "s3", "in": 1.0, "out": 1.5})
+        Path(os.path.dirname(self.one), "squeeze.json").write_text(
+            json.dumps({"default": 1, "clips": {"two.mov": 1.5, "three.braw": 1.5}}))
+        row = next(r for r in a.plan(self.manifest)["squeeze"] if r["path"] == braw)
+        self.assertEqual((row["where"], row["set"]), ("record", True))
+        warn = [w for w in self.go()["policy_warnings"] if "three.braw" in w]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("BRAW file", warn[0])
 
     def test_the_plan_hash_follows_the_pixel_aspect_ratio_rows(self):
         before = self.go()["plan_sha"]

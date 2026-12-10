@@ -219,7 +219,8 @@ colour management set on a fresh project, grade onto `[auto]` timelines,
 auto captions on `[auto]` timelines, queue a render without starting it,
 stack dual-system sound on a new `[auto]` timeline, camera sound under the picture of an `[auto]` timeline, trim-review markers on
 `[auto]` timelines, Fusion effects onto `[auto]` timeline items, and stabilize,
-reframe-apply and transform-apply on `[auto]` timelines), and
+reframe-apply and transform-apply on `[auto]` timelines; a write onto another timeline, a
+pool clip or a project setting warns in its dry run and takes a snapshot first), and
 one repair, relink, which points an offline clip at a
 file that verifies as the same take. Each write is shown as a plan before it runs. It is the only
 code that writes to Resolve.

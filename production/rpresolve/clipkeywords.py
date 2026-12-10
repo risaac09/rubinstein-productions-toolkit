@@ -11,13 +11,15 @@ reports. Not run against a live Resolve: the metadata keys "Keywords" and
 as one comma-separated string (both unverified).
 
 The write is narrow: keywords are appended after the text already there (never
-removed, reordered or rewritten), and the description is set only where the
-clip's is empty. Each write is read back.
+removed, reordered or rewritten). The description is set where the clip's is
+empty; another description is replaced with a warning, and only while it still
+reads as it did at plan time. A real run that writes exports the project as a
+.drp first (snapshot.project). Each write is read back.
 """
 
 import os
 
-from . import api
+from . import api, snapshot
 from .workflows import Refused, _check, _walk_bins, plan_sha
 
 COLUMNS = ("clip_id", "keywords", "description")
@@ -125,7 +127,8 @@ def clip_keywords(resolve, project_name, rows, dry_run=True, project_id=None, ch
     """Plan, and unless dry_run write, keywords and descriptions onto pool clips of
     the open project. Returns {project, dry_run, plan_sha, results, counts, problems,
     exit_status}: 0 all written or already there, 2 some row reported and left alone
-    (not found, ambiguous, offline, another description), 1 any write failed."""
+    (not found, ambiguous, offline), 1 any write failed. A description that replaces
+    another is listed in policy_warnings."""
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, root = api.media_pool_root(project)
     clips = [c for _, c in _walk_bins(root)]
@@ -167,7 +170,7 @@ def clip_keywords(resolve, project_name, rows, dry_run=True, project_id=None, ch
                 elif r["description"] and desc == r["description"]:
                     e["description"] = "already the same"
                 elif r["description"]:
-                    e["description"] = "kept: the clip has another description"
+                    e["description"], e["set_desc"] = "replaced: the clip had another description", True
                 e["before"] = [kw, desc]
                 if not e["keywords_added"] and not e["set_desc"]:
                     e["result"] = "unchanged"
@@ -184,13 +187,19 @@ def clip_keywords(resolve, project_name, rows, dry_run=True, project_id=None, ch
                      e.get("before")] for e in plan])
     undo = [{"clip": e["clip"], "id": e["id"], "name": e["name"], "keywords_before": e["before"][0],
              "description_before": e["before"][1], "wrote": []} for e in plan if e["result"] == "planned"]
+    replaced = [e["name"] for e in plan if e["description"].startswith("replaced")]
     out = {"undo": undo, "project": {"name": pin.name, "id": pin.unique_id}, "dry_run": dry_run, "plan_sha": sha,
-           "problems": [], "keywords_written": []}
+           "problems": [], "keywords_written": [],
+           "policy_warnings": [f"{len(replaced)} clip(s) have another description, which this "
+                               "replaces (the undo record keeps it): " + ", ".join(replaced[:10])]
+           if replaced else []}
     if not dry_run:
         if expect_sha != sha:
             raise Refused("the plan changed since the dry run (the pool's metadata or the plan "
                           "differ); run the dry run again and review it")
         check = _check(pin, pm, check_cancel)
+        if undo:
+            snapshot.project(pm, project)
         if before_write:
             before_write(undo)  # the prior values are on record before the first change
         wrote = {u["id"]: u["wrote"] for u in undo}
@@ -219,8 +228,7 @@ def clip_keywords(resolve, project_name, rows, dry_run=True, project_id=None, ch
         counts[k] = counts.get(k, 0) + 1
     out["counts"] = counts
     failed = any(e["result"].startswith("FAILED") for e in plan)
-    left = any(e["result"] in ("not found", "ambiguous", "offline", "refused")
-               or e["description"].startswith("kept") for e in plan)
+    left = any(e["result"] in ("not found", "ambiguous", "offline", "refused") for e in plan)
     out["exit_status"] = 1 if failed else (2 if left else 0)
     return out
 
@@ -228,7 +236,8 @@ def clip_keywords(resolve, project_name, rows, dry_run=True, project_id=None, ch
 def _write_one(clip, e, wrote=None):
     """Write one clip's keywords and description, read each back: 'written' or 'FAILED: ...'.
     Works from the clip as it is now: keywords are appended to what is there, and a
-    description is set only if it is still empty. `wrote` collects the fields changed."""
+    description is set only if it still reads as at plan time (empty, or the one it
+    replaces). `wrote` collects the fields changed."""
     wrote = [] if wrote is None else wrote
     live = clip.GetMetadata() or {}
     new_kw, added = merge_keywords(live.get("Keywords") or "", e["kw"])
@@ -239,7 +248,7 @@ def _write_one(clip, e, wrote=None):
         got = clip.GetMetadata("Keywords") or ""
         if sorted(_norm(t) for t in _tokens(got)) != sorted(_norm(t) for t in _tokens(new_kw)):
             return f"FAILED: Keywords was written, then read '{got}'"
-    if e["set_desc"] and not (live.get("Description") or ""):
+    if e["set_desc"] and (live.get("Description") or "") == e.get("before", ["", ""])[1]:
         if not clip.SetMetadata("Description", e["desc"]):
             return "FAILED: Keywords was written but SetMetadata('Description') returned false" if wrote \
                 else "FAILED: SetMetadata('Description') returned false"

@@ -214,10 +214,10 @@ class TestApplyEffect(Base):
     def added(self):
         return [c for c in rf.CALLS if c[1] == "AddFusionComp"]
 
-    def test_only_auto_timelines(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\]"):
-            self.fx(timeline="Edit")
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\]"):
+    def test_a_timeline_a_person_made_is_a_warning_and_a_stale_sha_still_writes_nothing(self):
+        dry = self.fx(timeline="Edit")
+        self.assertIn("WARNING: 'Edit' is not an [auto] timeline", dry["summary"])
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
             self.fx(timeline="Edit", dry_run=False, plan_sha="0" * 64)
         self.assertEqual(self.added(), [])
         self.assertEqual(rf.mutating_calls(), [])

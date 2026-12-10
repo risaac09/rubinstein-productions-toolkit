@@ -20,7 +20,8 @@ import os
 import re
 
 from rpresolve import api, cli, deliver, ledgercheck
-from rpresolve.workflows import AUTO, Refused, _wanted_items, plan_sha
+from rpresolve import snapshot
+from rpresolve.workflows import Refused, _wanted_items, plan_sha
 
 NAME = "effect"
 HELP = "Offline: list the Fusion macros apply_effect applies and check that each parses"
@@ -656,9 +657,7 @@ def apply_effect(resolve, project_name, timeline, effect, track=1, items=None, d
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Effects go only onto timelines "
-                      "these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the effect")
     tracks = int(tl.GetTrackCount("video") or 0)
     if not 1 <= track <= tracks:
         raise Refused(f"'{tl_name}' has {tracks} video track(s).")
@@ -741,13 +740,15 @@ def apply_effect(resolve, project_name, timeline, effect, track=1, items=None, d
                                  "out": wiring(effect, params)["out"]}},
            "params": params, "targets": targets, "refused": refused,
            "skipped": skipped, "results": [], "plan_sha": sha,
-           "ledger": report, "dry_run": dry_run, "exit_status": 0}
+           "ledger": report, "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
     if dry_run:
         return out
     ledgercheck.refuse_unless_overridden(report)
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (the items, their comps or the "
                       "macro differ); run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     try:
         _apply_all(out, targets, all_items, parsed, effect, comp_name, pm, pin, check_cancel,
                    params, resolve, tl)

@@ -5,10 +5,15 @@ deliver_captions, which adds a file beside a render.
 The rules every write tool keeps:
 - The call names the project (project, and project_id when known); the
   open project must match, and is re-checked before every change.
-- Additive only: nothing that already exists is modified. There are two exceptions:
-  set_color_management, only on a fresh project (no timeline, no clip), and relink,
-  which points a clip that is offline at plan time at a file that verifies as the
-  same take (never an online clip, never on a name alone).
+- Warn and snapshot, never refuse for policy alone (decision of 2026-12-10). A
+  write that reaches past what these tools made (a timeline not ending
+  ' [auto]', a project that is not fresh, a clip's other description or pixel
+  aspect ratio, an online clip with relink's online) returns its cases as
+  policy_warnings, which _go puts into warnings and at the head of the summary.
+  A real run first takes a snapshot (rpresolve.snapshot): a copy of the
+  timeline, or a .drp of the project for pool-clip and project writes. A
+  failed snapshot stops the write; each one is journalled before the write
+  goes on and named in the result. Input and integrity checks stay refusals.
 - dry_run defaults to true and returns a plan_sha. A real run must pass
   that plan_sha, and is refused when the plan has changed since.
 - Every run holds the cross-process lock; a real run is journalled
@@ -31,6 +36,7 @@ from .. import ingest as rpingest
 from .. import clipkeywords
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
+from .. import snapshot
 from .registry import WRITE, Tool
 
 DESTRUCTIVE = {**WRITE, "destructiveHint": True}
@@ -66,25 +72,51 @@ def _journalled(tool, args, run, wid_box=None):
     wid = journal.start(tool, project, record)
     if wid_box is not None:
         wid_box.append(wid)
+    taken = []
+
+    def on_snapshot(rec):  # journalled before the write goes on; a failed line stops it
+        journal.note(wid, tool, "snapshot", rec)
+        taken.append(rec)
+
     try:
-        result = run()
+        with snapshot.recording(on_snapshot):
+            result = run()
     except BaseException as e:
         done = {k: getattr(e, k) for k in ("relinked", "stabilized", "effects_added", "keywords_written", "undo")
                 if getattr(e, k, None)}
+        if taken:
+            done["snapshot"] = taken
         warn = journal.finish(wid, tool, "error", f"{type(e).__name__}: {e}", done or None)
         if warn:
             e.args = (f"{e} ({warn})",) + e.args[1:]
         raise
+    if taken:
+        result["snapshot"] = taken
+        result["summary"] = (result.get("summary") or "") + "; SNAPSHOT taken first: " + "; ".join(
+            f"timeline '{t['name']}' (id {t['unique_id']})" if t["kind"] == "timeline"
+            else f"project exported to {t['path']}" for t in taken)
     status = {0: "ok", 2: "needs_review"}.get(result.get("exit_status"), "failed")
     warn = journal.finish(wid, tool, status, result.get("summary"),
                           {k: result.get(k) for k in ("counts", "would_create", "created",
                                                       "applied", "left_behind", "plan_sha",
-                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "undo")
+                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "undo",
+                                                      "snapshot", "warnings")
                            if k in result})
     result["journal"] = {"id": wid, "path": journal.path()}
     if warn:
         result["journal"]["warning"] = warn
     return result
+
+
+def _go(tool, args, run, wid_box=None):
+    """A dry run, or a journalled real run, with its policy warnings made loud: each goes
+    into the result's warnings and leads the summary."""
+    r = run() if args["dry_run"] else _journalled(tool, args, run, wid_box)
+    policy = r.pop("policy_warnings", None) or []
+    if policy:
+        r["warnings"] = list(r.get("warnings") or []) + policy
+        r["summary"] = " ".join(f"WARNING: {w}." for w in policy) + " " + (r.get("summary") or "")
+    return r
 
 
 # ---------------------------------------------------------------------------
@@ -104,7 +136,7 @@ def ingest(args, ctx):
             check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha")))
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = run() if args["dry_run"] else _journalled("ingest", args, run)
+        r = _go("ingest", args, run)
     r["missing"] = missing
     if not args["dry_run"]:  # the proxies outlive this call; link_proxies attaches them
         r["proxies"] = rpproxies.start(args["project"], [
@@ -191,7 +223,7 @@ def cut(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("cut", args, run)
+        return _go("cut", args, run)
 
 
 def _unreframed(names):
@@ -259,7 +291,7 @@ def duplicate_timeline_auto(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("duplicate_timeline_auto", args, run)
+        return _go("duplicate_timeline_auto", args, run)
 
 
 def set_current_timeline(args, ctx):
@@ -285,7 +317,7 @@ def set_current_timeline(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("set_current_timeline", args, run)
+        return _go("set_current_timeline", args, run)
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +352,7 @@ def set_color_management(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("set_color_management", args, run)
+        return _go("set_color_management", args, run)
 
 
 def timeline_from_clips(args, ctx):
@@ -351,7 +383,7 @@ def timeline_from_clips(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = run() if args["dry_run"] else _journalled("timeline_from_clips", args, run)
+        r = _go("timeline_from_clips", args, run)
     page = _page(r["plan"], args)
     r["plan"] = page.pop("rows")
     r.update(page)
@@ -394,7 +426,7 @@ def import_timeline(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = run() if args["dry_run"] else _journalled("import_timeline", args, run)
+        r = _go("import_timeline", args, run)
     page = _page(r["events"], args)
     r["events"] = page.pop("rows")
     r.update(page)
@@ -429,7 +461,7 @@ def apply_grade(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("apply_grade", args, run)
+        return _go("apply_grade", args, run)
 
 
 def reframe_apply(args, ctx):
@@ -463,7 +495,7 @@ def reframe_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("reframe_apply", args, run)
+        return _go("reframe_apply", args, run)
 
 
 def transform_apply(args, ctx):
@@ -493,7 +525,7 @@ def transform_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("transform_apply", args, run)
+        return _go("transform_apply", args, run)
 
 
 def stabilize(args, ctx):
@@ -531,7 +563,7 @@ def stabilize(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("stabilize", args, run)
+        return _go("stabilize", args, run)
 
 
 def camera_sound(args, ctx):
@@ -557,7 +589,7 @@ def camera_sound(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("camera_sound", args, run)
+        return _go("camera_sound", args, run)
 
 
 def _skipped_note(r):
@@ -595,7 +627,7 @@ def apply_effect(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("apply_effect", args, run)
+        return _go("apply_effect", args, run)
 
 
 def _colour_line(r):
@@ -617,7 +649,7 @@ def _colour_line(r):
 def _squeeze_line(r):
     """What the pixel aspect ratio and shape rows of an assemble_timeline result say."""
     bits = []
-    todo = [x for x in r["desqueeze"] if x["action"] == "set"]
+    todo = [x for x in r["desqueeze"] if x["action"] in ("set", "replace")]
     if r["dry_run"] and todo:
         bits.append(f"would set Pixel Aspect Ratio on {len(todo)} clip(s) from the card record")
     elif r["desqueeze"] and not r["dry_run"]:
@@ -697,7 +729,7 @@ def assemble_timeline(args, ctx):
         return cmd_assemble.compact(r)
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("assemble_timeline", args, run)
+        return _go("assemble_timeline", args, run)
 
 
 def vertical_apply(args, ctx):
@@ -742,7 +774,7 @@ def vertical_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("vertical_apply", args, run)
+        return _go("vertical_apply", args, run)
 
 
 def queue_render(args, ctx):
@@ -793,7 +825,7 @@ def queue_render(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("queue_render", args, run)
+        return _go("queue_render", args, run)
 
 
 # ---------------------------------------------------------------------------
@@ -834,7 +866,7 @@ def create_captions(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("create_captions", args, run)
+        return _go("create_captions", args, run)
 
 
 def deliver_captions(args, ctx):
@@ -866,7 +898,7 @@ def deliver_captions(args, ctx):
         r["exit_status"] = 0
         return r
 
-    return run() if args["dry_run"] else _journalled("deliver_captions", args, run)
+    return _go("deliver_captions", args, run)
 
 
 def deliver_fix_loudness(args, ctx):
@@ -906,7 +938,7 @@ def deliver_fix_loudness(args, ctx):
                         "untouched. Listen before delivering: the ear check is the reviewer's.")
         return r
 
-    return run() if args["dry_run"] else _journalled("deliver_fix_loudness", args, run)
+    return _go("deliver_fix_loudness", args, run)
 
 
 def _fix_peak(args, ctx, dest, path, size):
@@ -941,7 +973,7 @@ def _fix_peak(args, ctx, dest, path, size):
                         "untouched. Listen before delivering: the ear check is the reviewer's.")
         return r
 
-    return run() if args["dry_run"] else _journalled("deliver_fix_loudness", args, run)
+    return _go("deliver_fix_loudness", args, run)
 
 
 # ---------------------------------------------------------------------------
@@ -1065,7 +1097,7 @@ def sync(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("sync", args, run)
+        return _go("sync", args, run)
 
 
 def trim_review_markers(args, ctx):
@@ -1117,7 +1149,7 @@ def trim_review_markers(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("trim_review_markers", args, run)
+        return _go("trim_review_markers", args, run)
 
 
 def link_proxies(args, ctx):
@@ -1132,7 +1164,7 @@ def link_proxies(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("link_proxies", args, run)
+        return _go("link_proxies", args, run)
 
 
 def relink(args, ctx):
@@ -1150,7 +1182,8 @@ def relink(args, ctx):
         r = workflows.relink(ctx.session.get(), args["project"], roots, folder=args.get("folder"),
                              dry_run=args["dry_run"], project_id=args.get("project_id"),
                              max_items=args.get("max_items"), check_cancel=ctx.check_cancel,
-                             expect_sha=args.get("plan_sha"), index=index)
+                             expect_sha=args.get("plan_sha"), index=index,
+                             online=args["online"])
         sc = r["status_counts"]
         offline = sum(sc.values())
         left = "; ".join(f"{n} {k}" for k, n in sorted(sc.items()) if k != "VERIFIED")
@@ -1158,13 +1191,15 @@ def relink(args, ctx):
         if r["dry_run"]:
             where = ", ".join(f"{v} ({n})" for v, n in sorted(r["offline_volumes"].items(),
                                                               key=lambda kv: -kv[1])[:5])
-            r["summary"] = (f"would relink {sc.get('VERIFIED', 0)} of {offline} offline clip(s) "
-                            f"({r['online']} online clip(s) are not touched){left}. Offline paths are "
+            r["summary"] = (f"would relink {sc.get('VERIFIED', 0)} of {offline} "
+                            f"{'clip(s) planned' if args['online'] else 'offline clip(s)'} "
+                            f"({r['online']} online clip(s), "
+                            f"{'planned too' if args['online'] else 'not touched'}){left}. Offline paths are "
                             f"under: {where or 'none'}; check that every share and drive you expect "
                             "is mounted, since an unmounted one reads as offline" + _how(r))
         else:
             c = r["counts"]
-            r["summary"] = (f"relinked {c.get('relinked', 0)} of {offline} offline clip(s), each "
+            r["summary"] = (f"relinked {c.get('relinked', 0)} of {offline} planned clip(s), each "
                             f"read back{left}"
                             + (f"; {c['FAILED']} FAILED" if c.get("FAILED") else "")
                             + (f"; {c['not attempted (max_items)']} not attempted (max_items): "
@@ -1175,7 +1210,7 @@ def relink(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = run() if args["dry_run"] else _journalled("relink", args, run)
+        r = _go("relink", args, run)
     page = _page(r.pop("results"), args)
     r["results"] = page.pop("rows")
     r.update(page)
@@ -1198,15 +1233,13 @@ def clip_keywords(args, ctx):
                                        before_write=lambda undo: journal.note(wid_box[0], "clip_keywords",
                                                                               "undo", undo))
         c = ", ".join(f"{n} {k}" for k, n in sorted(r["counts"].items()))
-        kept = sum(1 for x in r["results"] if x["description"].startswith("kept"))
         r["summary"] = (("would write: " if r["dry_run"] else "wrote, each read back: ") + c
-                        + (f"; {kept} clip(s) have another description, left alone" if kept else "")
                         + (f"; PROBLEMS: {'; '.join(r['problems'])}" if r["problems"] else "")
                         + _how(r))
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return run() if args["dry_run"] else _journalled("clip_keywords", args, run, wid_box)
+        return _go("clip_keywords", args, run, wid_box)
 
 
 # ---------------------------------------------------------------------------
@@ -1310,35 +1343,37 @@ def register(registry):
         duplicate_timeline_auto, title="Duplicate a timeline as [auto]", annotations=WRITE))
     registry.add(Tool(
         "set_current_timeline",
-        "Make an ' [auto]' timeline the project's current timeline, so frame-reading tools "
+        "Make a timeline the project's current timeline, so frame-reading tools "
         "(which render only the current timeline) can look at it, then read the current timeline "
         "back. Returns {previous, previous_unique_id, current}; pass the previous_unique_id (or "
-        "the name, if unique) as restore_to to put the operator's own timeline back. restore_to "
-        "is the one exception to [auto]-only: it accepts any timeline of the project, by name "
-        "or unique id. Changes nothing else: no "
+        "the name, if unique) as restore_to to put the operator's own timeline back. A timeline "
+        "not ending ' [auto]' gets a WARNING and no snapshot (nothing in it changes). restore_to "
+        "accepts any timeline of the project, by name or unique id. Changes nothing else: no "
         "page switch, no playhead move beyond what Resolve itself does. Give exactly one of "
         "timeline or restore_to. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string", "pattern": " \\[auto\\]$",
-                         "description": "Name of the ' [auto]' timeline to make current."},
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "Name of the timeline to make current (an ' [auto]' "
+                         "one, or another with a warning)."},
             "restore_to": {"type": "string", "minLength": 1,
                            "description": "Unique id or name of the timeline to put back (the "
                            "`previous_unique_id` or `previous` an earlier call returned); "
                            "any timeline of the project is accepted, [auto] or not."},
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
-        set_current_timeline, title="Make an [auto] timeline current", annotations=WRITE))
+        set_current_timeline, title="Make a timeline current", annotations=WRITE))
     registry.add(Tool(
         "set_color_management",
         "Set the colour-management Project Settings that `ingest` needs (preset 'managed': "
         "colorScienceMode davinciYRGBColorManagedv2; preset 'managed-dwg' also sets the timeline "
         "colour space DaVinci WG/Intermediate and the output Rec.709 Gamma 2.4, which the "
         "[RCM] look cubes assume) on the open project, each value read "
-        "back, then every key read again to catch one Resolve reset. Refuses unless the "
-        "project is fresh: no timelines and no clips in the media pool, because changing "
-        "colour science under existing work changes how it looks. Never creates, loads or "
-        "saves a project: a person makes the project in Resolve, then calls this. Dry run "
+        "back, then every key read again to catch one Resolve reset. A project that is not "
+        "fresh (it has timelines or clips in the media pool) gets a WARNING, because changing "
+        "colour science under existing work changes how it looks. A real run that changes "
+        "anything saves the project and exports a .drp snapshot first, and writes nothing if "
+        "that fails. Never creates or loads a project: a person makes it in Resolve. Dry run "
         "first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
@@ -1346,7 +1381,7 @@ def register(registry):
                        "description": "The settings to apply (rpresolve.colormgmt.PRESETS)."},
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
-        set_color_management, title="Set colour management on a fresh project",
+        set_color_management, title="Set colour management",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "timeline_from_clips",
@@ -1423,8 +1458,9 @@ def register(registry):
     registry.add(Tool(
         "apply_grade",
         "Apply a LUT (to one node) or a .drx grade still (with its {num_nodes, labels} "
-        "manifest beside it) to items on one video track of an ' [auto]' timeline only, and "
-        "read each back. Always refuses an item whose grade version is remote (shared with "
+        "manifest beside it) to items on one video track of a timeline, and "
+        "read each back. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. "
+        "Always refuses an item whose grade version is remote (shared with "
         "other timelines); refuses one whose graph is not default unless overwrite is true. After the real run it checks every item on other "
         "timelines that uses the same media, and reports any grade that changed there as a "
         "leak. Applying a .drx opens the Color page; the page and timeline are put back. Dry "
@@ -1462,7 +1498,7 @@ def register(registry):
     registry.add(Tool(
         "apply_effect",
         "Apply a Fusion macro from production/fusion-macros (effect: its id) to items on one "
-        "video track of an ' [auto]' timeline only: add a new Fusion comp named 'rp-fx "
+        "video track of a timeline (A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes): add a new Fusion comp named 'rp-fx "
         "<effect>' to each clip, build the macro's tools in it with their keyframes, wire them "
         "between MediaIn1 and MediaOut1, and read the comp back (tools, keyframes, no handle "
         "overshoot, wiring). Nothing existing changes: the comp is new, and an item that "
@@ -1565,7 +1601,9 @@ def register(registry):
         "last shot's camera sound, first stream, with that fade out and places the file on A1 "
         "in its place. The result's per-file lists "
         "are grouped: identical rows merge with a count and the file names. "
-        "Nothing existing changes. Refused: a name that exists or does not end ' [auto]', a "
+        "A clip already in the pool whose Pixel Aspect Ratio the run changes (another non-square "
+        "value, replaced with a WARNING; a BRAW file with a person's squeeze record, set with a "
+        "WARNING) makes the real run export a .drp snapshot first. Refused: a name that exists or does not end ' [auto]', a "
         "manifest whose fps is not the project's timeline rate, a missing file, a song that "
         "runs out before the bed does. A dissolve is "
         "added with AddTransition (Cross Dissolve, centred on the cut) and its length read "
@@ -1636,7 +1674,8 @@ def register(registry):
         "pivot of an 'rp-fx zoom-push' comp, the centre and size of an 'rp-fx text-word' "
         "comp and the word of an 'rp-fx person-matte-text' comp to the crop centre (its matte "
         "stays on the subject and is not moved), re-renders those comps and reads everything back. Refused, "
-        "writing nothing: a target not ending ' [auto]', crops.json not reviewed, an item "
+        "writing nothing: a target that does not exist and does not end ' [auto]' (one that "
+        "exists and does not gets a WARNING and is snapshotted first), crops.json not reviewed, an item "
         "count, name, file or zoom that differs from crops.json. On track 2 or above, a plate "
         "on the track below (an item that starts where montage item N starts and plays the file "
         "of item N - 1) gets item N - 1's crop, with its own zoom, so the outgoing shot does not "
@@ -1665,7 +1704,7 @@ def register(registry):
         "Set ZoomX, ZoomY, Pan and Tilt on video items of one track of an ' [auto]' timeline "
         "from a framing plan (reframe_plan with items), and read each back. Each item takes "
         "the plan entry for its file; the props are computed for this timeline's size and "
-        "input scaling, which must be the plan's. Refused: a timeline not ending ' [auto]', "
+        "input scaling, which must be the plan's. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. Refused: "
         "an item with its own Scaling, a clip of another resolution than planned, an entry "
         "with no crop, a zoom below the fill scale (black would show) unless allow_bars. An "
         "entry whose move is 'none' writes nothing: centre fill already keeps the head. "
@@ -1698,7 +1737,7 @@ def register(registry):
         "(rotation 180). Pan and Tilt are the Inspector's Position X and Y in the timeline's "
         "pixels; a negative Tilt moves the picture down. A quarter turn with a zoom below "
         "the frame's long side over its short side (1.778 on 16:9) is warned: black shows "
-        "at the sides. Refused: a timeline not ending ' [auto]', an index not on the track "
+        "at the sides. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. Refused: an index not on the track "
         "or given twice, an entry with nothing to set. An entry the item already carries "
         "writes nothing. After the real run every item on other timelines using the same "
         "media, and every other item of the track, is compared and any change is reported "
@@ -1731,7 +1770,7 @@ def register(registry):
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "
-        "timeline only (any other timeline is refused). It makes the timeline current, opens "
+        "timeline (another gets a WARNING and is snapshotted first). It makes the timeline current, opens "
         "the Color page and puts the playhead at each item's start, then calls Stabilize() "
         "item by item and records what it returned (True or False) and the seconds it took. "
         "Stabilize() uses each item's current stabilizer settings (mode, strength, smooth, "
@@ -1763,8 +1802,8 @@ def register(registry):
         stabilize, title="Stabilize items", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "camera_sound",
-        "Place each clip's own camera sound on A1 of an ' [auto]' timeline (any other is "
-        "refused), under its picture on one video track: the same media pool clip, source "
+        "Place each clip's own camera sound on A1 of an ' [auto]' timeline (another gets a "
+        "WARNING and is snapshotted first), under its picture on one video track: the same media pool clip, source "
         "frames and record frame as the picture item, so a picture a person has rotated, "
         "cropped or trimmed keeps its sound in step. Refused unless A1 exists and is empty. "
         "Nothing that existed changes: the video items are read before and after, and every "
@@ -1785,8 +1824,8 @@ def register(registry):
     registry.add(Tool(
         "queue_render",
         "Queue one render job for an ' [auto]' timeline for a delivery destination (with name and "
-        "target_dir); a timeline whose name does not end ' [auto]' is refused, even in a dry run "
-        "(duplicate_timeline_auto first); a destination is the only way to queue a render. It never starts a "
+        "target_dir); a timeline whose name does not end ' [auto]' gets a WARNING and is queued "
+        "as it stands, with no snapshot (queueing changes no timeline); a destination is the only way to queue a render. It never starts a "
         "render: the operator starts renders. A destination sets format, codec, size, frame rate, "
         "audio, colour tags and captions, and names the file by the house rule "
         "(SW001_Guest_01_example-clip_16x9.mp4, Client_slug_master.mov, or for a music "
@@ -1836,7 +1875,7 @@ def register(registry):
         "(Timeline.CreateSubtitlesFromAudio, Resolve Studio). Characters per line and line "
         "breaks follow the timeline's shape from the config's deliver.captions (default 42 on "
         "one line for landscape, 16 on two lines for portrait, 24 on two lines for square), so "
-        "burnt-in captions fit a 9:16 frame. Refused when the timeline already has any subtitle "
+        "burnt-in captions fit a 9:16 frame. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. Refused when the timeline already has any subtitle "
         "item (additive only), while a render runs, and when Resolve lacks a constant the "
         "settings need. The timeline is made current and the Edit page opened for the call "
         "(from the Deliver page Resolve returns False); the current timeline and page are put "
@@ -1923,12 +1962,13 @@ def register(registry):
         "search_roots that verify as the same take: start timecode, frame count (one frame of "
         "slack), resolution and frame rate must all be known and agree. A name alone never "
         "relinks; stills and audio-only clips are reported UNVERIFIABLE and left alone; two "
-        "verified files of different sizes are AMBIGUOUS and left alone. Online clips are never "
-        "touched. Uses Resolve's RelinkClips (the folder only), which should leave the clip's "
+        "verified files of different sizes are AMBIGUOUS and left alone. Online clips are left "
+        "alone unless online is true: then an online clip with another file that verifies as the "
+        "same take (never its own file) is planned too, with a WARNING. A real run exports the "
+        "project as a .drp snapshot first and writes nothing if that fails. Uses Resolve's RelinkClips (the folder only), which should leave the clip's "
         "identity, timeline items, grade and tags alone; each clip is read back, and a property "
         "that reads differently afterwards is reported, never set back. That has not yet been "
-        "confirmed on a live project: try it on a scratch project first. This is the one write "
-        "that changes an existing clip, and only an offline one. An unmounted share or drive "
+        "confirmed on a live project: try it on a scratch project first. An unmounted share or drive "
         "reads as offline, so check the dry run's offline paths. Keep search_roots narrow: they "
         "are walked while the lock is held. max_items relinks a sample first; dry run again "
         "before the rest. Dry run first; the real run needs its plan_sha.",
@@ -1943,6 +1983,9 @@ def register(registry):
                        "e.g. 'Source/GH7'. Default: the whole pool."},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 5000,
                           "description": "Relink at most this many verified clips (a sample)."},
+            "online": {"type": "boolean", "default": False,
+                       "description": "Plan online clips too (move each to another copy of the "
+                       "same take), with a warning."},
             **DRY_RUN,
             "offset": {"type": "integer", "minimum": 0, "default": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}},
@@ -1954,6 +1997,8 @@ def register(registry):
         "after ingest, ~/Movies/RPProxies/<project>) and set the project to prefer proxies; "
         "every link is read back. A clip no timeline uses then takes the rate it was filmed at. A clip whose proxy has not landed is reported and left "
         "alone, so run it again later. The source file, grades and timelines are not touched. "
+        "A real run that links or switches the mode exports a .drp snapshot of the project "
+        "first and writes nothing if that fails. "
         "Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
@@ -2046,8 +2091,10 @@ def register(registry):
         "Write theme keywords and a description onto media pool clips from a TSV plan "
         "(clip_id, keywords separated by semicolons, description), so footage can be "
         "filtered by theme in Resolve. Keywords are added after a clip's existing ones (never "
-        "removed or reordered, duplicates skipped); the description is set only where the "
-        "clip's is empty, and a clip with another description is reported and left alone. "
+        "removed or reordered, duplicates skipped); the description is set where the clip's is "
+        "empty, and another description is replaced with a WARNING while it still reads as at "
+        "plan time (the undo record keeps it). A real run that writes exports a .drp snapshot "
+        "of the project first and writes nothing if that fails. "
         "A clip not found, offline or ambiguous (two clips of one name) is reported, never "
         "guessed; use a unique id. Each write is read back. Check the plan offline with "
         "`resolve_workflow.py clip-keywords-check`. Dry run first; the real run needs its plan_sha.",

@@ -77,6 +77,7 @@ from rpresolve import api, cli
 from rpresolve import paths as rppaths
 from rpresolve import squeeze as rpsqueeze
 from rpresolve import windowplate
+from rpresolve import snapshot
 from rpresolve.workflows import AUTO, Refused, plan_sha
 
 NAME = "vertical"
@@ -778,11 +779,13 @@ def apply_vertical(resolve, project_name, timeline, crops, source_timeline=None,
     if not c.get("reviewed"):
         raise Refused("crops.json is not reviewed: read the review sheet, fix any centre in the "
                       "overrides, then run `vertical review`. A face planner can pick a bystander.")
-    if not timeline.endswith(AUTO):
-        raise Refused(f"'{timeline}' is not an [auto] timeline name. The 9:16 goes only onto "
-                      "timelines these tools made.")
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     tl = _timeline_named(project, timeline)
+    # A timeline a person made is written with a warning and a snapshot; a new one is named [auto].
+    policy = snapshot.not_auto(timeline, "the 9:16 framing") if tl is not None else []
+    if tl is None and not timeline.endswith(AUTO):
+        raise Refused(f"'{timeline}' does not exist and does not end '{AUTO}': a new timeline "
+                      "these tools make is named [auto].")
     if tl is None:
         if not source_timeline:
             raise Refused(f"no timeline '{timeline}'; give source_timeline to duplicate it from")
@@ -824,12 +827,14 @@ def apply_vertical(resolve, project_name, timeline, crops, source_timeline=None,
            "targets": targets, "plates": plates, "unframed_below": unframed,
            "skipped": skipped,
            "unmoved_comps": _unmoved(targets, items), "results": [], "plate_results": [],
-           "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+           "plan_sha": sha, "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (the items, crops or timelines "
                       "differ); run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     if tl is None:
         out["duplicate"] = workflows.duplicate_auto(
             resolve, project_name, source_timeline, new_name=timeline, dry_run=False,

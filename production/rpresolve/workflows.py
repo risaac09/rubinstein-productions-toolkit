@@ -32,6 +32,7 @@ from . import filmed as rpfilmed
 from . import ingest as rpingest
 from . import proxies as rpproxies
 from . import relink as rprelink
+from . import snapshot
 from . import squeeze as rpsqueeze
 from .renderguard import RenderGuard
 
@@ -189,12 +190,14 @@ def _same_path(a, b):
 
 def relink(resolve, project_name, search_roots, folder=None, dry_run=True, project_id=None,
            max_items=None, check_cancel=None, expect_sha=None, probe=None,
-           exists=os.path.exists, stat=os.stat, index=None):
+           exists=os.path.exists, stat=os.stat, index=None, online=False):
     """Point offline clips of the open project at files under search_roots that
     verify as the same take (rpresolve.relink: timecode, frames, resolution and
-    frame rate). Only a clip that is offline at plan time is touched; the clip
-    keeps its identity, timeline items, grade and tags, and each relink is read
-    back. Returns {project, dry_run, results, counts, online, relinked,
+    frame rate). A clip that is offline at plan time is planned; with online
+    true, an online clip is planned too, with a warning, when another file
+    verifies as the same take (its own file never counts). The clip keeps its
+    identity, timeline items, grade and tags, and each relink is read back. A
+    real run that relinks exports the project as a .drp first (snapshot.project). Returns {project, dry_run, results, counts, online, relinked,
     problems, ui_restore_problems, plan_sha, exit_status}. exit_status: 0 every
     offline clip relinked, 2 some offline clip remains (nothing verified for
     it, or max_items stopped the run), 1 any relink failed or drifted.
@@ -211,7 +214,7 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     media_pool, root = api.media_pool_root(project)
     start = _find_bin(root, folder) if folder else root
-    pool, offline = {}, []
+    pool, offline, was_online = {}, [], set()
     for bin_path, clip in _walk_bins(start):
         props = clip.GetClipProperty() or {}
         path = props.get("File Path") or ""
@@ -220,7 +223,12 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
         pool[clip.GetUniqueId()] = clip
         if not exists(path):
             offline.append((bin_path, clip, props))
-    online = len(pool) - len(offline)
+        elif online:
+            was_online.add(clip.GetUniqueId())
+    online_count = len(pool) - len(offline)
+    if online:  # planned after the offline ones, in pool order
+        offline += [(b, c, c.GetClipProperty() or {}) for b, c in _walk_bins(start)
+                    if c.GetUniqueId() in was_online]
 
     if index is None:
         index = rprelink.index_roots(search_roots, check=check_cancel)
@@ -237,6 +245,8 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
         probed = []
         if facts["kind"] == "video":
             for cand in rprelink.rank_candidates(index.get(rprelink.name_key(os.path.basename(facts["path"])), []), votes):
+                if _same_path(cand, facts["path"]):
+                    continue  # an online clip's own file is not another copy
                 try:
                     probed.append((cand, probe(cand), stat(cand).st_size))
                 except OSError:
@@ -249,17 +259,21 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
             except OSError:
                 decision.update(status=rprelink.NO_MATCH, path="", reason="the file vanished while planning")
         entries.append({"id": clip.GetUniqueId(), "name": clip.GetName(), "bin": bin_path,
+                        "online": clip.GetUniqueId() in was_online,
                         "old_path": facts["path"], "new_path": decision["path"],
                         "status": decision["status"], "reason": decision["reason"],
                         "alternates": decision["alternates"], "size": decision["size"], "mtime": mtime})
     sha = plan_sha("relink", pin.unique_id,
                    [[e["id"], e["old_path"], e["status"], e["new_path"], e["size"], e["mtime"]]
-                    for e in entries])
+                    for e in entries], *(["online"] if online else []))
     verified = [e for e in entries if e["status"] == rprelink.VERIFIED]
+    moving = [e["name"] for e in verified if e["online"]]
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "dry_run": dry_run,
-           "plan_sha": sha, "online": online, "offline_volumes": dict(sorted(volumes.items())),
+           "plan_sha": sha, "online": online_count, "offline_volumes": dict(sorted(volumes.items())),
            "problems": [], "ui_restore_problems": [],
-           "relinked": [], "exit_status": 0}
+           "relinked": [], "exit_status": 0,
+           "policy_warnings": [f"{len(moving)} online clip(s) would move to another copy of the "
+                               "same take: " + ", ".join(moving[:10])] if moving else []}
 
     def row(e, result, **more):
         return {"id": e["id"], "name": e["name"], "bin": e["bin"], "old_path": e["old_path"],
@@ -274,6 +288,8 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
             raise Refused("the plan changed since the dry run (the media pool or the files under "
                           "the search roots differ); run the dry run again and review it")
         todo = verified[:max_items] if max_items else verified
+        if todo:
+            snapshot.project(pm, project)
         done = {e["id"]: None for e in todo}
         check = _check(pin, pm, check_cancel)
         previous = media_pool.GetCurrentFolder()
@@ -344,8 +360,10 @@ def _set_filmed_rate(clip, probe):
 def _relink_one(media_pool, clip, e, exists, stat):
     """Relink one verified clip and read it back: {result, drift}."""
     props = clip.GetClipProperty() or {}
-    if exists(props.get("File Path") or ""):
+    if not e.get("online") and exists(props.get("File Path") or ""):
         return {"result": "skipped: the clip is online now"}
+    if e.get("online") and not _same_path(props.get("File Path") or "", e["old_path"]):
+        return {"result": "skipped: the clip moved since the plan"}
     try:
         size = stat(e["new_path"]).st_size
     except OSError:
@@ -373,6 +391,8 @@ def link_proxies(resolve, project_name, folder=None, dry_run=True, project_id=No
     (default rpproxies.proxy_dir) and set the project to prefer proxies, each
     read back. A clip no timeline uses then takes the rate it was filmed at:
     after the link, because Resolve refuses a link on a clip at a changed rate.
+    A real run that links or switches the mode exports the project as a .drp
+    first (snapshot.project).
     Returns {project, dry_run, folder, results, counts, plan_sha,
     exit_status}. exit_status: 0 every clip is on its proxy, 2 some have none
     yet, 1 a link failed."""
@@ -385,6 +405,9 @@ def link_proxies(resolve, project_name, folder=None, dry_run=True, project_id=No
                    [(r["name"], r["action"]) for r in rows])
     if not dry_run and expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again and review it")
+    if not dry_run and (any(r["action"] == "link" for r in rows) or
+                        str(project.GetSetting("perfProxyMediaMode")) != rpproxies.PREFER_PROXIES):
+        snapshot.project(pm, project)
     results = []
     check = _check(pin, pm, check_cancel)
     for r in rows:
@@ -805,8 +828,8 @@ def duplicate_auto(resolve, project_name, timeline, new_name=None, dry_run=False
 def set_current_timeline(resolve, project_name, timeline=None, restore_to=None, dry_run=False,
                          project_id=None, expect_sha=None):
     """Make a timeline the project's current one and read it back, so the frame-reading tools
-    (which render only the current timeline) can see it. `timeline` must end ' [auto]';
-    `restore_to` names any timeline, [auto] or not, by name or unique id, to put the operator's
+    (which render only the current timeline) can see it. A `timeline` not ending ' [auto]' is
+    made current with a warning (nothing in it changes, so no snapshot); `restore_to` names any timeline, [auto] or not, by name or unique id, to put the operator's
     own back (the `previous` or `previous_unique_id` an earlier call returned; use the id when
     two timelines share a name). With no current timeline, previous is None. Nothing else changes: no page switch, no playhead move. Returns {project,
     current, target, restoring, plan_sha, dry_run, previous, exit_status}."""
@@ -816,9 +839,9 @@ def set_current_timeline(resolve, project_name, timeline=None, restore_to=None, 
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, restore_to or timeline)
     name, uid = tl.GetName(), tl.GetUniqueId()
-    if not restore_to and not name.endswith(AUTO):
-        raise Refused(f"'{name}' does not end with '{AUTO}'; only an [auto] timeline is made "
-                      "current. To put the operator's timeline back, pass restore_to.")
+    policy = [] if restore_to or name.endswith(AUTO) else [
+        f"'{name}' is not an [auto] timeline; it is made current as it stands (nothing in it "
+        "changes). Put the operator's own back with restore_to"]
     cur = project.GetCurrentTimeline()
     cur_name, cur_id = (cur.GetName(), cur.GetUniqueId()) if cur else (None, None)
     sha = plan_sha("set_current_timeline", pin.unique_id, cur_id, uid)
@@ -826,7 +849,7 @@ def set_current_timeline(resolve, project_name, timeline=None, restore_to=None, 
            "current": {"name": cur_name, "unique_id": cur_id},
            "target": {"name": name, "unique_id": uid}, "restoring": bool(restore_to),
            "plan_sha": sha, "dry_run": dry_run, "previous": None, "previous_unique_id": None,
-           "exit_status": 0}
+           "exit_status": 0, "policy_warnings": policy}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
@@ -847,10 +870,12 @@ def set_current_timeline(resolve, project_name, timeline=None, restore_to=None, 
 def set_color_management(resolve, project_name, preset=None, dry_run=False, project_id=None,
                          expect_sha=None, check_cancel=None):
     """Set a colour-management preset (rpresolve.colormgmt) on the open
-    project, so `ingest` will take it. Refuses unless the project is fresh:
-    no timelines and no clip in the media pool. Writes each key of the
+    project, so `ingest` will take it. A project that is not fresh (it has
+    timelines or clips, whose look the change moves) gets a warning. A real
+    run that changes anything first exports the project as a .drp
+    (snapshot.project, which saves it first). Writes each key of the
     preset in order, reads each back, then reads them all again to catch a
-    key Resolve reset when another changed. Never creates, loads or saves a
+    key Resolve reset when another changed. Never creates or loads a
     project. Returns {project, preset, plan, would_change, applied, failed,
     drift, plan_sha, dry_run, ui_restore_problems, exit_status}: exit_status
     0 done or nothing to do, 1 a write failed or drifted."""
@@ -866,19 +891,18 @@ def set_color_management(resolve, project_name, preset=None, dry_run=False, proj
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "preset": preset, "plan": rows,
            "would_change": [r["key"] for r in todo], "applied": [], "failed": None, "drift": [],
            "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0}
-    if todo:
-        reasons = cm.not_fresh(project, root)
-        if reasons:
-            raise Refused(f"'{pin.name}' is not a fresh project: it has " + " and ".join(reasons) +
-                          ". Changing colour science under existing timelines and clips changes "
-                          "how they look, so this tool sets it only on an empty project; change "
-                          "it in Project Settings by hand.")
+    reasons = cm.not_fresh(project, root) if todo else []
+    out["policy_warnings"] = [
+        f"'{pin.name}' is not a fresh project: it has " + " and ".join(reasons) +
+        ". Changing colour science under existing timelines and clips changes how they look"
+    ] if reasons else []
     out["plan_sha"] = plan_sha("color_management", pin.unique_id, preset, rows)
     if dry_run or not todo:
         return out
     if expect_sha and expect_sha != out["plan_sha"]:
         raise Refused("the plan changed since the dry run (the project's settings, timelines or "
                       "media pool differ); run the dry run again and review it")
+    snapshot.project(pm, project)
     check = _check(pin, pm, check_cancel)
     for r in todo:
         check()
@@ -1205,9 +1229,7 @@ def apply_grade(resolve, project_name, timeline, lut=None, drx=None, track=1, it
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Grades go only onto timelines "
-                      "these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the grade")
     tracks = int(tl.GetTrackCount("video") or 0)
     if not 1 <= track <= tracks:
         raise Refused(f"'{tl_name}' has {tracks} video track(s).")
@@ -1276,7 +1298,8 @@ def apply_grade(resolve, project_name, timeline, lut=None, drx=None, track=1, it
            "grade": shown, "targets": [{k: v for k, v in t.items() if k != "fingerprint"}
                                        for t in targets],
            "refused": refusals, "results": [], "leaks": [], "plan_sha": sha,
-           "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0}
+           "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0,
+           "policy_warnings": policy}
     if not targets:
         raise Refused("no item may be graded: " + "; ".join(
             f"#{r['index']} {r['name']}: {', '.join(r['reasons'])}" for r in refusals))
@@ -1285,6 +1308,8 @@ def apply_grade(resolve, project_name, timeline, lut=None, drx=None, track=1, it
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (items or their grades differ); "
                       "run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     media = {t["media_id"] for t in targets if t["media_id"]}
     shared = _shared_items(project, tl_id, media)
     before = _fingerprints([it for _, it in shared])
@@ -1402,9 +1427,7 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Framing goes only onto "
-                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the framing")
     tracks = int(tl.GetTrackCount("video") or 0)
     if not 1 <= track <= tracks:
         raise Refused(f"'{tl_name}' has {tracks} video track(s).")
@@ -1508,13 +1531,15 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
            "refused": refusals, "results": [], "leaks": [], "plan_sha": sha,
            "dry_run": dry_run, "warnings": ([note] if note else []) +
            [f"#{t['index']} {t['name']}: {t['warning']}" for t in targets + unchanged
-            if t.get("warning")], "exit_status": 0}
+            if t.get("warning")], "exit_status": 0, "policy_warnings": policy}
     if dry_run or not targets:
         out["exit_status"] = 2 if refusals else 0
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (items or their framing differ); "
                       "run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     _write_framing(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel)
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
     out["exit_status"] = 1 if failed else (2 if refusals else 0)
@@ -1576,9 +1601,7 @@ def transform_apply(resolve, project_name, timeline, items, track=1, dry_run=Fal
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Transforms go only onto "
-                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the transforms")
     tracks = int(tl.GetTrackCount("video") or 0)
     if not 1 <= track <= tracks:
         raise Refused(f"'{tl_name}' has {tracks} video track(s).")
@@ -1636,12 +1659,14 @@ def transform_apply(resolve, project_name, timeline, items, track=1, dry_run=Fal
            "targets": [{k: v for k, v in t.items() if k != "media_id"} for t in targets],
            "unchanged": [{k: v for k, v in t.items() if k != "media_id"} for t in unchanged],
            "results": [], "leaks": [], "warnings": warnings, "plan_sha": sha,
-           "dry_run": dry_run, "exit_status": 0}
+           "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the transforms changed since the dry run (items or values differ); "
                       "run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     _write_framing(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel)
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
     out["exit_status"] = 1 if failed else 0
@@ -1711,9 +1736,7 @@ def stabilize(resolve, project_name, timeline, track=1, items=None, max_items=No
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Stabilization goes only onto "
-                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the stabilizer")
     if project.IsRenderingInProgress():
         raise Refused("a render is running; stabilize after it finishes.")
     tracks = int(tl.GetTrackCount("video") or 0)
@@ -1757,7 +1780,7 @@ def stabilize(resolve, project_name, timeline, track=1, items=None, max_items=No
            "verified": False, "mode": "whatever the Color page holds; the API cannot read it",
            "guard": "in-memory, this server process only", "note": STABILIZE_NOTE,
            "plan_sha": sha, "dry_run": dry_run,
-           "ui_restore_problems": [], "exit_status": 0}
+           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
@@ -1772,6 +1795,8 @@ def stabilize(resolve, project_name, timeline, track=1, items=None, max_items=No
     fps = float(m.group(1))
     drop = (str(api._safe_call(tl, "GetSetting", "timelineDropFrameTimecode")) == "1"
             or "DF" in raw_fps.upper())
+    if policy:
+        snapshot.timeline(project, tl)
     snap = api.UISnapshot(resolve, project)
     try:
         with snap:
@@ -1842,9 +1867,7 @@ def camera_sound(resolve, project_name, timeline, track=1, dry_run=False, projec
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Camera sound goes only onto "
-                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "camera sound")
     if project.IsRenderingInProgress():
         raise Refused("a render is running; place the sound after it finishes.")
     tracks = int(tl.GetTrackCount("video") or 0)
@@ -1888,12 +1911,15 @@ def camera_sound(resolve, project_name, timeline, track=1, dry_run=False, projec
     out = {"project": {"name": pin.name, "id": pin.unique_id},
            "timeline": {"name": tl_name, "unique_id": tl_id, "track": track},
            "targets": targets, "skipped": skipped, "placed": [], "problems": [],
-           "plan_sha": sha, "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0}
+           "plan_sha": sha, "dry_run": dry_run, "ui_restore_problems": [], "exit_status": 0,
+           "policy_warnings": policy}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (the items moved, or A1 changed); "
                       "run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     problems = out["problems"]
     picture = [(it.GetStart(), it.GetDuration()) for it in items]
     top = int(tl.GetTrackCount("audio") or 0)
@@ -2034,9 +2060,9 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
     target_dir = os.path.expanduser(str(target_dir))
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
-    if not tl.GetName().endswith(AUTO):
-        raise Refused(f"'{tl.GetName()}' is not an [auto] timeline. Renders are queued only for "
-                      "timelines these tools made; duplicate it first (duplicate_timeline_auto).")
+    # Queueing changes no timeline, so a timeline a person made gets a warning, no snapshot.
+    policy = [] if tl.GetName().endswith(AUTO) else [
+        f"'{tl.GetName()}' is not an [auto] timeline; the job renders it as it stands"]
     if project.IsRenderingInProgress():
         raise Refused("a render is running; queue after it finishes.")
     subtitle_counts, subtitle_off, track_state_read = _subtitle_tracks(project, tl)
@@ -2078,7 +2104,7 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
                                + deliver.changed_fields(steps)),
            "carried_over": deliver.carried_over(steps),
            "codec": None, "warnings": [], "ui_restore_problems": [], "exit_status": 0,
-           "made_folder": None, "render_guard": None}
+           "made_folder": None, "render_guard": None, "policy_warnings": policy}
     # Warns only; the plan_sha is already fixed, so this never moves it.
     out["warnings"] += deliver.client_drift(target_dir, filename, config)
     out["warnings"] += deliver.upscale_warnings(dest, size, f"timeline '{tl.GetName()}'")
@@ -2314,9 +2340,7 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Captions go only onto timelines "
-                      "these tools made; duplicate it first (duplicate_timeline_auto).")
+    policy = snapshot.not_auto(tl_name, "the captions")
     if project.IsRenderingInProgress():
         raise Refused("a render is running; make captions after it finishes.")
     before = _subtitle_items(tl)[0]
@@ -2357,12 +2381,14 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
            "subtitle_tracks_before": before, "subtitle_tracks_after": None, "items": 0,
            "first_item": None, "returned": None, "plan_sha": sha, "dry_run": dry_run,
            "withheld_spans": withheld, "warnings": warnings,
-           "ui_restore_problems": [], "exit_status": 0}
+           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (the timeline, its captions or the "
                       "caption settings differ); run the dry run again and review it")
+    if policy:
+        snapshot.timeline(project, tl)
     snap = api.UISnapshot(resolve, project)
     with snap:
         if check_cancel:
@@ -2763,9 +2789,6 @@ def _trim_scan(resolve, project_name, timeline, source, project_id):
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
-    if not tl_name.endswith(AUTO):
-        raise Refused(f"'{tl_name}' is not an [auto] timeline. Markers go only onto timelines "
-                      "these tools made; duplicate it first (duplicate_timeline_auto).")
     tl_fps = deliver.exact_fps(api._safe_call(tl, "GetSetting", "timelineFrameRate") or
                                api._safe_call(project, "GetSetting", "timelineFrameRate"))
     if not tl_fps:
@@ -2828,12 +2851,15 @@ def trim_review_markers(resolve, project_name, timeline, source, words=None, aud
            "refused": [{"frame": r["frame"], "reason": r["reason"], "kind": r["row"]["kind"],
                         "source_start": r["row"]["source_start"]} for r in refused],
            "results": [], "problems": [], "plan_sha": sha, "dry_run": dry_run,
-           "ui_restore_problems": [], "exit_status": 0}
+           "ui_restore_problems": [], "exit_status": 0,
+           "policy_warnings": snapshot.not_auto(tl_name, "the markers")}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run (the timeline, its markers or the "
                       "review differ); run the dry run again and review it")
+    if out["policy_warnings"]:
+        snapshot.timeline(project, tl)
     problems = []
     snap = api.UISnapshot(resolve, project)
     with snap:

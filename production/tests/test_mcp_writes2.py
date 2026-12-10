@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
-from rpresolve import api, workflows  # noqa: E402
+from rpresolve import api, snapshot, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import Cancelled, ToolContext  # noqa: E402
 from test_mcp import Harness, init  # noqa: E402
@@ -139,12 +139,13 @@ class TestSetCurrentTimeline(Base):
                  self.resolve)
         self.assertIs(self.project.current, self.here)
 
-    def test_non_auto_is_refused_but_restore_to_takes_any_name(self):
+    def test_non_auto_is_a_warning_with_no_snapshot_and_restore_to_takes_any_name(self):
         auto = self.make_auto()
-        with self.assertRaises(AssertionError):  # the schema's pattern
-            call("set_current_timeline", {"timeline": "Edit"}, self.resolve)
-        with self.assertRaisesRegex(workflows.Refused, "does not end"):
-            workflows.set_current_timeline(self.resolve, P, timeline="Edit", dry_run=True)
+        dry, real = run_twice("set_current_timeline", {"timeline": "Edit"}, self.resolve)
+        self.assertTrue(dry["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        self.assertIs(self.project.current, self.origin)
+        self.assertNotIn("snapshot", real)
+        self.assertFalse([t for t in self.project.timelines if "[snapshot" in t.name])
         with self.assertRaisesRegex(workflows.Refused, "exactly one"):
             call("set_current_timeline", {}, self.resolve)
         self.project.current = auto
@@ -183,9 +184,22 @@ class TestApplyGrade(Base):
         open(self.drx, "w").close()
         rf.DRX_GRAPHS[self.drx] = [("CST OUT 709", "", ["OFX: Color Space Transform"])]
 
-    def test_only_auto_timelines(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\]"):
-            call("apply_grade", {"timeline": "Edit", "lut": {"path": self.lut}}, self.resolve)
+    def test_a_timeline_a_person_made_is_snapshotted_then_graded(self):
+        args = {"timeline": "Edit", "lut": {"path": self.lut}}
+        dry = call("apply_grade", args, self.resolve)
+        self.assertTrue(dry["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        self.assertEqual(rf.mutating_calls(), [])
+        real = call("apply_grade", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                    self.resolve)
+        (snap,) = real["snapshot"]
+        copy = next(t for t in self.project.timelines if t.uid == snap["unique_id"])
+        self.assertRegex(copy.name, r"^Edit \[snapshot \d{4}-\d\d-\d\d \d{6}\]$")
+        self.assertNotEqual(copy.tracks["video"][0][0].graph.nodes[0][1], self.lut)  # the copy is as it was
+        self.assertEqual(self.origin.tracks["video"][0][0].graph.nodes[0][1], self.lut)
+        self.assertEqual(real["leaks"], [])  # the copy shares the media and did not change
+        self.assertIs(self.project.current, self.here)
+        names = [c[1] for c in rf.CALLS]
+        self.assertLess(names.index("DuplicateTimeline"), names.index("SetLUT"))
 
     def test_lut_dry_then_real_reads_back_and_restores(self):
         auto = self.make_auto()
@@ -371,10 +385,14 @@ class TestStabilize(Base):
         self.assertFalse(any(r["no_new_analysis"] for r in real["results"]))
         self.assertNotIn("no new analysis", real["summary"])
 
-    def test_only_auto_timelines(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\]"):
-            self.stab(timeline="Edit")
+    def test_a_timeline_a_person_made_is_a_warning_and_a_failed_snapshot_stabilizes_nothing(self):
+        dry = self.stab(timeline="Edit")
+        self.assertIn("WARNING: 'Edit' is not an [auto] timeline", dry["summary"])
         self.assertEqual(rf.mutating_calls(), [])
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", lambda tl, name=None: None):
+            with self.assertRaisesRegex(snapshot.SnapshotFailed, "could not snapshot 'Edit'"):
+                self.stab(timeline="Edit", dry_run=False, plan_sha=dry["plan_sha"])
+        self.assertEqual(self.stabilized(), [])
 
     def test_wrong_project_is_refused(self):
         with self.assertRaises(api.ProjectChanged):
@@ -588,11 +606,14 @@ class TestQueueRender(Base):
         dry, real = run_twice("queue_render", self.args(), self.resolve)
         self.assertTrue(any("no format set" in w for w in real["warnings"]))
 
-    def test_a_hand_named_timeline_is_refused_dry_or_real_and_nothing_is_written(self):
+    def test_a_hand_named_timeline_is_a_warning_and_a_stale_sha_still_queues_nothing(self):
         self.origin.name = "Edit"
-        for extra in ({}, {"dry_run": False, "plan_sha": "0" * 64}):
-            with self.assertRaisesRegex(workflows.Refused, r"not an \[auto\] timeline.*duplicate_timeline_auto"):
-                call("queue_render", self.args(timeline="Edit", **extra), self.resolve)
+        dry = call("queue_render", self.args(timeline="Edit"), self.resolve)
+        self.assertTrue(dry["summary"].startswith(
+            "WARNING: 'Edit' is not an [auto] timeline; the job renders it as it stands"), dry["summary"])
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("queue_render", self.args(timeline="Edit", dry_run=False, plan_sha="0" * 64),
+                 self.resolve)
         self.assertEqual(self.project.jobs, [])
         self.assertEqual(rf.mutating_calls(), [])
         self.assertNotIn("SetCurrentTimeline", [c[1] for c in rf.CALLS])

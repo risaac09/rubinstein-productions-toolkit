@@ -3,7 +3,7 @@ Tests for transform_apply (rpresolve.workflows and rpresolve.mcp.tools_write)
 against the shared Resolve fakes: rotation, zoom, pan and tilt from an
 explicit list written onto an [auto] timeline's items, dry run then
 plan_sha, every item read back with its timeline current, a journal line,
-the refusals (not [auto], an index not on the track or given twice, an entry
+the refusals (an index not on the track or given twice, an entry
 with nothing to set), the quarter-turn warning, and a change on another
 timeline using the same media reported as a leak.
 
@@ -99,8 +99,8 @@ class TestTransformApply(tra.Base):
         self.assertEqual(rf.mutating_calls(), [])
 
     def test_refusals(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\] timeline"):
-            call("transform_apply", {**self.args(), "timeline": "Edit"}, self.resolve)
+        warned = call("transform_apply", {**self.args(), "timeline": "Edit"}, self.resolve)
+        self.assertIn("WARNING: 'Edit' is not an [auto] timeline", warned["summary"])
         with self.assertRaisesRegex(workflows.Refused, "no item\\(s\\) \\[3\\] on V1"):
             call("transform_apply", self.args([{"index": 3, "rotation": 90}]), self.resolve)
         with self.assertRaisesRegex(workflows.Refused, "given more than once"):

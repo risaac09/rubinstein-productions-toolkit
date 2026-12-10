@@ -150,7 +150,6 @@ class TestCreateCaptions(Base):
 
     def test_refusals_write_nothing(self):
         cases = [
-            ("The operator's edit", {}, "not an \\[auto\\] timeline"),
             ("Captioned [auto]", {}, "already has 1 subtitle item"),
             ("Clip [auto]", {"language": "fr"}, "resolve.AUTO_CAPTION_FRENCH"),
             ("Clip [auto]", {"language": "xx"}, "unknown caption language"),
@@ -170,6 +169,13 @@ class TestCreateCaptions(Base):
             self.run_it(expect_sha="0" * 64)
         self.assertEqual(rf.mutating_calls(), [])
         self.assertEqual(self.made(), [])
+
+    def test_a_timeline_a_person_made_is_a_warning_and_writes_nothing_in_a_dry_run(self):
+        r = self.run_it("The operator's edit", dry_run=True)
+        self.assertEqual(r["policy_warnings"], [
+            "'The operator's edit' is not an [auto] timeline; a real run snapshots it first "
+            "('The operator's edit [snapshot <date time>]') and then writes the captions to it"])
+        self.assertEqual(rf.mutating_calls(), [])
 
     def test_a_missing_constant_is_refused(self):
         self.resolve.SUBTITLE_LINE_BREAK = None

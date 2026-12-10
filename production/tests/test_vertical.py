@@ -829,7 +829,7 @@ class TestApply(unittest.TestCase):
         self.assertEqual(v.text_size("OK", cap=0.2), 0.168)
 
     def test_refusals_write_nothing(self):
-        cases = ((dict(timeline="Mix 9x16"), "not an \\[auto\\]"),
+        cases = ((dict(timeline="Mix 9x16"), "does not exist and does not end ' \\[auto\\]'"),
                  (dict(crops={**self.crops, "reviewed": False}), "not reviewed"),
                  (dict(crops={**self.crops, "items": self.crops["items"][:2]}), "3 item\\(s\\), "
                   "crops.json has 2"),

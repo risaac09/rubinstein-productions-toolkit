@@ -4,7 +4,7 @@ Tests for trim-review markers in Resolve (rpresolve.workflows
 tool) against the shared Resolve fakes: rows mapped
 from source seconds to marker frames through the items that play the
 source, a colour per kind, each marker read back with GetMarkers, a frame
-that already holds a marker refused, [auto] timelines only, and nothing
+that already holds a marker refused, a warning off [auto] timelines, and nothing
 cut, rippled or deleted. Synthetic words and audio only.
 
 Run: /usr/bin/python3 -m unittest discover production/tests -v
@@ -128,8 +128,8 @@ class TestPlan(Base):
             self.run_it(dry_run=True)
 
     def test_refusals(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\] timeline"):
-            self.run_it("The operator's edit", dry_run=True)
+        warned = self.run_it("The operator's edit", dry_run=True)  # a warning, not a refusal
+        self.assertIn("is not an [auto] timeline", warned["policy_warnings"][0])
         with self.assertRaisesRegex(workflows.Refused, "no item on 'Other \\[auto\\]' plays"):
             self.run_it("Other [auto]", dry_run=True)
         with self.assertRaises(api.ProjectChanged):

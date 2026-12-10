@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
 from rpresolve import relink as rl  # noqa: E402
-from rpresolve import workflows  # noqa: E402
+from rpresolve import snapshot, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import ToolContext  # noqa: E402
 
@@ -273,11 +273,38 @@ class TestRelinkTool(Base):
         calls = [c for c in rf.mutating_calls() if c[1] == "RelinkClips"]
         self.assertEqual([c[2][0] for c in calls], [["P1.MOV"], ["P2.MOV"]])
         ev = self.events()
-        self.assertEqual([e["event"] for e in ev], ["started", "finished"])
-        pairs = {(r["old_path"], r["new_path"]) for r in ev[1]["detail"]["relinked"]}
+        self.assertEqual([e["event"] for e in ev], ["started", "snapshot", "finished"])
+        self.assertTrue(ev[1]["detail"]["path"].endswith(".drp"))
+        self.assertEqual(real["snapshot"], [ev[1]["detail"]])
+        pairs = {(r["old_path"], r["new_path"]) for r in ev[2]["detail"]["relinked"]}
         self.assertEqual(pairs, {("/card/DCIM/P1.MOV", os.path.join(self.nas, "P1.MOV")),
                                  ("/card/DCIM/P2.MOV", os.path.join(self.nas, "P2.MOV"))})
-        self.assertEqual(ev[1]["status"], "ok")
+        self.assertEqual(ev[2]["status"], "ok")
+
+    def test_an_online_clip_moves_only_with_online_true_and_a_warning(self):
+        dry = self.run_tool(online=True)
+        self.assertEqual(dry["status_counts"], {"VERIFIED": 3})
+        self.assertIn("WARNING: 1 online clip(s) would move to another copy of the same take: P3.MOV",
+                      dry["summary"])
+        real = self.run_tool(online=True, dry_run=False, plan_sha=dry["plan_sha"])
+        self.assertEqual(real["counts"], {"relinked": 3})
+        self.assertEqual(self.c3.props["File Path"], os.path.join(self.nas, "P3.MOV"))
+        self.assertEqual([e["event"] for e in self.events()], ["started", "snapshot", "finished"])
+
+    def test_an_online_clip_whose_own_file_is_the_only_copy_is_not_planned(self):
+        os.remove(os.path.join(self.nas, "P3.MOV"))
+        dry = self.run_tool(online=True, search_roots=[self.dir])
+        row = next(r for r in dry["results"] if r["name"] == "P3.MOV")
+        self.assertNotEqual(row["status"], "VERIFIED")
+        self.assertNotIn("WARNING", dry["summary"])
+
+    def test_a_failed_snapshot_relinks_nothing(self):
+        dry = self.run_tool()
+        self.resolve.pm.save_fails = True
+        with self.assertRaisesRegex(snapshot.SnapshotFailed, "SaveProject failed"):
+            self.run_tool(dry_run=False, plan_sha=dry["plan_sha"])
+        self.assertEqual([c for c in rf.mutating_calls() if c[1] == "RelinkClips"], [])
+        self.assertEqual(self.c1.props["File Path"], "/card/DCIM/P1.MOV")
 
     def test_a_real_run_needs_a_plan_sha(self):
         with self.assertRaisesRegex(workflows.Refused, "plan_sha"):
@@ -330,7 +357,7 @@ class TestRelinkTool(Base):
         self.assertEqual(real["exit_status"], 1)
         self.assertTrue(all(r["result"].startswith("FAILED") for r in real["results"]))
         self.assertEqual(real["relinked"], [])
-        self.assertEqual(self.events()[1]["status"], "failed")
+        self.assertEqual(self.events()[-1]["status"], "failed")
 
     def test_a_refusing_resolve_fails_the_clip(self):
         self.project.pool.relink_ok = False
@@ -390,8 +417,9 @@ class TestRelinkTool(Base):
         self.assertEqual(self.c1.props["File Path"], os.path.join(self.nas, "P1.MOV"))
         self.assertEqual(self.c2.props["File Path"], "/card/DCIM/P2.MOV")
         ev = self.events()
-        self.assertEqual(ev[1]["status"], "error")
-        self.assertEqual([r["old_path"] for r in ev[1]["detail"]["relinked"]], ["/card/DCIM/P1.MOV"])
+        self.assertEqual(ev[-1]["status"], "error")
+        self.assertEqual([r["old_path"] for r in ev[-1]["detail"]["relinked"]], ["/card/DCIM/P1.MOV"])
+        self.assertTrue(ev[-1]["detail"]["snapshot"][0]["path"].endswith(".drp"))
 
     def test_the_plan_names_where_the_offline_paths_live(self):
         dry = self.run_tool()

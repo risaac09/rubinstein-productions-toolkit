@@ -180,9 +180,10 @@ class TestReframeApply(Base):
             call("reframe_apply", self.args(dry_run=False, plan_sha="0" * 64), self.resolve)
         self.assertEqual(rf.mutating_calls(), [])
 
-    def test_only_auto_timelines(self):
-        with self.assertRaisesRegex(workflows.Refused, "not an \\[auto\\] timeline"):
-            call("reframe_apply", self.args(timeline="Edit"), self.resolve)
+    def test_a_timeline_a_person_made_is_a_warning_in_the_dry_run(self):
+        r = call("reframe_apply", self.args(timeline="Edit"), self.resolve)
+        self.assertTrue(r["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        self.assertEqual(rf.mutating_calls(), [])
 
     def test_another_size_or_input_scaling_is_refused(self):
         self.look.settings["timelineInputResMismatchBehavior"] = "scaleToFit"
