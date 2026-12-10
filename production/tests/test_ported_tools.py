@@ -1,7 +1,7 @@
 """
 Tests for the tools ported in part from samuelgursky/davinci-resolve-mcp: cdl_apply,
-copy_grade, color_versions (rpresolve.gradewrite), export_frame (rpresolve.framewrite) and
-fusion_title (rpresolve.titlewrite), through the MCP server against the shared Resolve
+copy_grade, color_versions (rpresolve.gradewrite) and export_frame (rpresolve.framewrite),
+through the MCP server against the shared Resolve
 fakes: dry run then plan_sha, the write read back, the journal, the refusals, a leak onto
 another timeline, and on a timeline not ending [auto] the warning and the snapshot taken
 first (a failed snapshot writes nothing).
@@ -115,8 +115,7 @@ class GItem(rf.Item):
 
 
 class GTimeline(rf.Timeline):
-    """A timeline with ExportFrame (which moves the playhead, to test the put back) and
-    InsertFusionTitleIntoTimeline (a Text+ item at the playhead on V2)."""
+    """A timeline with ExportFrame (which moves the playhead, to test the put back)."""
 
     def ExportFrame(self, frame, opts):
         rf.CALLS.append(("Timeline", "ExportFrame", (frame, dict(opts))))
@@ -124,17 +123,6 @@ class GTimeline(rf.Timeline):
         with open(opts["filePath"], "wb") as f:
             f.write(b"\xff\xd8 frame")
         return {"success": True, "width": 1920, "height": 1080}
-
-    def InsertFusionTitleIntoTimeline(self, name):
-        rf.CALLS.append(("Timeline", "InsertFusionTitleIntoTimeline", (name,)))
-        h, m, s, f = (int(x) for x in self.playhead.split(":"))
-        at = ((h * 60 + m) * 60 + s) * int(self.fps) + f
-        it = GItem(name, at, at + 125)
-        it.comps = [Comp()]
-        while len(self.tracks["video"]) < 2:
-            self.tracks["video"].append([])
-        self.tracks["video"][1].append(it)
-        return it
 
 
 class Base(unittest.TestCase):
@@ -345,42 +333,6 @@ class TestExportFrame(Base):
             with self.assertRaisesRegex(workflows.Refused, why):
                 call("export_frame", args, self.resolve)
         self.assertNotIn("ExportFrame", self.names())
-
-
-class TestFusionTitle(Base):
-    ARGS = {"timeline": "Look [auto]", "text": "Day one", "frame": 50, "center": [0.5, 0.2]}
-
-    def test_places_the_title_and_reads_text_and_centre_back(self):
-        dry, real = self.run_tool("fusion_title", self.ARGS)
-        self.assertIn("would put a Text+ title on 'Look [auto]'", dry["summary"])
-        self.assertEqual(real["item"]["start"], 86450)
-        self.assertEqual(real["item"]["track"], 2)
-        tool = self.look.tracks["video"][1][0].comps[0].tool
-        self.assertEqual(tool.inputs, {"StyledText": "Day one", "Center": {1: 0.5, 2: 0.2}})
-        self.assertEqual((real["ok"], real["moved"], real["exit_status"]), (True, [], 0))
-        self.assertEqual(self.project.current, self.edit)
-
-    def test_a_title_that_lands_elsewhere_fails(self):
-        real_insert = GTimeline.InsertFusionTitleIntoTimeline
-
-        def late(tl, name):
-            tl.playhead = "00:57:39:00"
-            self.items[1].start += 10  # and an item moved
-            return real_insert(tl, name)
-        with mock.patch.object(GTimeline, "InsertFusionTitleIntoTimeline", late):
-            _, real = self.run_tool("fusion_title", self.ARGS)
-        self.assertFalse(real["ok"])
-        self.assertIn("starts at frame 75, not 50", real["detail"])
-        self.assertEqual(len(real["moved"]), 1)
-        self.assertEqual(real["exit_status"], 1)
-
-    def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
-        dry, real = self.run_tool("fusion_title", {**self.ARGS, "timeline": "Edit"})
-        self.assertTrue(dry["summary"].startswith("WARNING:"))
-        names = self.names()
-        self.assertLess(names.index("DuplicateTimeline"),
-                        names.index("InsertFusionTitleIntoTimeline"))
-        self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
 
 
 if __name__ == "__main__":

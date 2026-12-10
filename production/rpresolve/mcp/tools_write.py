@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, titlewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import clipkeywords
@@ -624,31 +624,6 @@ def export_frame(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("export_frame", args, run)
-
-
-def fusion_title(args, ctx):
-    _require_sha(args)
-
-    def run():
-        r = titlewrite.fusion_title(ctx.session.get(), args["project"], args["timeline"],
-                                   args["text"], frame=args["frame"], center=args.get("center"),
-                                   title=args["title"], dry_run=args["dry_run"],
-                                   project_id=args.get("project_id"),
-                                   check_cancel=ctx.check_cancel,
-                                   expect_sha=args.get("plan_sha"))
-        where = f"'{r['timeline']['name']}' at {r['timecode']}"
-        if r["dry_run"]:
-            r["summary"] = f"would put a {r['title']} title on {where}" + _how(r)
-        elif r["ok"]:
-            it = r["item"]
-            r["summary"] = (f"put a {r['title']} title on {where} (V{it['track']}), text and "
-                            "centre read back" + _ui(r))
-        else:
-            r["summary"] = f"title on {where} NOT as planned: {r['detail']}" + _ui(r)
-        return r
-
-    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("fusion_title", args, run)
 
 
 def stabilize(args, ctx):
@@ -1998,26 +1973,6 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))
-    registry.add(Tool(
-        "fusion_title",
-        "Put a Fusion title (title, default Text+) on a timeline at a frame (0-based from its "
-        "start) with Timeline.InsertFusionTitleIntoTimeline, set its Text+ text and centre "
-        "(center [x, y], 0 to 1, default the middle) and read back the start, the text and "
-        "the centre. Resolve picks the track and the length; the result names them. Every "
-        "other item of the timeline is compared before and after, and one that moved, "
-        "appeared or went is reported. " + WARN +
-        "Dry run first; the real run needs its plan_sha.",
-        {"type": "object", "properties": {
-            **PROJECT, "timeline": tl_field,
-            "text": {"type": "string", "minLength": 1, "maxLength": 2000},
-            "frame": {"type": "integer", "minimum": 0, "default": 0},
-            "center": {"type": "array", "minItems": 2, "maxItems": 2,
-                       "items": {"type": "number", "minimum": 0, "maximum": 1}},
-            "title": {"type": "string", "minLength": 1, "default": "Text+",
-                      "description": "The Fusion title's name in the Effects library."},
-            **DRY_RUN},
-         "required": ["project", "timeline", "text"], "additionalProperties": False},
-        fusion_title, title="Add a Text+ title", annotations=WRITE))
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "

@@ -58,9 +58,9 @@ they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 59 tools: 5 reads, 27 offline tools
+tool must name that project. There are 58 tools: 5 reads, 27 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, and `sheets` writes contact sheets to a local folder) and 27
+record, and `sheets` writes contact sheets to a local folder) and 26
 writes.
 
 | Tool | Kind | What it does |
@@ -122,7 +122,6 @@ writes.
 | `copy_grade` | write, changes an item | Copy one item's grade (`source`) onto other items of its track (`targets`) with `TimelineItem.CopyGrades`, which copies the current node stack layer and replaces each target's graph; each target is read back against the source (graph and every node's CDL). Refused: the source among the targets, a target whose version is remote, a target whose graph is not default unless `overwrite`. The same leak check as `cdl_apply`. |
 | `color_versions` | write, changes an item | One `action` on named items of one track, each read back: `add_version` (a local grade version `name`), `load_version` (make the local version `name` current), `select_take` (take `take`, from 1, of a take selector) or `assign_group` (the project's existing colour group `group`; make a group in Resolve). Versions are local only. Refused: a missing name, take or group, a version the item lacks, an item that is not a take selector or a take past its count. The same leak check as `cdl_apply`. |
 | `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. `path` is an absolute `.jpg`, `.png` or `.tif` that does not exist, outside any git tree and iCloud. Nothing in the project changes; the current timeline, page and the timeline's playhead are put back and checked. The file is checked on disk. |
-| `fusion_title` | write | A Fusion title (`title`, default `Text+`) on a timeline at `frame` with `Timeline.InsertFusionTitleIntoTimeline` at the playhead, its Text+ `StyledText` and `Center` set with a bare `SetInput` (never under `Comp.Lock()`, whose writes read back and do not render) and read back. Resolve picks the track and the length; the result names them. Every other item of the timeline is compared before and after; one that moved, appeared or went fails the run. |
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
 
 `production/rpresolve/grade.py` is a helper library, not a tool and not a

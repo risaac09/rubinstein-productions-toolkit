@@ -10,8 +10,6 @@ Parts of these files are adapted from https://github.com/samuelgursky/davinci-re
   before SetCDL, CopyGrades, grade versions, takes and colour groups
 - `production/rpresolve/framewrite.py`: putting the playhead and current timeline back
   after a frame capture, and checking the file on disk
-- `production/rpresolve/titlewrite.py`: setting a Text+ title's text on its StyledText
-  input with a bare SetInput, outside Comp.Lock()
 
 The Resolve calls and the quirks were lifted. The framework was not. The plan, guard,
 journal and read-back are this toolkit's own.
