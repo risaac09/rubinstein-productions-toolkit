@@ -4,6 +4,8 @@ change nothing, not even the UI (no page or timeline switches).
 """
 
 import datetime
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -11,7 +13,7 @@ import subprocess
 import sys
 
 from .. import api, grade, render
-from . import __version__
+from . import __version__, journal
 from .registry import READ, Tool
 
 TOOLKIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -113,11 +115,45 @@ def _tools_available():
             "swiftc": bool(shutil.which("swiftc")), "numpy": numpy_ok}
 
 
+def write_tools_hash():
+    """sha256 of tools_write.py: stamped by the live harness, compared here."""
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tools_write.py")
+    with open(p, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def live_pass_path():
+    """The live harness's last-pass stamp, beside the write journal."""
+    return os.path.join(os.path.dirname(journal.path()), "live-pass.json")
+
+
+def live_pass():
+    """The last pass of tests/live_mcp_sandbox.py (date, commit, passed, skipped,
+    write_tools_sha256) with `stale` (the write tools changed since), or None."""
+    try:
+        with open(live_pass_path(), encoding="utf-8") as f:
+            stamp = json.load(f)
+    except (OSError, ValueError):
+        return None
+    stamp["stale"] = stamp.get("write_tools_sha256") != write_tools_hash()
+    return stamp
+
+
+def _live_pass_clause(stamp):
+    if stamp is None:
+        return f"; the live harness has no pass on record (no {live_pass_path()}): run it"
+    skipped = stamp.get("skipped") or []
+    return (f"; live harness passed {stamp.get('date')} at {stamp.get('commit')} "
+            f"({len(stamp.get('passed') or [])} write tools run"
+            + (f", {len(skipped)} never run live: {', '.join(skipped)}" if skipped else "") + ")"
+            + ("; the write tools changed since that pass: run it again" if stamp["stale"] else ""))
+
+
 def resolve_status(args, ctx):
     """Server, Resolve and open-project state. Succeeds with Resolve closed."""
     out = {"summary": "", "server": _server_info(), "resolve": {"connected": False},
            "project": None, "tools": _tools_available(),
-           "scripting": _scripting_info()}
+           "scripting": _scripting_info(), "live_pass": live_pass()}
     try:
         with api.ResolveLock(timeout=STATUS_LOCK_WAIT):
             resolve = ctx.session.get()
@@ -163,6 +199,7 @@ def resolve_status(args, ctx):
         out["summary"] += "; the scripting changelog date could not be read"
     if out["server"].get("dirty"):
         out["summary"] += "; the toolkit checkout has uncommitted changes"
+    out["summary"] += _live_pass_clause(out["live_pass"])
     return out
 
 

@@ -814,11 +814,17 @@ the framing plan, `duplicate_timeline_auto` makes the ` [auto]` copy, then
 
 ## Check it against a live Resolve
 
-`tests/live_mcp_sandbox.py` runs every tool against a sandbox project and
-then checks that nothing that existed before changed. See its docstring
-for the arguments. It refuses to run unless the open project's name
-contains "Sandbox" and its unique id matches the one you pass. Run it by
-hand; CI runs the offline tests only.
+`tests/live_mcp_sandbox.py` runs the reads, the refusals and every write
+tool it is given material for against a sandbox project, dry run then real
+run, and then checks that nothing that existed before changed. Its
+docstring lists the arguments; a write tool whose argument is missing is
+named as not run at the end, and `tests/test_live_harness_coverage.py`
+pins that every registered write tool has a case. It refuses to run unless
+the open project's name contains "Sandbox" and its unique id matches the
+one you pass. A pass writes `live-pass.json` beside the write journal
+(date, commit, the tools run, a hash of `tools_write.py`); `resolve_status`
+reports that pass and warns when the write tools changed since, or when no
+pass is on record. Run it by hand; CI runs the offline tests only.
 
 Last runs: 2026-10-11, PASS on Resolve Studio 21.1.1.10; 2026-11-07, PASS, 24 of
 24, on 21.2.0.6, with `--timeline "MCP_twenty_30 [auto]"`,
