@@ -662,14 +662,15 @@ class TestMCP(Base):
         self.assertEqual(self.project.jobs, [])
 
     def test_a_destination_is_required_and_the_preset_arguments_are_gone(self):
-        with self.assertRaisesRegex(AssertionError, "missing required 'destination'"):
+        # destination or destinations: the schema cannot say "one of", so the handler does
+        with self.assertRaisesRegex(ValueError, "either destination"):
             self.call({"target_dir": self.out})
         for gone in ({"preset": "master"}, {"output_dir": self.out}, {"custom_name": "x"}):
             with self.subTest(gone=gone):
                 with self.assertRaisesRegex(AssertionError, "unknown property"):
                     self.call(self.args(**gone))
         # the destination form needs no preset, so a bare one is refused, not queued
-        with self.assertRaisesRegex(AssertionError, "missing required 'destination'"):
+        with self.assertRaisesRegex(AssertionError, "unknown property 'preset'"):
             self.call({"preset": "master", "output_dir": self.out})
         self.assertEqual((self.project.jobs, rf.CALLS, self.journal()), ([], [], []))
 
@@ -737,14 +738,14 @@ class TestMCP(Base):
 
     def test_the_tool_list(self):
         names = [t.name for t in REG.list()]
-        self.assertEqual(len(names), 58)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame
+        self.assertEqual(len(names), 59)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame, plus camera_bins
         for name in ("deliver_check", "deliver_captions", "deliver_fix_loudness", "create_captions", "reframe_plan"):
             self.assertIn(name, names)
         for name in ("deliver_captions", "create_captions"):
             self.assertFalse(REG.get(name).annotations["readOnlyHint"], name)
             self.assertTrue(REG.get(name).input_schema["properties"]["dry_run"]["default"])
         schema_ = REG.get("queue_render").input_schema
-        self.assertEqual(schema_["required"], ["project", "timeline", "destination"])
+        self.assertEqual(schema_["required"], ["project", "timeline"])  # destination or destinations
         for gone in ("preset", "output_dir", "custom_name"):
             self.assertNotIn(gone, schema_["properties"])
         self.assertNotIn("preset", REG.get("queue_render").description.lower())

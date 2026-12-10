@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
-from rpresolve import api, snapshot, workflows  # noqa: E402
+from rpresolve import api, deliver, snapshot, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import Cancelled, ToolContext  # noqa: E402
 from test_mcp import Harness, init  # noqa: E402
@@ -643,6 +643,101 @@ class TestQueueRender(Base):
         self.assertEqual(self.project.jobs, [])
 
 
+class TestQueueRenderSeveral(Base):
+    """queue_render with destinations: one job each, one plan_sha, all or none at plan time."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin.name = "Edit [auto]"
+
+    def args(self, **kw):
+        return {"timeline": "Edit [auto]", "destinations": ["client_master", "youtube_16x9_music"],
+                "name": {"client": "Acme", "slug": "edit"}, "target_dir": self.dir, **kw}
+
+    def test_two_masters_queued_never_started_one_journal_entry(self):
+        dry, real = run_twice("queue_render", self.args(), self.resolve)
+        self.assertEqual(dry["outputs"], [
+            os.path.join(self.dir, "client_master", "Acme_edit_master.mov"),
+            os.path.join(self.dir, "youtube_16x9_music", "Acme_edit_16x9.mp4")])
+        self.assertEqual(len(dry["jobs"]), 2)
+        self.assertIn("2 job(s), none started", dry["summary"])
+        self.assertEqual(len(self.project.jobs), 2)
+        self.assertEqual([j["destination"] for j in real["queued"]],
+                         ["client_master", "youtube_16x9_music"])
+        self.assertEqual(real["not_queued"], [])
+        self.assertEqual(real["exit_status"], 0)
+        self.assertIn("queued 2 of 2 job(s), none started", real["summary"])
+        self.assertNotIn("StartRendering", [c[1] for c in rf.CALLS])
+        self.assertEqual(self.ui(), ("cut", self.here))
+        self.assertEqual(self.journal(), ["started", "finished"])
+
+    def test_a_dry_run_queues_nothing_and_a_stale_sha_queues_nothing(self):
+        dry = call("queue_render", self.args(), self.resolve)
+        self.assertEqual(self.project.jobs, [])
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("queue_render", self.args(dry_run=False, plan_sha="0" * 64), self.resolve)
+        # a single-destination sha does not stand for the pair
+        one = call("queue_render", {"timeline": "Edit [auto]", "destination": "client_master",
+                                    "name": {"client": "Acme", "slug": "edit"},
+                                    "target_dir": self.dir}, self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("queue_render", self.args(dry_run=False, plan_sha=one["plan_sha"]), self.resolve)
+        self.assertNotEqual(dry["plan_sha"], one["plan_sha"])
+        self.assertEqual(self.project.jobs, [])
+
+    def test_one_refused_destination_refuses_all(self):
+        # youtube_16x9_hd wants sidecar captions and this timeline has no subtitle track
+        with self.assertRaisesRegex(workflows.Refused, "subtitle"):
+            call("queue_render", self.args(
+                destinations=["client_master", "youtube_16x9_hd"],
+                name={"client": "Acme", "slug": "edit", "show": "SW", "episode": 1,
+                      "guest": "Guest", "index": 1}), self.resolve)
+        self.assertEqual(self.project.jobs, [])
+
+    def test_each_takes_its_own_name_parts_and_an_unused_part_is_refused(self):
+        with self.assertRaisesRegex(workflows.Refused, "show are used by none"):
+            call("queue_render", self.args(name={"client": "Acme", "slug": "edit", "show": "SW"}),
+                 self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "unknown destination 'nope'"):
+            call("queue_render", self.args(destinations=["client_master", "nope"]), self.resolve)
+
+    def test_one_or_the_other(self):
+        with self.assertRaisesRegex(ValueError, "either destination"):
+            call("queue_render", self.args(destination="client_master"), self.resolve)
+        with self.assertRaisesRegex(ValueError, "either destination"):
+            call("queue_render", {"timeline": "Edit [auto]", "target_dir": self.dir}, self.resolve)
+        with self.assertRaisesRegex(AssertionError, "not unique"):
+            call("queue_render", self.args(destinations=["client_master", "client_master"]),
+                 self.resolve)
+
+    def test_two_destinations_to_one_file_are_refused(self):
+        # The house names and subfolders keep these apart today; an overlay could not.
+        with mock.patch.object(deliver, "output_folder", lambda target, dest: target), \
+                mock.patch.object(deliver, "name_for", lambda dest, parts: "Acme_edit.mov"):
+            with self.assertRaisesRegex(workflows.Refused, "same file"):
+                call("queue_render", self.args(), self.resolve)
+        self.assertEqual(self.project.jobs, [])
+
+    def test_the_real_run_stops_at_the_first_job_that_is_not_clean(self):
+        dry = call("queue_render", self.args(), self.resolve)
+        real_queue = workflows.queue_destination
+        calls = []
+
+        def second_fails(*a, **kw):
+            r = real_queue(*a, **kw)
+            if not kw.get("dry_run"):
+                calls.append(a[3])
+                r["exit_status"] = 1
+            return r
+        with mock.patch.object(workflows, "queue_destination", second_fails):
+            real = call("queue_render", self.args(dry_run=False, plan_sha=dry["plan_sha"]),
+                        self.resolve)
+        self.assertEqual(calls, ["client_master"])
+        self.assertEqual(real["not_queued"], ["youtube_16x9_music"])
+        self.assertEqual(real["exit_status"], 1)
+        self.assertIn("NOT queued", real["summary"])
+
+
 class TestQueueRenderIsDestinationOnly(Base):
     """What a client of the server sees: no preset in the schema, and a call
     that still passes one is told to pass a destination."""
@@ -668,12 +763,13 @@ class TestQueueRenderIsDestinationOnly(Base):
     def test_the_listed_tool_has_no_preset(self):
         self.h.send({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in self.h.recv()["result"]["tools"]}
-        self.assertEqual(len(tools), 58)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame
+        self.assertEqual(len(tools), 59)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame, plus camera_bins
         tool = tools["queue_render"]
         props = tool["inputSchema"]["properties"]
-        self.assertEqual(sorted(props), ["destination", "dry_run", "name", "plan_sha", "project",
-                                         "project_id", "target_dir", "timeline"])
-        self.assertEqual(tool["inputSchema"]["required"], ["project", "timeline", "destination"])
+        self.assertEqual(sorted(props), ["destination", "destinations", "dry_run", "name",
+                                         "plan_sha", "project", "project_id", "target_dir",
+                                         "timeline"])
+        self.assertEqual(tool["inputSchema"]["required"], ["project", "timeline"])
         self.assertNotIn("enum", props["destination"])
         self.assertNotIn("preset", json.dumps(tool).lower())
 
@@ -685,7 +781,6 @@ class TestQueueRenderIsDestinationOnly(Base):
             hit = [e for e in errors if f"'{name}' was removed" in e]
             self.assertEqual(len(hit), 1, errors)
             self.assertIn("'destination'", hit[0])
-        self.assertTrue(any("missing required 'destination'" in e for e in errors), errors)
         self.assertFalse(any("unknown property" in e for e in errors), errors)
 
     def test_a_preset_beside_a_destination_is_refused_too(self):
