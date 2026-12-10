@@ -1,6 +1,6 @@
 # Interchange: a cut manifest as EDL, FCPXML or OTIO
 
-> **Status:** draft 2026-10-22. `python3 -m rpresolve.interchange` writes one clip of a cut manifest as a CMX 3600 EDL, an FCPXML 1.10 file or an OpenTimelineIO JSON file. The writer and its tests are offline. Nothing here has been imported into Resolve yet: the acceptance step below is still open, and until it is done these files are untested outside the toolkit.
+> **Status:** draft 2026-10-22. `python3 -m rpresolve.interchange` writes one clip of a cut manifest as a CMX 3600 EDL, an FCPXML 1.10 file or an OpenTimelineIO JSON file. The writer and its tests are offline. Since 2026-12-10 OpenTimelineIO reads every file back in the tests (`tests/test_interchange_otio.py`), so the frames are confirmed by a reader outside the toolkit; the acceptance step below, an import into Resolve itself, is still open.
 
 `cut` builds a manifest's timelines inside a running copy of desktop Resolve. That is the only way a manifest reaches an edit today. An interchange file carries the same cut to a Resolve that is not running, to Resolve for iPad, or to another editor. The source is still the manifest, read through `cutlist.load_manifest`. The writer changes nothing in the manifest and adds no field to it.
 
@@ -81,6 +81,8 @@ Every FCPXML time is a whole number of frame durations, written over the frame d
 2. If Apple's `FCPXMLv1_10.dtd` is on the machine (it ships inside Final Cut Pro), also run `xmllint --noout --dtdvalid FCPXMLv1_10.dtd FILE.fcpxml`. Final Cut Pro rejects a file that fails the DTD.
 3. If OpenTimelineIO is installed, `otiocat FILE.otio` must print the timeline without an error.
 
+The test suite runs the third check for all three formats: `tests/test_interchange_otio.py` writes a three-span cut with a J cut at 25 and 29.97 fps and reads each file with OpenTimelineIO 0.18.1 and its `cmx_3600` and `fcpx_xml` adapter packages (test-only dependencies, pinned in `requirements.txt`). What OTIO confirms: every clip's count, order, source range and record range in the OTIO file (both tracks, the J cut included), in the EDL (the V track and both AA tracks, the reel and the record start) and in the FCPXML spine at integer rates. What it does not: the FCPXML adapter reads `1001/30000s` as 29 fps, so the 29.97 FCPXML case is an expected failure until the adapter is fixed (Resolve imported a hand-written file of this shape, see the table below); it reads no sound from an `asset-clip`, so an FCPXML split edit is not visible to it; and it reads the media URL from the pre-1.9 `src` attribute, not from `media-rep`, so FCPXML clips come back with a missing reference. None of these is a fault in the written file.
+
 ## Acceptance step (open)
 
 Import each format into desktop Resolve and into Resolve for iPad, and record what arrives. Use a short cut over your own test footage with timecode, three spans and one J cut, written with and without `--media-root`.
@@ -95,8 +97,8 @@ For each import, note the menu path used, the version of Resolve, and:
 
 | Format | Desktop Resolve | Resolve for iPad | Notes |
 |---|---|---|---|
-| EDL | not yet tried | not yet tried | |
+| EDL | not yet tried | not yet tried | OTIO's `cmx_3600` reader confirms the frames (tests, 2026-12-10); no Resolve import yet |
 | FCPXML | 2026-11-07, Resolve Studio 21.2.0.6: a hand-written file of the same shape (spike S0) imported through `ImportTimelineFromFile`, every clip at its record position, dissolves and lanes in place, read back by `import_timeline`; a writer-made file over real footage not yet tried | not yet tried | the import route is the MCP `import_timeline` tool |
-| OTIO | not yet tried | not yet tried | |
+| OTIO | not yet tried | not yet tried | OTIO itself reads the file back with every range intact (tests, 2026-12-10); no Resolve import yet |
 
 Replace a cell with what happened and the date. Until a row says it imports, treat that format as untested for that app.

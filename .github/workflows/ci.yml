@@ -374,7 +374,7 @@ jobs:
       - name: No skips for a missing package
         run: |
           set -eu
-          if grep -E "skipped '" "$RUNNER_TEMP/unittest.log" | grep -iE "numpy|pillow|PIL|opencv|cv2|scipy|imagehash|ffmpeg missing|needs ffmpeg|ffprobe|compression\.zstd"; then
+          if grep -E "skipped '" "$RUNNER_TEMP/unittest.log" | grep -iE "numpy|pillow|PIL|opencv|cv2|scipy|imagehash|opentimelineio|ffmpeg missing|needs ffmpeg|ffprobe|compression\.zstd"; then
             echo "a test skipped because a package, ffmpeg or compression.zstd is missing" >&2
             exit 1
           fi
