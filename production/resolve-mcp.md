@@ -170,6 +170,10 @@ tree and never overwrites an `.srt`.
     (`~/Library/Logs/rpresolve-mcp/snapshots`). ExportProject writes the saved
     state, hence the save. The folder is refused inside `~/Desktop`,
     `~/Documents`, `~/Library/Mobile Documents` (iCloud) or any git working tree.
+    Once the new `.drp` is verified the folder is pruned to the newest 20
+    files of that name pattern (`snapshot.KEEP`); other files there are left
+    alone. The record lists them in `pruned`; a prune that fails is reported
+    in `prune_error` and never stops the write.
   - Each snapshot goes into the result's `snapshot` list and its summary, a
     `snapshot` journal line written before the write goes on, and the
     `finished` line. A snapshot that fails, or whose journal line cannot be
