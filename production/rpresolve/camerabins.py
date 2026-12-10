@@ -14,7 +14,8 @@ guard. What the recipe taught and this keeps:
   guessed between.
 - MoveClips moves; it does not copy. A clip leaves its bin, keeps its identity,
   and every timeline that uses it is unchanged.
-Unlike the recipe this imports nothing (ingest does that) and is additive:
+Unlike the recipe this imports nothing (ingest does that), leaves stills alone (detect
+reads video only), and is additive:
 bins are made where missing, never deleted or renamed, and an emptied bin is
 kept. Clips already in a sub-bin of the source bin are not touched; timelines,
 compound clips and other clips with no file are left where they are, and so is
@@ -72,8 +73,10 @@ def camera_bins(resolve, project_name, folder="", parent="Source", key=DEFAULT_K
         kind = str(clip.GetClipProperty("Type") or "")
         if not path:
             e.update(result="skipped", reason=f"not a file-backed clip ({kind or 'no type'})")
+        elif kind.lower() == "audio":
+            e.update(result="skipped", reason="sound with no picture stays where it is")
         elif kind and "video" not in kind.lower():
-            e.update(result="skipped", reason=f"no picture ({kind}); sound stays where it is")
+            e.update(result="skipped", reason=f"a {kind} clip, not video; detect reads video only")
         else:
             value = clip.GetMetadata(key) if key else ""
             value = " ".join(value.split()) if isinstance(value, str) else ""

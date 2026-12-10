@@ -50,10 +50,13 @@ class Base(unittest.TestCase):
         self.snd = MetaClip("ZOOM0001.WAV", "id-s", f("ZOOM0001.WAV"))
         self.snd.props["Type"] = "Audio"
         self.tl = rf.Clip("Edit [auto]", "id-t", {"Type": "Timeline"})
+        self.still = MetaClip("ramp.tif", "id-r", f("ramp.tif"))
+        self.still.props["Type"] = "Still"
         self.off = MetaClip("GONE.MOV", "id-g", os.path.join(self.dir, "gone", "GONE.MOV"))
         self.keep = MetaClip("K001.MOV", "id-k", f("K001.MOV"), {"Camera Type": "Pocket 6K"})
         self.source = rf.Folder("Source", subs=[rf.Folder("Pocket 6K")])
-        self.root = rf.Folder("Master", clips=[self.a, self.b, self.c, self.snd, self.tl, self.off],
+        self.root = rf.Folder("Master", clips=[self.a, self.b, self.c, self.snd, self.tl, self.off,
+                                                     self.still],
                               subs=[rf.Folder("Selects", clips=[self.keep]), self.source])
         self.project = rf.Project(root=self.root)
         self.resolve = rf.Resolve(self.project)
@@ -112,6 +115,8 @@ class TestCameraBins(Base):
         self.assertEqual(by["C001.MOV"]["bin"], "Source/Unknown")
         self.assertEqual(by["ZOOM0001.WAV"]["result"], "skipped")
         self.assertEqual(by["Edit [auto]"]["result"], "skipped")
+        self.assertIn("sound", by["ZOOM0001.WAV"]["reason"])
+        self.assertIn("Still clip, not video", by["ramp.tif"]["reason"])
         self.assertEqual(by["GONE.MOV"]["result"], "offline")
         self.assertEqual(dry["would_create"], ["Source/DJI Osmo Action 5", "Source/Unknown"])
         self.assertTrue(dry["summary"].startswith("WARNING: 3 clip(s) move out of 'Master'"),
@@ -127,7 +132,7 @@ class TestCameraBins(Base):
         self.assertEqual(self.names("Source", "DJI Osmo Action 5"), ["B001.MP4"])
         self.assertEqual(self.names("Source", "Unknown"), ["C001.MOV"])
         self.assertEqual(sorted(c.name for c in self.root.clips),
-                         ["Edit [auto]", "GONE.MOV", "ZOOM0001.WAV"])
+                         ["Edit [auto]", "GONE.MOV", "ZOOM0001.WAV", "ramp.tif"])
         self.assertEqual(self.names("Selects"), ["K001.MOV"])  # a sub-bin is never touched
         self.assertEqual([s.name for s in self.source.subs],  # one Pocket 6K, reused
                          ["Pocket 6K", "DJI Osmo Action 5", "Unknown"])

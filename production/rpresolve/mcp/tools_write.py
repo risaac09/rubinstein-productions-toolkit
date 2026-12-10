@@ -2387,7 +2387,7 @@ def register(registry):
         "clip's metadata key (default Camera Type); where that is empty, detect reads the "
         "clip's file; with neither the clip goes to <parent>/Unknown. Additive: bins are made "
         "where missing and never deleted or renamed, a bin it empties is kept, and two bins of "
-        "one name are refused. Sub-bins of the source bin, timelines, compound clips and sound "
+        "one name are refused. Sub-bins of the source bin, timelines, compound clips, stills and sound "
         "with no picture are left where they are; an offline clip with no camera metadata, and "
         "a file detect calls derived, proxy or corrupt, are reported and left. Every move is a "
         "WARNING in the dry run; a real run that moves exports a .drp snapshot of the project "
