@@ -180,8 +180,118 @@ class TestFileTagAndProxies(Base):
             self.assertIsNone(squeeze.remaining(f, src, src))
 
 
+LENS = {"Panasonic:LensType": "24-70mm F2.8", "ExifIFD:FNumber": 2.8}
+
+
+class TestLensRule(Base):
+    """A header that shows a lens with electronic contacts answers 1; nothing else in a
+    header does. Headers are faked: {file name: exiftool dict}."""
+
+    def headers(self, by_name):
+        calls = []
+
+        def fake(paths):
+            paths = list(paths)
+            calls.append(paths)
+            return {p: by_name[os.path.basename(p)] for p in paths if os.path.basename(p) in by_name}
+        patch = mock.patch.object(squeeze, "headers", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
+    def test_a_lens_with_contacts_answers_one_and_says_where_it_came_from(self):
+        self.make_card()
+        self.headers({"A.MOV": LENS, "B.MOV": {}})
+        self.assertEqual(squeeze.answer(self.clips[0]), (1.0, "lens"))
+        self.assertFalse(squeeze.unanswered(self.clips[0]))
+        self.assertEqual(squeeze.answer(self.clips[1]), (None, None))  # no lens data
+        self.assertTrue(squeeze.unanswered(self.clips[1]))
+        self.assertEqual(squeeze.answer(self.clips[2]), (None, None))  # a header exiftool could not read
+        self.assertEqual(squeeze.answer(self.clips[1], exif=LENS), (1.0, "lens"))  # the caller's own read
+
+    def test_a_name_without_the_aperture_the_lens_reported_is_no_answer(self):
+        self.make_card()
+        for exif in ({"Panasonic:LensType": "NO-LENS", "ExifIFD:FNumber": 0},        # the camera's placeholder
+                     {"ExifIFD:LensModel": "TYPED NAME", "ExifIFD:FNumber": 0},     # typed in for a manual lens
+                     {"ExifIFD:LensModel": "24-70mm F2.8"},                         # no aperture at all
+                     {"Keys:LensType": "24-70mm F2.8"},                             # all a BRAW header carries
+                     {"ExifIFD:LensModel": "24-70mm", "ExifIFD:FNumber": 2.8, "Other:FNumber": 0},
+                     {"ExifIFD:LensModel": "24-70mm", "ExifIFD:FNumber": "n/a"},
+                     {"ExifIFD:FNumber": 2.8},                                      # an aperture and no name
+                     {"ExifIFD:LensModel": "50mm T2 1.33x", "ExifIFD:FNumber": 2},   # a name that carries a factor
+                     {"ExifIFD:LensModel": "40mm Anamorphic AF", "ExifIFD:FNumber": 2}):
+            self.assertIsNone(squeeze.lens_answer(self.clips[0], exif), exif)
+            self.assertEqual(squeeze.answer(self.clips[0], exif=exif), (None, None), exif)
+
+    def test_the_frame_shape_is_never_an_answer(self):
+        self.make_card()
+        for w, h in ((5760, 4320), (5952, 3968), (3840, 2160)):  # 4:3 and open gate are shot spherical too
+            exif = {"QuickTime:ImageWidth": w, "QuickTime:ImageHeight": h, "Composite:AspectRatio": f"{w}:{h}"}
+            self.assertEqual(squeeze.answer(self.clips[0], exif=exif), (None, None))
+
+    def test_a_persons_record_and_a_braw_tag_come_before_the_lens(self):
+        self.make_card()
+        self.headers({"A.MOV": LENS, "b.braw": LENS})
+        squeeze.write(self.card, clips={"A.MOV": 1.5})  # an anamorphic lens that has contacts
+        self.assertEqual(squeeze.answer(self.clips[0]), (1.5, "record"))
+        braw = os.path.join(self.card, "b.braw")
+        Path(braw).write_text("")
+        with mock.patch.object(squeeze, "file_tag", lambda p, ffprobe="ffprobe": 1.33):
+            self.assertEqual(squeeze.answer(braw), (1.33, "file tag"))
+
+    def test_no_exiftool_answers_nothing_and_a_missing_file_is_not_read(self):
+        from rpresolve import detect
+        self.make_card()
+
+        def missing(paths, *a, **k):
+            raise detect.ToolMissing("cannot run exiftool")
+        with mock.patch.object(detect, "run_exiftool", missing):
+            self.assertEqual(squeeze.headers(self.clips), {})
+            self.assertTrue(squeeze.unanswered(self.clips[0]))
+        seen = []
+        with mock.patch.object(detect, "run_exiftool", lambda paths, *a, **k: seen.append(paths) or {}):
+            squeeze.headers([self.clips[0], os.path.join(self.card, "gone.MOV")])
+        self.assertEqual(seen, [[self.clips[0]]])
+
+    def test_the_cards_open_list_drops_a_lens_answered_clip_in_one_header_read(self):
+        from rpresolve import card as rpcard
+        self.make_card()
+        calls = self.headers({"A.MOV": LENS})
+        c = rpcard.load(self.card)
+        ids = {k["relpath"]: k["clip_id"] for k in c["clips"]}
+        self.assertEqual([o for o in c["open"] if o.startswith("squeeze ")],
+                         [f"squeeze {ids['DCIM/B.MOV']}", f"squeeze {ids['DCIM/C.MP4']}"])
+        self.assertEqual(len(calls), 1)  # one exiftool run for the card, not one a clip
+        a = next(k for k in c["clips"] if k["relpath"] == "DCIM/A.MOV")
+        self.assertEqual(rpcard.squeeze_answer(c, a), (1.0, "lens"))
+        self.assertEqual(rpcard.check(c, full=False)["S3"], [o for o in c["open"] if o.startswith("squeeze ")])
+
+    def test_a_record_whose_clip_paths_start_dot_slash_still_answers_by_path(self):
+        Path(self.card + squeeze.CARD_SUFFIX).write_text(json.dumps({
+            "schema": {"name": "card.record", "version": 2},
+            "clips": [{"clip_id": "CAM-abc123/A", "relpath": "./DCIM/A.MOV", "proxy": None}],
+            "answers": {"squeeze": {"default": None, "clips": {"CAM-abc123/A": 1.5}}}}))
+        self.assertEqual(squeeze.answer(self.clips[0]), (1.5, "record"))
+        self.assertEqual(squeeze.open_lines(self.clips[:1]), [])
+
+    def test_open_lines_name_the_card_its_clips_and_the_call_that_answers(self):
+        self.assertEqual(squeeze.open_lines(self.clips), [])  # loose footage: nobody is asked
+        self.make_card()
+        calls = self.headers({"A.MOV": LENS})
+        lines = squeeze.open_lines(self.clips + [os.path.join(self.dir, "elsewhere.MOV")])
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"squeeze unknown for 2 clip(s) of the card {self.card} (B.MOV, C.MP4)", lines[0])
+        self.assertIn(f"card_set (path {self.card}, squeeze 1 for a spherical lens", lines[0])
+        self.assertEqual(len(calls), 1)
+        squeeze.write(self.card, default=1)
+        self.assertEqual(squeeze.open_lines(self.clips), [])
+        Path(self.card + squeeze.SUFFIX).write_text("{not json")  # a record that cannot be read is not a pass
+        self.assertIn("cannot read the squeeze record", squeeze.open_lines(self.clips[:1])[0])
+
+
 class TestCommand(Base):
-    EXIF = {"A.MOV": {}, "B.MOV": {"Panasonic:LensType": "24-70mm"}, "C.MP4": {"ExifIFD:LensModel": ""}}
+    EXIF = {"A.MOV": {}, "B.MOV": {"Panasonic:LensType": "24-70mm", "ExifIFD:FNumber": 2.8},
+            "C.MP4": {"ExifIFD:LensModel": ""}}
 
     def run_cmd(self, *argv):
         import argparse
@@ -201,9 +311,10 @@ class TestCommand(Base):
         self.make_card()
         status, out, err = self.run_cmd("show", self.card)
         self.assertEqual(status, 2)
-        self.assertEqual(out.count("unanswered"), 3)
+        self.assertEqual(out.count("unanswered"), 2)  # B.MOV shows a lens with contacts: it answers 1
+        self.assertRegex(out, r"\s1\s+lens\s+24-70mm\s.*B\.MOV")
         self.assertEqual(out.count("(no lens data)"), 2)
-        self.assertIn("3 unanswered (2 with no lens data", err)
+        self.assertIn("2 unanswered (no lens with contacts", err)
 
     def test_set_for_the_card_for_named_clips_and_for_manual_lenses(self):
         self.make_card()

@@ -30,7 +30,20 @@ reading of squeeze.json stays for footage that is not a card copy.
 A Blackmagic RAW file is the exception: the camera writes its anamorphic setting into the
 file (`anamorphic` = "1.5x"), so a tagged clip answers for itself and `answer` reads it when
 nobody has recorded anything. An empty tag is no answer: a lens the camera was not told about
-may still be anamorphic. Stdlib only; the tag is read with ffprobe.
+may still be anamorphic. The tag is read with ffprobe.
+
+A lens with electronic contacts is the other thing a file can show. Such a lens gives the
+camera its name and the aperture it is set to, and both land in the header; an anamorphic
+lens is nearly always a manual one with no contacts, which gives neither. So where nobody
+recorded anything and there is no tag, a header that names a lens and carries the aperture it
+reported (FNumber above 0) answers 1, and `answer` says the lens is where that came from. A
+name alone is not enough: a camera writes a placeholder for no lens, and a name a person typed
+into the camera for a manual lens comes with no aperture. A BRAW header carries a lens name and
+no aperture, so a BRAW clip is never answered this way. A header with no lens data answers
+nothing and the clip stays an open question. The frame's shape is never read as an answer:
+4:3 and open gate are shot spherical too. A person's record always wins, which is how an
+anamorphic lens that does have contacts is recorded. The header is read with exiftool; with
+no exiftool nothing is answered from the lens.
 """
 
 import json
@@ -177,6 +190,46 @@ def file_tag(path, ffprobe="ffprobe"):
     return None
 
 
+def headers(paths):
+    """{path: exiftool's dict} for the files it could read, in one run; {} with no exiftool."""
+    from . import detect  # lazy: only the lens rule needs it
+    paths = [p for p in paths if os.path.isfile(p)]
+    try:
+        return detect.run_exiftool(paths) if paths else {}
+    except detect.ToolMissing:
+        return {}
+
+
+# A lens name that is no proof of a spherical lens: it says anamorphic, or carries a factor (1.33x).
+_NOT_SPHERICAL = re.compile(r"anamorph|\d\s*x\b", re.I)
+
+
+def lens_answer(path, exif=None):
+    """1.0 when the file's header shows a lens with electronic contacts (it names the lens and
+    every FNumber it carries is above 0: see the module text), else None. exif: the file's
+    exiftool dict when the caller has read it already ({} for a file it could not read)."""
+    from . import shoot_table  # lazy: it imports this module
+    if exif is None:
+        exif = headers([path]).get(path)
+    name = shoot_table.lens(exif)
+    stops = [v for k, v in (exif or {}).items() if k.rsplit(":", 1)[-1] == "FNumber"]
+    try:
+        reported = bool(stops) and all(float(v) > 0 for v in stops)
+    except (TypeError, ValueError):
+        reported = False
+    return 1.0 if name and reported and not _NOT_SPHERICAL.search(name) else None
+
+
+def from_file(path, ffprobe="ffprobe", exif=None):
+    """(factor, where) a media file gives for itself: a BRAW file's tag ("file tag"), else a
+    lens with contacts ("lens", always 1.0), else (None, None)."""
+    f = file_tag(path, ffprobe)
+    if f is not None:
+        return f, "file tag"
+    f = lens_answer(path, exif)
+    return (f, "lens") if f is not None else (None, None)
+
+
 def record_factor(path):
     """The squeeze the card record gives a clip of a copied card (answers.squeeze by clip id,
     a legacy squeeze.json folded in; a clip's in-card proxy takes its original's answer), or
@@ -201,15 +254,12 @@ def recorded(path):
     return factor(path) if f is None else f
 
 
-def answer(path, ffprobe="ffprobe"):
+def answer(path, ffprobe="ffprobe", exif=None):
     """(factor, where) for a media file: a person's record first ("record": the card record,
-    else a squeeze.json beside or above the file), else the file's own tag ("file tag"),
-    else (None, None)."""
+    else a squeeze.json beside or above the file), else the file's own tag ("file tag"), else
+    a lens with contacts in its header ("lens": 1.0), else (None, None). exif as in lens_answer."""
     f = recorded(path)
-    if f is not None:
-        return f, "record"
-    f = file_tag(path, ffprobe)
-    return (f, "file tag") if f is not None else (None, None)
+    return (f, "record") if f is not None else from_file(path, ffprobe, exif)
 
 
 def asks_about(path):
@@ -226,6 +276,30 @@ def unanswered(path, ffprobe="ffprobe"):
     """True for a clip of a copied card with no answer, recorded or in the file: the
     question "is this anamorphic?" is still open for it."""
     return asks_about(path) and answer(path, ffprobe)[0] is None
+
+
+def open_lines(paths, ffprobe="ffprobe"):
+    """One line per copied card that has a clip among `paths` with no squeeze answer: the
+    card, its open clips and the call that answers them. A tool that places or sizes a clip
+    puts these at the top of its plan. A record that cannot be read is a line too."""
+    cards, lines, bare = {}, [], []
+    for p in sorted(set(paths)):
+        try:
+            if asks_about(p) and recorded(p) is None:
+                bare.append(p)
+        except SqueezeError as e:
+            lines.append(str(e))
+    exif = headers(bare)  # one exiftool run for all of them
+    for p in bare:
+        if from_file(p, ffprobe, exif.get(p, {}))[0] is None:
+            cards.setdefault(card_root(p), []).append(os.path.basename(p))
+    for root, names in sorted(cards.items()):
+        lines.append(f"squeeze unknown for {len(names)} clip(s) of the card {root} ("
+                     + ", ".join(names[:4]) + (" ..." if len(names) > 4 else "")
+                     + "): no record, no file tag and no lens with contacts, so the picture is used as "
+                     f"stored. Answer it with card_set (path {root}, squeeze 1 for a spherical "
+                     "lens or the lens's factor, clips to name part of the card)")
+    return list(dict.fromkeys(lines))
 
 
 def picture_aspect(path, ffprobe="ffprobe"):

@@ -13,16 +13,19 @@ farm desqueezes by it and refuses a card with no answer.
                                                that clip's squeeze is in the height: a 1.5x lens
                                                turned 90 degrees, recorded as 1 / 1.5
     squeeze set FOLDER --factor 1.5 --manual-lens
-                                               clips with no lens data are 1.5x, the rest spherical
+                                               clips with no lens with contacts are 1.5x, the rest spherical
     squeeze set FOLDER --factor 1.5 --clip P1040114.MOV --clip P1040115.MOV
 
-A clip with no lens data was shot on a lens with no contacts, which is how most anamorphic
-lenses mount; it is a hint, never proof, so `show` marks it and a person decides. Exit status
-of show: 0 when every clip is answered, 2 when a clip of a copied card is not.
+A clip whose header shows a lens with electronic contacts (its name and the aperture it
+reported) answers 1 for itself (source `lens`): such a lens is spherical unless a person
+records otherwise. Any other clip was shot on a lens with no contacts, which is how most
+anamorphic lenses mount; that is a hint, never proof, so it stays unanswered and a person
+decides. `--manual-lens` uses the same test. Exit status of show: 0 when every clip is answered,
+2 when a clip of a copied card is not.
 
 A card with a record (`card.json` beside it, see `card`) keeps the answer in the record, by clip
 id; `set` is then a dry run until --apply. A folder with no record gets `<folder>.squeeze.json`
-as before. `show` reads the record, then that file, then a BRAW file's own tag.
+as before. `show` reads the record, then that file, then a BRAW file's own tag, then the lens.
 """
 
 import os
@@ -47,7 +50,7 @@ def add_arguments(p):
     p.add_argument("--apply", action="store_true",
                    help="set: write the card's record (a card with a record is a dry run without it)")
     p.add_argument("--manual-lens", action="store_true",
-                   help="set: the factor goes to clips with no lens data, 1 to the rest")
+                   help="set: the factor goes to clips that show no lens with contacts, 1 to the rest")
 
 
 lens = rpshoot.lens
@@ -55,10 +58,11 @@ lens = rpshoot.lens
 
 def rows(files, exif):
     """[{file, factor, source, lens}] for media files. source: record, file tag (a BRAW
-    file's own), unanswered (a card clip with no answer) or none (not on a card)."""
+    file's own), lens (one with contacts: 1), unanswered (a card clip with no answer) or
+    none (not on a card)."""
     out = []
     for f in files:
-        fac, where = rpsqueeze.answer(f)
+        fac, where = rpsqueeze.answer(f, exif=exif.get(f, {}))
         source = where or ("unanswered" if rpsqueeze.asks_about(f) else "none")
         out.append({"file": f, "factor": fac, "source": source, "lens": lens(exif.get(f))})
     return out
@@ -80,9 +84,8 @@ def show(paths):
         fac = "?" if r["factor"] is None else f"{r['factor']:g}"  # below 1: squeezed in the height
         print(f"{fac:>6}  {r['source']:<10}  {r['lens'] or '(no lens data)':<34}  {r['file']}")
     open_ = [r for r in table if r["source"] == "unanswered"]
-    hint = sum(1 for r in open_ if not r["lens"])
     print(f"squeeze: {len(table)} clip(s), {len(open_)} unanswered"
-          + (f" ({hint} with no lens data: likely a manual lens)" if hint else ""), file=sys.stderr)
+          + (" (no lens with contacts in the header, so a person says what it was)" if open_ else ""), file=sys.stderr)
     return 2 if open_ else 0
 
 
@@ -117,9 +120,11 @@ def set_(folder, factor, clips, manual_lens, apply=False):
         unread = sorted(os.path.basename(f) for f in files if f not in exif)
         if unread:  # an unread clip has no lens data either: do not answer for it
             print(f"  [skip] metadata not read, left open: {', '.join(unread)}", file=sys.stderr)
-        named.update({os.path.basename(f): factor for f in files if f in exif and not lens(exif[f])})
+        # the same test as the lens rule: a placeholder or a typed name is no lens with contacts
+        named.update({os.path.basename(f): factor for f in files
+                      if f in exif and rpsqueeze.lens_answer(f, exif[f]) is None})
         if not named:
-            print("ERROR: every clip read in the folder names its lens; nothing to mark", file=sys.stderr)
+            print("ERROR: every clip read in the folder shows a lens with contacts; nothing to mark", file=sys.stderr)
             return 1
         own = os.path.abspath(folder).rstrip(os.sep) + rpsqueeze.SUFFIX
         said = (rpcard.load(folder)["answers"].get("squeeze") or {}).get("default") if has_record \

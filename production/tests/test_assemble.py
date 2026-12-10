@@ -1597,6 +1597,17 @@ class TestDesqueeze(Base):
         # Resolve 21.2.1 (sandbox, 2026-12-10) took '1.5', '1.33' and '2.0' and refused '2'.
         self.assertEqual([a.par_text(f) for f in (1.5, 1.33, 2, 2.0)], ["1.5", "1.33", "2.0", "2.0"])
 
+    def test_a_source_nothing_answers_leads_the_plan(self):
+        os.remove(os.path.join(os.path.dirname(self.one), "squeeze.json"))
+        card = os.path.dirname(self.one)
+        Path(card + ".card.json").write_text("{}")
+        self.addCleanup(os.remove, card + ".card.json")
+        dry = self.go()
+        self.assertEqual((dry["desqueeze"], len(dry["policy_warnings"])), ([], 1))
+        self.assertIn(f"squeeze unknown for 2 clip(s) of the card {card} (one.mov, two.mov)",
+                      dry["policy_warnings"][0])
+        self.assertIn("card_set", dry["policy_warnings"][0])
+
     def test_the_dry_run_lists_the_clip_and_sets_nothing(self):
         dry = self.go()
         self.assertEqual([(r["par"], r["current"], r["action"]) for r in dry["desqueeze"]],

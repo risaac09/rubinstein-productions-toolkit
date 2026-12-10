@@ -536,6 +536,14 @@ class TestApply(unittest.TestCase):
         dry = self.go(**kw)
         return dry, self.go(dry_run=False, expect_sha=dry["plan_sha"], **kw)
 
+    def test_an_open_squeeze_is_a_warning_and_takes_no_snapshot(self):
+        from rpresolve import squeeze
+        with mock.patch.object(squeeze, "open_lines", lambda paths: [f"squeeze unknown: {len(list(paths))} file(s)"]):
+            dry, r = self.real()
+        self.assertEqual(dry["policy_warnings"], [f"squeeze unknown: {len(PATHS)} file(s)"])
+        self.assertEqual(r["exit_status"], 0)
+        self.assertFalse([t for t in self.project.timelines if "[snapshot" in t.name])
+
     def target(self):
         return next(t for t in self.project.timelines if t.name == "Mix 9x16 [auto]")
 

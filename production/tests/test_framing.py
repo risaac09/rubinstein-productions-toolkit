@@ -367,6 +367,30 @@ class TestSqueeze(unittest.TestCase):
         with self.assertRaisesRegex(reframe.ReframeError, "squeeze"):
             reframe.plan(dict(m, squeeze=9), aspects=["9x16"], reader=Reader(PYXIS),
                          detect=detector((0, 0, 1, 1), PYXIS))
+        self.assertTrue(reframe.summary(dict(rep, squeeze_from="assumed")).startswith(
+            "WARNING: squeeze not read"))  # loose footage planned as 1.0 says so first
+
+    def test_the_cards_answer_is_read_and_a_card_clip_nothing_answers_is_refused(self):
+        from rpresolve import squeeze
+        box, kw = (2900.0, 1700.0, 3200.0, 2000.0), {"aspects": ["9x16"], "reader": Reader(PYXIS)}
+        with tempfile.TemporaryDirectory() as d:
+            card = os.path.join(os.path.realpath(d), "CAM-abc123")
+            os.makedirs(card)
+            clip = os.path.join(card, "a.mov")
+            for path, text in ((card + squeeze.CARD_SUFFIX, "{}"), (clip, "")):
+                with open(path, "w") as f:
+                    f.write(text)
+            m = {"source_path": clip, "clips": [{"name": "c", "spans": [{"in": 0, "out": 4}]}]}
+            with self.assertRaisesRegex(reframe.ReframeError, "squeeze unknown for 1 clip.*card_set.*or give squeeze"):
+                reframe.plan(m, detect=detector(box, PYXIS), **kw)
+            rep = reframe.plan(m, squeeze=1, detect=detector(box, PYXIS), **kw)  # the argument still answers
+            self.assertEqual((rep["squeeze"], rep["squeeze_from"]), (1.0, "argument"))
+            with mock.patch.object(squeeze, "lens_answer", lambda path, exif=None: 1.0):
+                rep = reframe.plan(m, detect=detector(box, PYXIS), **kw)
+            self.assertEqual((rep["squeeze"], rep["squeeze_from"]), (1.0, "lens"))
+            squeeze.write(card, default=1.5)
+            rep = reframe.plan(m, detect=detector(box, (9072, 4032)), **kw)
+            self.assertEqual((rep["squeeze"], rep["squeeze_from"], rep["size"]), (1.5, "record", [9072, 4032]))
 
 
 FFMPEG = reframe.FFMPEG

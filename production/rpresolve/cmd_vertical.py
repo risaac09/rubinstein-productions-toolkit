@@ -828,7 +828,11 @@ def apply_vertical(resolve, project_name, timeline, crops, source_timeline=None,
            "targets": targets, "plates": plates, "unframed_below": unframed,
            "skipped": skipped,
            "unmoved_comps": _unmoved(targets, items), "results": [], "plate_results": [],
-           "plan_sha": sha, "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
+           "plan_sha": sha, "dry_run": dry_run, "exit_status": 0,
+           # beside `policy`, not in it: an open squeeze is no reason to snapshot the timeline
+           "policy_warnings": policy + rpsqueeze.open_lines(
+               p for p in (workflows._item_path(it) or crop.get("path")
+                           for it, crop in zip(items, c["items"])) if p)}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:

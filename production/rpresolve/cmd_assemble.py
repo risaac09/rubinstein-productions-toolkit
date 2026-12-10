@@ -494,7 +494,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
            "dry_run": dry_run,
            "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
            "ui_restore_problems": [], "exit_status": 0,
-           "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]}
+           "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]
+           + rpsqueeze.open_lines(r["path"] for r in p["spans"])}
     if dry_run:
         return out
     ledgercheck.refuse_unless_overridden(report)
@@ -1256,6 +1257,8 @@ def run(args):
     except Refused as e:
         print(f"assemble: {e}")
         return 2
+    for line in rpsqueeze.open_lines(r["path"] for r in p["spans"]):
+        print("WARNING: " + line)
     for r in p["spans"]:
         win = f"  {r['window']}, {r['plate']} f of #{r['index'] - 1} playing on" if r.get("plate") else ""
         print(f"#{r['index']:<3} {r['frames']:>4} f  in {r['in']:9.3f} s"

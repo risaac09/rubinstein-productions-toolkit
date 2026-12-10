@@ -82,9 +82,9 @@ writes.
 | `sync_measure` | offline | Where one recording sits against another from the sound both heard (a camera and a recorder, or two cameras): the offset in seconds and in frames with the half-frame residual of frame placement, clock drift (ms per minute, ppm, over the overlap, and the retime that would cancel it), and each window's normalized correlation and peak ratio. A weak or inconsistent result is not called a match. |
 | `trim_review` | offline | Long silences from the source audio, fillers, repeats and Whisper loops from the word JSON, as proposals (keep, tighten, cut-candidate) in a TSV. Over a cut manifest the times run along each clip. Nothing is cut. |
 | `card_show` | offline | A copied card's record from any path in or beside the copy ([card-record.md](card-record.md)): schema 1 or 2, problems, clips with their in-card proxies, the squeeze answers (a legacy `squeeze.json` folded in), the SHA256SUMS and `offsite.txt` state, and what is still open. |
-| `card_check` | offline | One card, or every card under a folder, against S1 to S5 (record, checksums, squeeze answer, offsite, folder name); one row per card naming each failing standard. `quick` (the default) skips the hashing. |
+| `card_check` | offline | One card, or every card under a folder, against S1 to S5 (record, checksums, squeeze answer, offsite, folder name); one row per card naming each failing standard. A clip answers S3 by a person's record, a BRAW file's own tag, or a header that shows a lens with electronic contacts (which answers 1). `quick` (the default) skips the hashing. |
 | `card_set` | offline, writes a file | Squeeze answers (whole card or named clips, by clip id or file name) and the project slug, written into a card's record. A lens turned 90 degrees squeezes the height: `squeeze` with `axis` `height` records 1 over the factor (1.5 becomes 0.6667). Dry run with a `plan_sha` first; the real run replaces `card.json` atomically (every key kept, schema 1 upgraded), reads it back through the loader, and is journalled. Refused inside a git tree. It touches no footage and no other sidecar. |
-| `sheets` | offline, writes files | Contact sheets of every video under a folder, desqueezed by the card's record, written to `out` (a local folder, not in a git tree, not under `/Volumes`). A BRAW source is read through its proxy. |
+| `sheets` | offline, writes files | Contact sheets of every video under a folder, desqueezed by the card's record, written to `out` (a local folder, not in a git tree, not under `/Volumes`). A BRAW source is read through its proxy. The summary starts with a WARNING for each card that has a clip whose squeeze nothing answers, naming the card and the `card_set` call. |
 | `shoot_table` | offline | One CSV row per clip of a shoot: camera, start, duration, fps, size, profile, lens and audio, with long-take, VFR, off-speed, weak-audio and unexpected-camera flags, a `clock_base` per row, a per-camera `camera_offset` for a clock set wrong, and a capture-audio audit (streams, noise floor, clipping, dead channel, dual mono, room tone). |
 | `qc` | offline | One FAIL-first QC table for a rendered file: black, freeze, scene cuts, loudness range, silence, phone-speaker proxy, sha256, and with `destination` deliver_check's rows (plus social fps and safe zone for a social one). With `words`, `stems` or `shots`, speech against the rest, stems summed against the mix, and true peak and silence at each cut. WARN rows never fail the table. The privacy row warns on a camera id or name only with `destination` (a delivery); without one the row passes with a note, since a camera original or proxy carries its body's id by design. Opt-in rows: `sync_ref` adds sync (offset gates at one frame of the file's rate, half a frame warns; drift over several windows is advisory), `colour` and `stabiliser` add advisory rows. The colour row reads every frame at 1.5 a second with bars masked, FAILs on hard clipping and WARNs over 1 percent above Y 235; the stabiliser row WARNs on the worst of 12 bursts and never gates. All three were calibrated on 2026-11-14 against 39 renders and proxies, none handheld; a failed read in colour or stabiliser is a WARN row. |
 | `pipeline_proof` | offline | A test render against a reference render: luma and chroma shift, range, level shift, PSNR, SSIM and VMAF (where ffmpeg has libvmaf), PASS or FAIL per row. Needs numpy. |
@@ -148,6 +148,14 @@ tree and never overwrites an `.srt`.
 - **Plan first.** `dry_run` defaults to true and returns a `plan_sha`. A real
   run needs that `plan_sha` and is refused when the plan has changed since
   (files, media pool, items or grades differ).
+- **An open squeeze leads the plan.** `ingest`, `assemble_timeline`, `cut`,
+  `timeline_from_clips` and `vertical_apply` put one line in `warnings`, and
+  at the head of the `summary`, for each copied card that has a clip whose
+  squeeze nothing answers: no person's record, no BRAW tag, no lens with
+  electronic contacts in the header ([edit-methods.md](edit-methods.md),
+  Anamorphic footage). The line names the card, the clips and the `card_set`
+  call that answers them. Nothing is refused and no snapshot is taken: the
+  clip is used as stored, so answer first and run the dry run again.
 - **Warn and snapshot where the old guard refused (decision of 2026-12-10).**
   A write that reaches past what these tools made is no longer refused for
   that alone. Its dry run lists each such case in `warnings` and starts the
@@ -663,9 +671,13 @@ version, keeps the subject's whole head. The rules, in `rpresolve/reframe.py`:
   the head was there to keep.
 - **Squeeze is read.** An anamorphic source is planned on its desqueezed
   picture (width × squeeze). The squeeze comes from the manifest's
-  `squeeze`, the `squeeze` argument or the file's tag (BRAW writes
-  `anamorphic`), in that order; with none it is 1.0, and the summary says
-  it was assumed. The S5II container carries no squeeze flag, so give it.
+  `squeeze`, the `squeeze` argument, then what `rpresolve.squeeze` answers:
+  a person's record on the card, the file's tag (BRAW writes `anamorphic`),
+  or 1 for a header that shows a lens with electronic contacts. A clip of
+  a copied card with none of those is refused, naming the card and the
+  `card_set` call that answers it. Footage that is not a card copy is
+  planned as 1.0, and the summary starts with a WARNING saying it was
+  assumed. The S5II container carries no squeeze flag, so record it.
   The transform for a squeezed clip assumes Resolve fits its desqueezed
   picture once the clip's Pixel Aspect Ratio is set. No live run has
   checked that yet, so `reframe_apply` warns on every squeezed item.
@@ -780,8 +792,8 @@ Panasonic's [S5II](https://help.na.panasonic.com/?p=415581) and
 PYXIS open gate as 6048x4032, matching the Blackmagic row. The PYXIS page lists
 the 6:5 anamorphic size but no squeeze, so the 1.5x and 2x rows are examples of
 a lens, not a camera setting. The S5II records no anamorphic mode of its own:
-its desqueeze is a display aid only, so its files carry no squeeze tag. Give
-`squeeze` yourself.
+its desqueeze is a display aid only, so its files carry no squeeze tag. Record
+the squeeze on the card (`card_set`), or give `squeeze` yourself.
 
 **The framing rules, and how far to trust them.**
 

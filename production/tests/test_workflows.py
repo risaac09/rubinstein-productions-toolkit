@@ -55,6 +55,22 @@ class TestIngest(unittest.TestCase):
         self.assertEqual((real["results"][0]["result"], real["exit_status"]), ("tagged", 0))
         self.assertIs(project.pool.current, project.root)
 
+    def test_a_card_clip_whose_squeeze_nothing_answers_leads_the_plan(self):
+        with tempfile.TemporaryDirectory() as d:
+            card = os.path.join(os.path.realpath(d), "CAM-abc123")
+            os.makedirs(card)
+            Path(card + ".card.json").write_text("{}")
+            clip = os.path.join(card, "a.mov")
+            Path(clip).write_bytes(b"media")
+            rows = [row(clip), row("/media/loose.mov")]
+            dry = workflows.ingest(FakeResolve(FakeProject()), "Sandbox", [], dry_run=True, rows=rows)
+            self.assertEqual(len(dry["policy_warnings"]), 1)  # loose footage: nobody is asked
+            self.assertIn(f"squeeze unknown for 1 clip(s) of the card {card} (a.mov)", dry["policy_warnings"][0])
+            self.assertIn(f"card_set (path {card}, squeeze 1 for a spherical lens", dry["policy_warnings"][0])
+            Path(card + ".squeeze.json").write_text('{"default": 1}')
+            again = workflows.ingest(FakeResolve(FakeProject()), "Sandbox", [], dry_run=True, rows=rows)
+            self.assertEqual((again["policy_warnings"], again["plan_sha"]), ([], dry["plan_sha"]))
+
     def test_refusals_write_nothing(self):
         p = FakeProject(mode="davinciYRGB")
         with self.assertRaises(workflows.Refused):
@@ -167,6 +183,12 @@ class TestCut(unittest.TestCase):
             self.assertEqual(r["would_create"], ["T_hi [auto]", "T_hi_9x16 [auto]"])
             self.assertEqual((r["results"], r["dry_run"]), ([], True))
             self.assertEqual(len(r["plan_sha"]), 64)
+            self.assertEqual(r["policy_warnings"], [])  # not a card copy
+            with mock.patch.object(workflows.rpsqueeze, "open_lines",
+                                   lambda paths: [f"squeeze unknown: {os.path.basename(p)}" for p in paths]):
+                warned = workflows.cut(FakeResolve(project), "Sandbox", manifest, prefix="T",
+                                       dry_run=True, audio=False)
+            self.assertEqual(warned["policy_warnings"], ["squeeze unknown: source.bin"])
             with open(src, "ab") as f:
                 f.write(b"changed")
             with self.assertRaises(workflows.Refused):

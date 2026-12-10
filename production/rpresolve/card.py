@@ -15,7 +15,7 @@ A copied card is a folder with proofs and answers beside it:
     cards(root)     every card folder under a root
 
 The standards: S1 a sound record beside the folder; S2 a SHA256SUMS that verifies the folder;
-S3 a squeeze answer for every clip (a record, or a BRAW file's own tag); S4 an offsite.txt
+S3 a squeeze answer for every clip (a record, a BRAW file's own tag, or a lens with contacts in the header); S4 an offsite.txt
 for this card; S5 the folder named <CAM>-<id6>. Stdlib only.
 """
 
@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 
@@ -427,10 +428,10 @@ def clip_for(card, path):
     """The clip of a loaded card that `path` is, or that it is the proxy of; None for any
     other file. Second item: True when `path` is the proxy."""
     rel = os.path.relpath(os.path.abspath(path), card["root"]).replace(os.sep, "/")
-    for c in card["clips"]:
-        if rel == c["relpath"]:
+    for c in card["clips"]:  # a stored path may start "./" (older records), as a SHA256SUMS line may
+        if rel == posixpath.normpath(c["relpath"]):
             return c, False
-        if rel == c.get("proxy"):
+        if c.get("proxy") and rel == posixpath.normpath(c["proxy"]):
             return c, True
     return None, False
 
@@ -446,15 +447,15 @@ def proxy_of(path):
     return full if full and os.path.isfile(full) else None
 
 
-def squeeze_answer(card, clip):
+def squeeze_answer(card, clip, exif=None):
     """(factor, where) for one clip dict of a loaded card: "record" (answers.squeeze, which
-    includes a folded legacy file), "file tag" (a BRAW file's own), or (None, None)."""
+    includes a folded legacy file), "file tag" (a BRAW file's own), "lens" (a lens with contacts
+    in the header: 1.0), or (None, None). exif: the clip's exiftool dict when it was read already."""
     sq = card["answers"].get("squeeze") or {}
     f = (sq.get("clips") or {}).get(clip["clip_id"], sq.get("default"))
     if f is not None:
         return float(f), "record"
-    tag = squeeze.file_tag(os.path.join(card["root"], clip["relpath"]))
-    return (tag, "file tag") if tag is not None else (None, None)
+    return squeeze.from_file(os.path.join(card["root"], clip["relpath"]), exif=exif)
 
 
 def profile_answer(card, clip):
@@ -481,7 +482,11 @@ def _record_newer(root, checked_utc):
 
 
 def _open(card):
-    out = [f"squeeze {c['clip_id']}" for c in card["clips"] if squeeze_answer(card, c)[0] is None]
+    sq = card["answers"].get("squeeze") or {}
+    bare = [c for c in card["clips"] if (sq.get("clips") or {}).get(c["clip_id"], sq.get("default")) is None]
+    exif = squeeze.headers(os.path.join(card["root"], c["relpath"]) for c in bare)  # one exiftool run for the card
+    out = [f"squeeze {c['clip_id']}" for c in bare
+           if squeeze_answer(card, c, exif.get(os.path.join(card["root"], c["relpath"]), {}))[0] is None]
     if not card["offsite"]["ok"]:
         out.append("offsite")
     elif _record_newer(card["root"], card["offsite"]["checked_utc"]):

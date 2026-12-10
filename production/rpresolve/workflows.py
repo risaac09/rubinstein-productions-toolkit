@@ -105,7 +105,8 @@ def ingest(resolve, project_name, paths, parent="Source", dry_run=False, project
            rows=None, check_cancel=None, expect_sha=None):
     """Detect, plan and (unless dry_run) import and tag, in the open project
     named project_name. Returns {project, dry_run, plan, results, counts,
-    missing, flagged, exit_status, plan_sha}. exit_status: 0 done as planned,
+    missing, flagged, exit_status, plan_sha, policy_warnings (one line per card with a clip
+    whose squeeze nothing answers: squeeze.open_lines)}. exit_status: 0 done as planned,
     2 something needs a person (Review, corrupt, VFR), 1 any FAILED row."""
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     mode = str(project.GetSetting("colorScienceMode") or "")
@@ -152,6 +153,7 @@ def ingest(resolve, project_name, paths, parent="Source", dry_run=False, project
     return {"project": {"name": pin.name, "id": pin.unique_id}, "dry_run": dry_run,
             "plan": plan, "results": results, "counts": counts, "missing": missing,
             "flagged": flagged, "plan_sha": sha,
+            "policy_warnings": rpsqueeze.open_lines(e["path"] for e in plan if e["action"] != rpingest.SKIP),
             "exit_status": 1 if failed else (2 if flagged else 0)}
 
 
@@ -585,7 +587,8 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
     and/or 1x1; default 9x16, none with make_9x16 false). Returns {project,
     gate, source_item, aspects, would_create, unreframed, refused,
     reframes, skipped_existing, results, left_behind, ui_restore_problems,
-    plan_sha, exit_status, settings_drift_rows, exclude, exclude_note, not_built}. not_built
+    plan_sha, exit_status, settings_drift_rows, exclude, exclude_note, not_built,
+    policy_warnings (squeeze.open_lines of the sources)}. not_built
     names each manifest field cut ignores (audio_lead, music, transition ...), one line each. `exclude` (absolute
     path) is the operator's exclude list, checked by cut_gate (a gate passed in
     carries its own): the result's `exclude` is its path, takes and hash, or None with
@@ -709,7 +712,8 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                             if (m.get("method") or {}).get("end") else [])),
            "skipped_existing": skipped, "results": [], "left_behind": [],
            "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0,
-           "settings_drift_rows": []}
+           "settings_drift_rows": [],
+           "policy_warnings": rpsqueeze.open_lines(s["path"] for s in found_sources)}
     if scaling_note:
         out["input_scaling_note"] = scaling_note
     if dry_run:
@@ -935,7 +939,8 @@ def timeline_from_clips(resolve, project_name, name, bin=None, clips=None, order
     The current timeline, playhead and page are put back. Returns {project,
     timeline, rate, order, plan, skipped, total_frames, conformed, plan_sha,
     dry_run, created, items, problems, left_behind, lands_in_bin,
-    ui_restore_problems, exit_status}. The new timeline goes into the media-pool
+    ui_restore_problems, exit_status, policy_warnings (squeeze.open_lines of the clips'
+    files)}. The new timeline goes into the media-pool
     folder that is open in Resolve (CreateEmptyTimeline adds it there);
     lands_in_bin names it."""
     from . import clipline as cl
@@ -978,7 +983,8 @@ def timeline_from_clips(resolve, project_name, name, bin=None, clips=None, order
            "conformed": [r["name"] for r in rows if r["conformed"]], "plan_sha": sha,
            "dry_run": dry_run, "created": None, "items": [], "problems": [], "left_behind": None,
            "lands_in_bin": api._safe_call(media_pool.GetCurrentFolder(), "GetName"),
-           "ui_restore_problems": [], "exit_status": 0}
+           "ui_restore_problems": [], "exit_status": 0,
+           "policy_warnings": rpsqueeze.open_lines(r["path"] for r in rows if r.get("path"))}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
