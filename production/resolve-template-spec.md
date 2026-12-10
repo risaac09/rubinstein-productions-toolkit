@@ -407,6 +407,9 @@ every marker within a pixel. Negative Tilt moves the picture down and shows
 the top of the source. The earlier sandbox 9:16 confirmed Pan only because
 a 9:16 at scaleToFit is fit by width. `TILT_CONFIRMED` is `True` and the
 unconfirmed notes are gone; they come back if it is set to `False`.
+Re-checked on 21.2.1 (2026-12-10) with the stock 9:16 fixture, set
+through `transform_apply` and exported with `export_frame`: both
+confirmed, every marker within a pixel.
 
 ### Re-checking Pan and Tilt (a new Resolve version)
 

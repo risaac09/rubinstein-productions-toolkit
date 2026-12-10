@@ -187,7 +187,8 @@ class TestImportTimeline(Base):
         self.assertIn("every transition in place (placed as Cross Dissolve)", real["summary"])
         call = rf.CALLS[[c[1] for c in rf.CALLS].index("ImportTimelineFromFile")]
         self.assertEqual(call[2], (self.file, {"timelineName": self.name,
-                                               "importSourceClips": True}))
+                                               "importSourceClips": True,
+                                               "setProjectSettings": False}))
 
     def test_a_dry_run_imports_nothing_and_journals_nothing(self):
         call("import_timeline", {"name": self.name, "file": self.file}, self.resolve)

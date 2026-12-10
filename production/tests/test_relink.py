@@ -298,6 +298,21 @@ class TestRelinkTool(Base):
         self.assertNotEqual(row["status"], "VERIFIED")
         self.assertNotIn("WARNING", dry["summary"])
 
+    def test_online_clips_are_not_counted_as_offline_paths(self):
+        dry = self.run_tool(online=True)
+        self.assertEqual(dry["offline_volumes"], {"/card/DCIM": 2})  # P3's own file is on disk
+
+    def test_an_online_clip_with_no_other_copy_does_not_leave_the_run_unfinished(self):
+        os.remove(os.path.join(self.nas, "P3.MOV"))
+        dry = self.run_tool(online=True)
+        real = self.run_tool(online=True, dry_run=False, plan_sha=dry["plan_sha"])
+        self.assertEqual(real["counts"], {"relinked": 2, "refused": 1})
+        self.assertEqual(real["exit_status"], 0)  # every offline clip relinked
+
+    def test_a_folder_run_names_each_bin_from_the_root(self):
+        dry = self.run_tool(folder="GH7")
+        self.assertEqual({r["bin"] for r in dry["results"]}, {"GH7"})
+
     def test_a_failed_snapshot_relinks_nothing(self):
         dry = self.run_tool()
         self.resolve.pm.save_fails = True

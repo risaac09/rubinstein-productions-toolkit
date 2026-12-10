@@ -214,8 +214,9 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     media_pool, root = api.media_pool_root(project)
     start = _find_bin(root, folder) if folder else root
+    prefix = "/".join(p for p in (folder or "").split("/") if p)  # bins are named from the root
     pool, offline, was_online = {}, [], set()
-    for bin_path, clip in _walk_bins(start):
+    for bin_path, clip in _walk_bins(start, prefix):
         props = clip.GetClipProperty() or {}
         path = props.get("File Path") or ""
         if not path:
@@ -227,13 +228,15 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
             was_online.add(clip.GetUniqueId())
     online_count = len(pool) - len(offline)
     if online:  # planned after the offline ones, in pool order
-        offline += [(b, c, c.GetClipProperty() or {}) for b, c in _walk_bins(start)
+        offline += [(b, c, c.GetClipProperty() or {}) for b, c in _walk_bins(start, prefix)
                     if c.GetUniqueId() in was_online]
 
     if index is None:
         index = rprelink.index_roots(search_roots, check=check_cancel)
     volumes = {}
-    for _, _, p in offline:
+    for _, c, p in offline:
+        if c.GetUniqueId() in was_online:
+            continue  # its file is there: not an offline path
         v = rprelink.volume_of(p["File Path"])
         volumes[v] = volumes.get(v, 0) + 1
     votes = rprelink.folder_votes([os.path.basename(p["File Path"]) for _, _, p in offline], index)
@@ -328,7 +331,9 @@ def relink(resolve, project_name, search_roots, folder=None, dry_run=True, proje
                 results.append(row(e, "refused"))
         out["results"] = results
         failed = any(r["result"].startswith("FAILED") for r in results)
-        left = any(r["result"] != "relinked" for r in results)
+        # An online clip with no other copy is not a clip left offline.
+        left = any(r["result"] != "relinked" and not (e["online"] and r["result"] == "refused")
+                   for e, r in zip(entries, results))
         out["exit_status"] = 1 if failed or out["problems"] else (2 if left else 0)
     counts = {}
     for r in out["results"]:
@@ -1072,8 +1077,10 @@ def import_timeline(resolve, project_name, name, file, dry_run=False, project_id
             check_cancel()
         folder = media_pool.GetCurrentFolder()
         before = {_uid(c) for c in api._safe_call(folder, "GetClipList") or []}
+        # setProjectSettings (21.2.1, default True) would let the file reset the project's settings.
         tl = media_pool.ImportTimelineFromFile(file, {"timelineName": name,
-                                                      "importSourceClips": True})
+                                                      "importSourceClips": True,
+                                                      "setProjectSettings": False})
         # the clips the import added to the open bin, named even when the timeline is wrong
         out["clips_added"] = [api._safe_call(c, "GetName")
                               for c in api._safe_call(folder, "GetClipList") or []
