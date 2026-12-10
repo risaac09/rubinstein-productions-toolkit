@@ -1468,7 +1468,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
                       "description": "The video track (default V1). A montage assembled with a "
                       "scale-window or crop-window is on track 2; V1 holds only its plates."},
@@ -1520,7 +1520,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "effect": {"type": "string", "enum": sorted(cmd_effect.WIRING),
                        "description": "The macro id (fusion-macros.md)."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
@@ -1714,7 +1714,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "plan": {"type": "string",
                      "description": "Absolute path of the framing plan JSON reframe_plan wrote."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
@@ -1745,7 +1745,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
                       "description": "The video track (default V1)."},
             "items": {"type": "array", "minItems": 1, "maxItems": 500,
@@ -1785,7 +1785,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
                       "description": "The video track (default V1). A montage assembled with a "
                       "scale-window or crop-window is on track 2; V1 holds only its plates."},
@@ -1815,7 +1815,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "track": {"type": "integer", "minimum": 1, "default": 1,
                       "description": "The video track whose clips get their sound (default V1)."},
             **DRY_RUN},
@@ -1888,7 +1888,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "language": {"type": "string", "enum": sorted(workflows.CAPTION_LANGUAGES),
                          "default": "en", "description": "The spoken language."},
             **DRY_RUN},
@@ -1946,7 +1946,7 @@ def register(registry):
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
-                         "description": "An ' [auto]' timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
             "manifest": {"type": "string", "description": "Absolute path of a cut manifest."},
             "source": {"type": "string",
                        "description": "Absolute path of the source media, instead of a manifest."},
