@@ -167,9 +167,16 @@ def main():
         print("Reads")
         err, st = c.tool("resolve_status")
         check(not err and st["project"]["unique_id"] == a.project_id, "resolve_status names the sandbox")
-        err, r = c.tool("list_timelines", **P, limit=500)
-        check(not err and r["total"] == len(before["timelines"]), "list_timelines counts every timeline")
-        plain = next((t["name"] for t in r.get("rows", []) if not t["auto"]), None)
+        # Page it: a reply over the server's size cap comes back as text, not structured.
+        rows, off, total, err = [], 0, None, False
+        while not err and (total is None or off < total):
+            err, r = c.tool("list_timelines", **P, limit=50, offset=off)
+            total = r.get("total", 0) if not err else 0
+            rows += r.get("rows", [])
+            off += 50
+        check(not err and total == len(before["timelines"]) == len(rows),
+              "list_timelines counts every timeline")
+        plain = next((t["name"] for t in rows if not t["auto"]), None)
         err, r = c.tool("timeline_items", **P, timeline=a.timeline, track=1, grades=False)
         check(not err and r["total"] > 0, "timeline_items reads the origin")
         v1_items = r.get("total", 0)
@@ -178,8 +185,9 @@ def main():
 
         print("Refusals")
         if plain:
-            err, r = c.tool("apply_grade", **P, timeline=plain, lut={"path": a.lut})
-            check(err and "[auto]" in r["summary"], "apply_grade refuses a timeline that is not [auto]")
+            err, r = c.tool("apply_grade", **P, timeline=plain, lut={"path": a.lut}, overwrite=True)
+            check(not err and r["summary"].startswith("WARNING") and "snapshot" in r["summary"],
+                  "apply_grade on a timeline that is not [auto] warns and plans a snapshot (dry run)")
         err, r = c.tool("duplicate_timeline_auto", project="Some Other Project",
                         timeline=a.timeline, new_name=dup_name)
         check(err, "a write naming another project is refused")
