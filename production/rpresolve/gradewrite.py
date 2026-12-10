@@ -129,7 +129,13 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
             if check_cancel:
                 check_cancel()
             pin.check(pm)
-            ok, detail = one(all_items[t["index"] - 1], t)
+            item = all_items[t["index"] - 1]
+            group_before = grade.group_fingerprints(item)
+            ok, detail = one(item, t)
+            moved = grade.changed_graphs(item, group_before)
+            if moved:  # the group's graph is shared by every clip in it (T67)
+                ok, detail = False, (f"the colour group's {' and '.join(moved)} graph changed "
+                                     f"(T67); {detail}")
             out["results"].append({"index": t["index"], "name": t["name"], "ok": ok,
                                    "detail": detail})
     out["leaks"] = [label for (label, it), b in zip(watched, before) if _sig(it) != b]

@@ -36,7 +36,7 @@ from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
-from .. import snapshot
+from .. import snapshot, traps
 from .registry import WRITE, Tool
 
 DESTRUCTIVE = {**WRITE, "destructiveHint": True}
@@ -108,12 +108,37 @@ def _journalled(tool, args, run, wid_box=None):
     return result
 
 
-def _go(tool, args, run, wid_box=None):
+def _project(ctx, args):
+    """The open project, for the trap checks; None for a tool that names no project."""
+    if ctx is None or "project" not in args:
+        return None
+    pm = api._safe_call(ctx.session.get(), "GetProjectManager")
+    return api._safe_call(pm, "GetCurrentProject")
+
+
+def _go(tool, args, run, ctx=None, wid_box=None):
     """A dry run, or a journalled real run, with its policy warnings made loud: each goes
-    into the result's warnings and leads the summary."""
-    r = run() if args["dry_run"] else _journalled(tool, args, run, wid_box)
+    into the result's warnings and leads the summary. A dry run also gets the warnings of
+    the known traps that bite this tool (rpresolve.traps) and remembers which timeline was
+    current; the real run is refused right before the write when another one is."""
+    project = _project(ctx, args)
+    pinned = []
+
+    def guarded():
+        if project is not None:
+            pinned.append(traps.check_pin(args.get("plan_sha"), project))
+        return run()
+
+    r = run() if args["dry_run"] else _journalled(tool, args, guarded, wid_box)
+    extra = [w for w in pinned if w]
+    if project is not None and args["dry_run"]:
+        traps.remember(r.get("plan_sha"), project)
+        extra = traps.warnings_for(tool, args, r, project)
+    if extra:
+        r["warnings"] = list(r.get("warnings") or []) + extra
+        r["summary"] = (r.get("summary") or "") + "".join(f" TRAP {w}" for w in extra)
     policy = r.pop("policy_warnings", None) or []
-    if policy:
+    if policy:  # last in warnings and first in the summary: a snapshot comes before anything
         r["warnings"] = list(r.get("warnings") or []) + policy
         r["summary"] = " ".join(f"WARNING: {w}." for w in policy) + " " + (r.get("summary") or "")
     return r
@@ -136,7 +161,7 @@ def ingest(args, ctx):
             check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha")))
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("ingest", args, run)
+        r = _go("ingest", args, run, ctx)
     r["missing"] = missing
     if not args["dry_run"]:  # the proxies outlive this call; link_proxies attaches them
         r["proxies"] = rpproxies.start(args["project"], [
@@ -223,7 +248,7 @@ def cut(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("cut", args, run)
+        return _go("cut", args, run, ctx)
 
 
 def _unreframed(names):
@@ -291,7 +316,7 @@ def duplicate_timeline_auto(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("duplicate_timeline_auto", args, run)
+        return _go("duplicate_timeline_auto", args, run, ctx)
 
 
 def set_current_timeline(args, ctx):
@@ -317,7 +342,7 @@ def set_current_timeline(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("set_current_timeline", args, run)
+        return _go("set_current_timeline", args, run, ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +377,7 @@ def set_color_management(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("set_color_management", args, run)
+        return _go("set_color_management", args, run, ctx)
 
 
 def timeline_from_clips(args, ctx):
@@ -383,7 +408,7 @@ def timeline_from_clips(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("timeline_from_clips", args, run)
+        r = _go("timeline_from_clips", args, run, ctx)
     page = _page(r["plan"], args)
     r["plan"] = page.pop("rows")
     r.update(page)
@@ -426,7 +451,7 @@ def import_timeline(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("import_timeline", args, run)
+        r = _go("import_timeline", args, run, ctx)
     page = _page(r["events"], args)
     r["events"] = page.pop("rows")
     r.update(page)
@@ -461,7 +486,7 @@ def apply_grade(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("apply_grade", args, run)
+        return _go("apply_grade", args, run, ctx)
 
 
 def reframe_apply(args, ctx):
@@ -495,7 +520,7 @@ def reframe_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("reframe_apply", args, run)
+        return _go("reframe_apply", args, run, ctx)
 
 
 def transform_apply(args, ctx):
@@ -525,7 +550,7 @@ def transform_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("transform_apply", args, run)
+        return _go("transform_apply", args, run, ctx)
 
 
 def _items_summary(r, doing, done, tool):
@@ -557,7 +582,7 @@ def cdl_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("cdl_apply", args, run)
+        return _go("cdl_apply", args, run, ctx)
 
 
 def copy_grade(args, ctx):
@@ -577,7 +602,7 @@ def copy_grade(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("copy_grade", args, run)
+        return _go("copy_grade", args, run, ctx)
 
 
 def color_versions(args, ctx):
@@ -598,7 +623,7 @@ def color_versions(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("color_versions", args, run)
+        return _go("color_versions", args, run, ctx)
 
 
 def export_frame(args, ctx):
@@ -623,7 +648,7 @@ def export_frame(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("export_frame", args, run)
+        return _go("export_frame", args, run, ctx)
 
 
 def stabilize(args, ctx):
@@ -661,7 +686,7 @@ def stabilize(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("stabilize", args, run)
+        return _go("stabilize", args, run, ctx)
 
 
 def camera_sound(args, ctx):
@@ -687,7 +712,7 @@ def camera_sound(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("camera_sound", args, run)
+        return _go("camera_sound", args, run, ctx)
 
 
 def _skipped_note(r):
@@ -725,7 +750,7 @@ def apply_effect(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("apply_effect", args, run)
+        return _go("apply_effect", args, run, ctx)
 
 
 def _colour_line(r):
@@ -827,7 +852,7 @@ def assemble_timeline(args, ctx):
         return cmd_assemble.compact(r)
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("assemble_timeline", args, run)
+        return _go("assemble_timeline", args, run, ctx)
 
 
 def vertical_apply(args, ctx):
@@ -872,7 +897,7 @@ def vertical_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("vertical_apply", args, run)
+        return _go("vertical_apply", args, run, ctx)
 
 
 def _queue_summary(r, key, config):
@@ -953,7 +978,7 @@ def queue_render(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("queue_render", args, several if "destinations" in args else one)
+        return _go("queue_render", args, several if "destinations" in args else one, ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -994,7 +1019,7 @@ def create_captions(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("create_captions", args, run)
+        return _go("create_captions", args, run, ctx)
 
 
 def deliver_captions(args, ctx):
@@ -1026,7 +1051,7 @@ def deliver_captions(args, ctx):
         r["exit_status"] = 0
         return r
 
-    return _go("deliver_captions", args, run)
+    return _go("deliver_captions", args, run, ctx)
 
 
 def deliver_fix_loudness(args, ctx):
@@ -1066,7 +1091,7 @@ def deliver_fix_loudness(args, ctx):
                         "untouched. Listen before delivering: the ear check is the reviewer's.")
         return r
 
-    return _go("deliver_fix_loudness", args, run)
+    return _go("deliver_fix_loudness", args, run, ctx)
 
 
 def _fix_peak(args, ctx, dest, path, size):
@@ -1101,7 +1126,7 @@ def _fix_peak(args, ctx, dest, path, size):
                         "untouched. Listen before delivering: the ear check is the reviewer's.")
         return r
 
-    return _go("deliver_fix_loudness", args, run)
+    return _go("deliver_fix_loudness", args, run, ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -1225,7 +1250,7 @@ def sync(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("sync", args, run)
+        return _go("sync", args, run, ctx)
 
 
 def trim_review_markers(args, ctx):
@@ -1277,7 +1302,7 @@ def trim_review_markers(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("trim_review_markers", args, run)
+        return _go("trim_review_markers", args, run, ctx)
 
 
 def link_proxies(args, ctx):
@@ -1292,7 +1317,7 @@ def link_proxies(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("link_proxies", args, run)
+        return _go("link_proxies", args, run, ctx)
 
 
 def relink(args, ctx):
@@ -1338,7 +1363,7 @@ def relink(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("relink", args, run)
+        r = _go("relink", args, run, ctx)
     page = _page(r.pop("results"), args)
     r["results"] = page.pop("rows")
     r.update(page)
@@ -1367,7 +1392,7 @@ def clip_keywords(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("clip_keywords", args, run, wid_box)
+        return _go("clip_keywords", args, run, ctx, wid_box)
 
 
 def camera_bins(args, ctx):
@@ -1395,7 +1420,7 @@ def camera_bins(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("camera_bins", args, run, wid_box)
+        r = _go("camera_bins", args, run, ctx, wid_box)
     page = _page(r.pop("results"), args)
     r["results"] = page.pop("rows")
     r.update(page)
@@ -1429,7 +1454,7 @@ def retag_input_space(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        r = _go("retag_input_space", args, run, wid_box)
+        r = _go("retag_input_space", args, run, ctx, wid_box)
     page = _page(r.pop("results"), args)
     r["results"] = page.pop("rows")
     r.update(page)
