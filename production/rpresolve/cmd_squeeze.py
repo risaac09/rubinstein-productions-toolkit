@@ -20,12 +20,17 @@ A clip whose header shows a lens with electronic contacts (its name and the aper
 reported) answers 1 for itself (source `lens`): such a lens is spherical unless a person
 records otherwise. Any other clip was shot on a lens with no contacts, which is how most
 anamorphic lenses mount; that is a hint, never proof, so it stays unanswered and a person
-decides. `--manual-lens` uses the same test. Exit status of show: 0 when every clip is answered,
+decides, unless the owner's pipeline config says every manual lens used since a day is an
+anamorphic of one factor (`"no_lens_squeeze": {"factor": 1.5, "from": "YYYY-MM-DD"}` in the
+file $RP_PIPELINE_CONFIG names). A clip shot on or after that day by a camera that recorded an
+aperture of 0 then answers that factor (source `no lens`); `show` prints the setting it read.
+`--manual-lens` uses the lens test. Exit status of show: 0 when every clip is answered,
 2 when a clip of a copied card is not.
 
 A card with a record (`card.json` beside it, see `card`) keeps the answer in the record, by clip
 id; `set` is then a dry run until --apply. A folder with no record gets `<folder>.squeeze.json`
-as before. `show` reads the record, then that file, then a BRAW file's own tag, then the lens.
+as before. `show` reads the record, then that file, then a BRAW file's own tag, then the lens,
+then that setting.
 """
 
 import os
@@ -58,7 +63,8 @@ lens = rpshoot.lens
 
 def rows(files, exif):
     """[{file, factor, source, lens}] for media files. source: record, file tag (a BRAW
-    file's own), lens (one with contacts: 1), unanswered (a card clip with no answer) or
+    file's own), lens (one with contacts: 1), no lens (the owner's no_lens_squeeze setting for
+    a header with no lens), unanswered (a card clip with no answer) or
     none (not on a card)."""
     out = []
     for f in files:
@@ -84,8 +90,11 @@ def show(paths):
         fac = "?" if r["factor"] is None else f"{r['factor']:g}"  # below 1: squeezed in the height
         print(f"{fac:>6}  {r['source']:<10}  {r['lens'] or '(no lens data)':<34}  {r['file']}")
     open_ = [r for r in table if r["source"] == "unanswered"]
+    setting = rpsqueeze.no_lens_setting()  # a setting that cannot be used is an error here
     print(f"squeeze: {len(table)} clip(s), {len(open_)} unanswered"
-          + (" (no lens with contacts in the header, so a person says what it was)" if open_ else ""), file=sys.stderr)
+          + (" (no lens with contacts in the header, so a person says what it was)" if open_ else "")
+          + (f"; no_lens_squeeze {setting[0]:g} from {setting[1]}" if setting else "; no_lens_squeeze not set"),
+          file=sys.stderr)
     return 2 if open_ else 0
 
 

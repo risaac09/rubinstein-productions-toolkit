@@ -920,7 +920,8 @@ def register(registry):
         "card_check",
         "Check a card copy, or every card under a folder, against the five standards: S1 a sound "
         "record, S2 a SHA256SUMS that verifies the folder, S3 a squeeze answer for every clip (a "
-        "record, a BRAW file's own tag, or a lens with electronic contacts in the header), S4 an offsite.txt for this card, S5 the folder named "
+        "record, a BRAW file's own tag, a lens with electronic contacts in the header, or the owner's "
+        "no_lens_squeeze setting for a header with no lens), S4 an offsite.txt for this card, S5 the folder named "
         "<CAM>-<id6>. One row per card naming each failing standard. quick (the default) compares "
         "the file set and the record's counts and skips the hashing, which reads every byte; pass "
         "quick false to verify by hash. Reads only. Never connects to Resolve.",
@@ -1052,7 +1053,8 @@ def register(registry):
         "only for a head; 'move' says what changed (none, zoom, pan, tilt). Pan and Tilt "
         "are in Resolve's units, confirmed on six stills exported from Resolve 2026-10-15. An anamorphic source "
         "is planned desqueezed: squeeze from the manifest, the argument, the card's record, the "
-        "file's tag, or 1 for a lens with electronic contacts; a card clip with none is refused. "
+        "file's tag, 1 for a lens with electronic contacts, or the owner's no_lens_squeeze factor "
+        "for a header with no lens; a card clip with none is refused. "
         "Never connects to Resolve.",
         _obj({"manifest": {"type": "string",
                            "description": "Absolute path of the cut manifest (it is not changed). "

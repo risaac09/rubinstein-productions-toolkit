@@ -110,12 +110,16 @@ class TestShootTable(unittest.TestCase):
                 f.write("{}")
             r = self.rows()["a_normal.mov"]
             self.assertIn("squeeze-unknown", r["flags"].split(";"))
-            self.assertIn("squeeze unknown: no record, no file tag, no lens with contacts (card_set", r["note"])
+            self.assertIn("squeeze unknown: no record, no file tag, no lens with contacts, no setting", r["note"])
             from unittest import mock  # a lens with contacts answers 1, and the note says where it came from
             with mock.patch.object(squeeze, "lens_answer", lambda path, exif=None: 1.0):
                 r = self.rows()["a_normal.mov"]
             self.assertEqual((r["squeeze"], "squeeze-unknown" in r["flags"]), ("1", False))
             self.assertIn("squeeze 1: the header shows a lens with contacts", r["note"])
+            with mock.patch.object(squeeze, "from_file", lambda path, ffprobe="ffprobe", exif=None: (1.5, "no lens")):
+                r = self.rows()["a_normal.mov"]  # the owner's setting answered: the note says so
+            self.assertEqual((r["squeeze"], "squeeze-unknown" in r["flags"]), ("1.5", False))
+            self.assertIn("squeeze 1.5: no lens data, so the owner's no_lens_squeeze setting", r["note"])
             squeeze.write(self.dir, default=1, clips={"a_normal.mov": 1.5})
             rows = self.rows()
             self.assertEqual((rows["a_normal.mov"]["squeeze"], rows["e_noaudio.mov"]["squeeze"]), ("1.5", "1"))

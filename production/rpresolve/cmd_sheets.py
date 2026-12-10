@@ -4,7 +4,7 @@ sheets: contact sheets of every video file under a folder, with no index.
 Up to --per-clip frames of each clip, spread over its duration, tiled onto sheet-NN.jpg in
 --out (outside any git tree). Each cell keeps its picture's aspect and is labelled with the
 file stem and the second; a clip with a squeeze answer (squeeze.py: a person's record, a
-BRAW file's own tag, or 1 for a lens with contacts) is stretched to its real shape and marked with the factor, and one with
+BRAW file's own tag, 1 for a lens with contacts, or the owner's no-lens setting) is stretched to its real shape and marked with the factor, and one with
 no answer is marked "squeeze open". sheets.json maps every cell (sheet, row, col) to the
 file's absolute path and the second. BRAW is read through braw2ppm, or, when that is not
 built, through its proxy (<stem>.mov or .mp4 in --proxy-dir or a camera's `Proxy` folder).

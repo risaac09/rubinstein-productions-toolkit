@@ -147,13 +147,14 @@ def plan(manifest, exclude=None):
         wide = {p: rpsqueeze.answer(p) for p in sorted(set(paths.values()))}
     except rpsqueeze.SqueezeError as e:
         raise Refused(str(e))
-    # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: only
-    # from a person's record. A BRAW file is written with a warning (desqueeze_plan): Resolve
-    # desqueezes it by its own tag, so a PAR as well may squeeze it twice.
+    # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: from a
+    # person's record, or the owner's setting for a header with no lens. A BRAW file is written
+    # with a warning (desqueeze_plan): Resolve desqueezes it by its own tag, so a PAR as well
+    # may squeeze it twice.
     # A factor below 1 is a squeeze in the height. The clip's pixel aspect ratio has no setting
     # for that, so it is never written; each item of that source takes Zoom X = factor instead.
     squeeze = [{"path": p, "factor": f, "where": where,
-                "set": f > 1 and where == "record"}
+                "set": f > 1 and where in ("record", "no lens")}
                for p, (f, where) in wide.items() if f and f != 1]
     for row in spans:
         f = wide[row["path"]][0]

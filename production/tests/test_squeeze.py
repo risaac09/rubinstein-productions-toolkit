@@ -7,6 +7,7 @@ Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
 
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -32,6 +33,10 @@ class Base(unittest.TestCase):
         self.clips = [os.path.join(self.card, "DCIM", n) for n in ("A.MOV", "B.MOV", "C.MP4")]
         for c in self.clips:
             Path(c).write_text("")
+        env = mock.patch.dict(os.environ)  # this machine's own pipeline config must not answer here
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(squeeze.CONFIG_ENV, None)
 
     def make_card(self):
         Path(self.card + squeeze.CARD_SUFFIX).write_text("{}")
@@ -217,6 +222,7 @@ class TestLensRule(Base):
                      {"Keys:LensType": "24-70mm F2.8"},                             # all a BRAW header carries
                      {"ExifIFD:LensModel": "24-70mm", "ExifIFD:FNumber": 2.8, "Other:FNumber": 0},
                      {"ExifIFD:LensModel": "24-70mm", "ExifIFD:FNumber": "n/a"},
+                     {"ExifIFD:LensModel": "24-70mm", "ExifIFD:FNumber": "inf"},     # exiftool's word for x/0
                      {"ExifIFD:FNumber": 2.8},                                      # an aperture and no name
                      {"ExifIFD:LensModel": "50mm T2 1.33x", "ExifIFD:FNumber": 2},   # a name that carries a factor
                      {"ExifIFD:LensModel": "40mm Anamorphic AF", "ExifIFD:FNumber": 2}):
@@ -289,6 +295,99 @@ class TestLensRule(Base):
         self.assertIn("cannot read the squeeze record", squeeze.open_lines(self.clips[:1])[0])
 
 
+NO_LENS = {"IFD0:Model": "CAM-1", "ExifIFD:FNumber": 0, "ExifIFD:DateTimeOriginal": "2030:01:02 00:00:01"}
+
+
+class TestNoLensRule(Base):
+    """The owner's setting answers a header that names its camera and carries an aperture of 0,
+    from the setting's first day on. Without it, before it, and for every other header, the
+    clip stays a question."""
+
+    headers = TestLensRule.headers
+
+    def setting(self, value=None):
+        cfg = os.path.join(self.dir, "pipeline.json")
+        Path(cfg).write_text(json.dumps({"work_root": "/w", "no_lens_squeeze": value or {"factor": 1.5, "from": "2030-01-02"}}))
+        os.environ[squeeze.CONFIG_ENV] = cfg  # Base.setUp puts the environment back
+
+    def test_with_no_setting_a_header_with_no_lens_answers_nothing(self):
+        self.make_card()
+        self.assertIsNone(squeeze.no_lens_setting())
+        self.assertEqual(squeeze.answer(self.clips[0], exif=NO_LENS), (None, None))
+        os.environ[squeeze.CONFIG_ENV] = os.path.join(self.dir, "gone.json")
+        self.assertEqual(squeeze.answer(self.clips[0], exif=NO_LENS), (None, None))
+        Path(self.dir, "other.json").write_text(json.dumps({"work_root": "/w"}))  # a config without the key
+        os.environ[squeeze.CONFIG_ENV] = os.path.join(self.dir, "other.json")
+        self.assertEqual(squeeze.answer(self.clips[0], exif=NO_LENS), (None, None))
+
+    def test_from_its_first_day_a_header_with_no_lens_answers_the_owners_factor(self):
+        self.make_card()
+        self.setting()
+        self.assertEqual(squeeze.no_lens_setting(), (1.5, datetime.date(2030, 1, 2)))
+        for more in ({}, {"Panasonic:LensType": "NO-LENS"}, {"ExifIFD:LensModel": "TYPED NAME"},
+                     {"ExifIFD:DateTimeOriginal": "2031:06:01 12:00:00"}):
+            self.assertEqual(squeeze.answer(self.clips[0], exif=dict(NO_LENS, **more)), (1.5, "no lens"), more)
+
+    def test_what_the_setting_never_answers(self):
+        self.make_card()
+        self.setting()
+        without = {k: v for k, v in NO_LENS.items() if k != "ExifIFD:FNumber"}
+        for exif in (dict(NO_LENS, **{"ExifIFD:DateTimeOriginal": "2030:01:01 23:59:59"}),  # the day before
+                     dict(NO_LENS, **{"ExifIFD:DateTimeOriginal": ""}),                     # no clock in the header
+                     dict(NO_LENS, **{"IFD0:Model": ""}),                                   # a camera that is not named
+                     without,                                                              # a recorder: no aperture field
+                     dict(without, **{"Keys:AppleProappsExifExifFNumber": 0}),              # not the aperture tag itself
+                     dict(NO_LENS, **{"ExifIFD:FNumber": "inf"}),
+                     dict(NO_LENS, **{"ExifIFD:FNumber": "undef"}),
+                     dict(NO_LENS, **{"Other:FNumber": 2.8}),                               # one tag says a lens reported
+                     {}):
+            self.assertEqual(squeeze.answer(self.clips[0], exif=exif), (None, None), exif)
+        braw = os.path.join(self.card, "DCIM", "b.braw")  # an untagged BRAW with no lens may be a turned lens
+        self.assertIsNone(squeeze.no_lens_answer(braw, NO_LENS))
+        with mock.patch.object(squeeze, "file_tag", lambda p, ffprobe="ffprobe": None):
+            self.assertEqual(squeeze.answer(braw, exif=NO_LENS), (None, None))
+
+    def test_a_record_a_braw_tag_and_a_lens_with_contacts_come_first(self):
+        self.make_card()
+        self.setting()
+        self.assertEqual(squeeze.answer(self.clips[0], exif=dict(NO_LENS, **LENS)), (1.0, "lens"))
+        with mock.patch.object(squeeze, "file_tag", lambda p, ffprobe="ffprobe": 1.33):
+            self.assertEqual(squeeze.answer(self.clips[0], exif=NO_LENS), (1.33, "file tag"))
+        squeeze.write(self.card, clips={"A.MOV": 0.6667})  # the lens was turned: only a person knows
+        self.assertEqual(squeeze.answer(self.clips[0], exif=NO_LENS), (0.6667, "record"))
+
+    def test_a_setting_that_cannot_be_used_answers_nothing_and_is_said(self):
+        self.make_card()
+        self.headers({"A.MOV": NO_LENS})
+        for bad in (1.5, {"factor": 1.5}, {"from": "2030-01-02"}, {"factor": 1, "from": "2030-01-02"},
+                    {"factor": 0.6667, "from": "2030-01-02"}, {"factor": 9, "from": "2030-01-02"},
+                    {"factor": "1.5", "from": "2030-01-02"}, {"factor": 1.5, "from": "soon"},
+                    {"factor": 1.5, "from": 20300102}):
+            self.setting(bad)
+            with self.assertRaisesRegex(squeeze.SqueezeError, "no_lens_squeeze is"):
+                squeeze.no_lens_setting()
+            self.assertEqual(squeeze.answer(self.clips[0]), (None, None), bad)
+            lines = squeeze.open_lines(self.clips[:1])
+            self.assertEqual(len(lines), 2, bad)
+            self.assertIn("squeeze unknown for 1 clip(s)", lines[0])
+            self.assertIn("no_lens_squeeze is", lines[1])
+
+    def test_the_cards_open_list_and_the_plan_lines_drop_a_clip_the_setting_answers(self):
+        from rpresolve import card as rpcard
+        self.make_card()
+        self.setting()
+        self.headers({"A.MOV": NO_LENS, "B.MOV": dict(NO_LENS, **{"ExifIFD:DateTimeOriginal": "2029:12:31 10:00:00"})})
+        c = rpcard.load(self.card)
+        ids = {k["relpath"]: k["clip_id"] for k in c["clips"]}
+        self.assertEqual([o for o in c["open"] if o.startswith("squeeze ")],
+                         [f"squeeze {ids['DCIM/B.MOV']}", f"squeeze {ids['DCIM/C.MP4']}"])
+        a = next(k for k in c["clips"] if k["relpath"] == "DCIM/A.MOV")
+        self.assertEqual(rpcard.squeeze_answer(c, a), (1.5, "no lens"))
+        lines = squeeze.open_lines(self.clips)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("(B.MOV, C.MP4)", lines[0])
+
+
 class TestCommand(Base):
     EXIF = {"A.MOV": {}, "B.MOV": {"Panasonic:LensType": "24-70mm", "ExifIFD:FNumber": 2.8},
             "C.MP4": {"ExifIFD:LensModel": ""}}
@@ -315,6 +414,24 @@ class TestCommand(Base):
         self.assertRegex(out, r"\s1\s+lens\s+24-70mm\s.*B\.MOV")
         self.assertEqual(out.count("(no lens data)"), 2)
         self.assertIn("2 unanswered (no lens with contacts", err)
+        self.assertIn("no_lens_squeeze not set", err)
+
+    def test_show_names_the_no_lens_setting_and_the_clips_it_answers(self):
+        self.make_card()
+        cfg = os.path.join(self.dir, "pipeline.json")
+        Path(cfg).write_text(json.dumps({"no_lens_squeeze": {"factor": 1.5, "from": "2030-01-02"}}))
+        os.environ[squeeze.CONFIG_ENV] = cfg
+        with mock.patch.dict(self.EXIF, {"A.MOV": NO_LENS}):
+            status, out, err = self.run_cmd("show", self.card)
+        self.assertEqual(status, 2)  # C.MP4 is still open
+        self.assertRegex(out, r"\s1\.5\s+no lens\s+\(no lens data\)\s.*A\.MOV")
+        self.assertIn("1 unanswered", err)
+        self.assertIn("no_lens_squeeze 1.5 from 2030-01-02", err)
+        Path(cfg).write_text(json.dumps({"no_lens_squeeze": 1.5}))
+        status, _, err = self.run_cmd("show", self.card)
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR:", err)
+        self.assertIn("no_lens_squeeze is", err)
 
     def test_set_for_the_card_for_named_clips_and_for_manual_lenses(self):
         self.make_card()

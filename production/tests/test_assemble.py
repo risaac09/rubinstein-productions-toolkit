@@ -1608,6 +1608,14 @@ class TestDesqueeze(Base):
                       dry["policy_warnings"][0])
         self.assertIn("card_set", dry["policy_warnings"][0])
 
+    def test_the_owners_no_lens_setting_sets_the_par_as_a_record_does(self):
+        os.remove(os.path.join(os.path.dirname(self.one), "squeeze.json"))
+        said = {self.one: (1.0, "lens"), self.two: (1.5, "no lens")}
+        with mock.patch.object(a.rpsqueeze, "answer", lambda p: said[p]):
+            dry = self.go()
+        self.assertEqual([(os.path.basename(r["path"]), r["par"], r["action"]) for r in dry["desqueeze"]],
+                         [("two.mov", "1.5", "set")])
+
     def test_the_dry_run_lists_the_clip_and_sets_nothing(self):
         dry = self.go()
         self.assertEqual([(r["par"], r["current"], r["action"]) for r in dry["desqueeze"]],

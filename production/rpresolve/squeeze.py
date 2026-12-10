@@ -44,9 +44,28 @@ nothing and the clip stays an open question. The frame's shape is never read as 
 4:3 and open gate are shot spherical too. A person's record always wins, which is how an
 anamorphic lens that does have contacts is recorded. The header is read with exiftool; with
 no exiftool nothing is answered from the lens.
+
+The last source is the owner's word, given once for the footage still to come. A header that
+names the camera's model and carries an aperture of 0 is a body that records what its lens
+reports and got nothing: a manual lens. Whether that lens is anamorphic the file cannot say,
+but an owner whose only manual lenses are anamorphics of one factor can, in the pipeline
+config (the JSON file $RP_PIPELINE_CONFIG names):
+
+    "no_lens_squeeze": {"factor": 1.5, "from": "2027-01-01"}
+
+With it, such a clip shot on or after that day (by the header's own clock) answers the factor,
+and `answer` says "no lens". There is no default: without the setting, or for a clip shot
+before the day, the clip stays an open question, since the owner may have used other manual
+lenses then. It never answers a BRAW file (an empty tag on a BRAW clip with no lens is how a
+turned lens looks), a recorder's file or any header with no aperture field (the recorder
+writes none whatever lens was mounted), or a header that does not name its camera. A lens
+turned 90 degrees looks the same in the header as one that is not, so it is recorded by a
+person, and the record wins.
 """
 
+import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -55,6 +74,8 @@ INSIDE = "squeeze.json"
 SUFFIX = ".squeeze.json"
 CARD_SUFFIX = ".card.json"
 MIN_FACTOR, MAX_FACTOR = 0.4, 2.5  # below 1: in the height, down to a 2.5x lens turned
+CONFIG_ENV = "RP_PIPELINE_CONFIG"
+NO_LENS_KEY = "no_lens_squeeze"
 
 
 class SqueezeError(ValueError):
@@ -204,30 +225,79 @@ def headers(paths):
 _NOT_SPHERICAL = re.compile(r"anamorph|\d\s*x\b", re.I)
 
 
+def _stops(exif):
+    """Every FNumber a header carries, as floats; [] when it has none or one cannot be read."""
+    try:
+        return [float(v) for k, v in (exif or {}).items() if k.rsplit(":", 1)[-1] == "FNumber"]
+    except (TypeError, ValueError):
+        return []
+
+
 def lens_answer(path, exif=None):
     """1.0 when the file's header shows a lens with electronic contacts (it names the lens and
-    every FNumber it carries is above 0: see the module text), else None. exif: the file's
-    exiftool dict when the caller has read it already ({} for a file it could not read)."""
+    every FNumber it carries is a number above 0: see the module text), else None. exif: the
+    file's exiftool dict when the caller has read it already ({} for a file it could not read)."""
     from . import shoot_table  # lazy: it imports this module
     if exif is None:
         exif = headers([path]).get(path)
     name = shoot_table.lens(exif)
-    stops = [v for k, v in (exif or {}).items() if k.rsplit(":", 1)[-1] == "FNumber"]
-    try:
-        reported = bool(stops) and all(float(v) > 0 for v in stops)
-    except (TypeError, ValueError):
-        reported = False
+    stops = _stops(exif)
+    reported = bool(stops) and all(0 < v < math.inf for v in stops)  # exiftool prints x/0 as inf
     return 1.0 if name and reported and not _NOT_SPHERICAL.search(name) else None
+
+
+def no_lens_setting():
+    """(factor, first day) of the owner's no_lens_squeeze setting, or None when the pipeline
+    config (the JSON file $RP_PIPELINE_CONFIG names) is not there or does not hold it. Raises
+    SqueezeError for a setting that is there and cannot be used."""
+    path = os.environ.get(CONFIG_ENV, "").strip()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = json.load(fh).get(NO_LENS_KEY)
+    except (OSError, ValueError, AttributeError):
+        return None  # no config; one that cannot be read is project.load_config's to refuse
+    if v is None:
+        return None
+    try:
+        f, day = v["factor"], datetime.date.fromisoformat(v["from"])
+        if factor_problem(f) or f <= 1:  # below 1 is a turned lens: a person's answer
+            raise ValueError(f)
+    except (TypeError, KeyError, ValueError):
+        raise SqueezeError(f"{path}: {NO_LENS_KEY} is {{\"factor\": the lens's factor, above 1 and at most "
+                           f"{MAX_FACTOR:g}, \"from\": \"YYYY-MM-DD\"}}")
+    return float(f), day
+
+
+def no_lens_answer(path, exif):
+    """The owner's factor for a clip whose header shows a camera body that got no aperture from
+    its lens (it names its model and every FNumber it carries is 0), shot on or after the
+    setting's first day by the header's own clock; else None. Never a BRAW file. See the module
+    text. A setting that cannot be used answers nothing; open_lines and `squeeze show` say why."""
+    from . import shoot_table  # lazy: it imports this module
+    stops = _stops(exif)
+    if path.lower().endswith(".braw") or not stops or any(stops) or not shoot_table._exif(exif, "Model"):
+        return None
+    try:
+        setting = no_lens_setting()
+    except SqueezeError:
+        return None
+    shot = shoot_table.parse_start(shoot_table._exif(exif, *shoot_table._START_TAGS))
+    return setting[0] if setting and shot and shot.date() >= setting[1] else None
 
 
 def from_file(path, ffprobe="ffprobe", exif=None):
     """(factor, where) a media file gives for itself: a BRAW file's tag ("file tag"), else a
-    lens with contacts ("lens", always 1.0), else (None, None)."""
+    lens with contacts ("lens", always 1.0), else the owner's setting for a header with no
+    lens ("no lens"), else (None, None)."""
     f = file_tag(path, ffprobe)
     if f is not None:
         return f, "file tag"
-    f = lens_answer(path, exif)
-    return (f, "lens") if f is not None else (None, None)
+    if exif is None:
+        exif = headers([path]).get(path) or {}
+    if lens_answer(path, exif) is not None:
+        return 1.0, "lens"
+    f = no_lens_answer(path, exif)
+    return (f, "no lens") if f is not None else (None, None)
 
 
 def record_factor(path):
@@ -257,7 +327,8 @@ def recorded(path):
 def answer(path, ffprobe="ffprobe", exif=None):
     """(factor, where) for a media file: a person's record first ("record": the card record,
     else a squeeze.json beside or above the file), else the file's own tag ("file tag"), else
-    a lens with contacts in its header ("lens": 1.0), else (None, None). exif as in lens_answer."""
+    a lens with contacts in its header ("lens": 1.0), else the owner's setting for a header with
+    no lens ("no lens"), else (None, None). exif as in lens_answer."""
     f = recorded(path)
     return (f, "record") if f is not None else from_file(path, ffprobe, exif)
 
@@ -296,9 +367,15 @@ def open_lines(paths, ffprobe="ffprobe"):
     for root, names in sorted(cards.items()):
         lines.append(f"squeeze unknown for {len(names)} clip(s) of the card {root} ("
                      + ", ".join(names[:4]) + (" ..." if len(names) > 4 else "")
-                     + "): no record, no file tag and no lens with contacts, so the picture is used as "
+                     + "): no record, no file tag, no lens with contacts and no setting that covers it, "
+                     "so the picture is used as "
                      f"stored. Answer it with card_set (path {root}, squeeze 1 for a spherical "
                      "lens or the lens's factor, clips to name part of the card)")
+    if cards:
+        try:
+            no_lens_setting()
+        except SqueezeError as e:  # a setting that cannot be used may be why they are open
+            lines.append(str(e))
     return list(dict.fromkeys(lines))
 
 

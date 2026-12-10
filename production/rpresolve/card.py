@@ -15,7 +15,8 @@ A copied card is a folder with proofs and answers beside it:
     cards(root)     every card folder under a root
 
 The standards: S1 a sound record beside the folder; S2 a SHA256SUMS that verifies the folder;
-S3 a squeeze answer for every clip (a record, a BRAW file's own tag, or a lens with contacts in the header); S4 an offsite.txt
+S3 a squeeze answer for every clip (a record, a BRAW file's own tag, a lens with contacts in the
+header, or the owner's no_lens_squeeze setting for a header with no lens); S4 an offsite.txt
 for this card; S5 the folder named <CAM>-<id6>. Stdlib only.
 """
 
@@ -450,7 +451,7 @@ def proxy_of(path):
 def squeeze_answer(card, clip, exif=None):
     """(factor, where) for one clip dict of a loaded card: "record" (answers.squeeze, which
     includes a folded legacy file), "file tag" (a BRAW file's own), "lens" (a lens with contacts
-    in the header: 1.0), or (None, None). exif: the clip's exiftool dict when it was read already."""
+    in the header: 1.0), "no lens" (the owner's no_lens_squeeze setting), or (None, None). exif: the clip's exiftool dict when it was read already."""
     sq = card["answers"].get("squeeze") or {}
     f = (sq.get("clips") or {}).get(clip["clip_id"], sq.get("default"))
     if f is not None:

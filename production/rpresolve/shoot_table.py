@@ -317,9 +317,12 @@ def _row(path, h, d, is_braw, long_min, weak_db, offs, ffmpeg, audio_seconds=AUD
     recorded, where = rpsqueeze.answer(path, exif=h.exif or {})
     if where == "lens":
         notes.append("squeeze 1: the header shows a lens with contacts")
+    elif where == "no lens":
+        notes.append(f"squeeze {recorded:g}: no lens data, so the owner's no_lens_squeeze setting")
     elif recorded is None and rpsqueeze.asks_about(path):
         flags.append("squeeze-unknown")
-        notes.append("squeeze unknown: no record, no file tag, no lens with contacts (card_set answers it)")
+        notes.append("squeeze unknown: no record, no file tag, no lens with contacts, no setting that "
+                     "covers it (card_set answers it)")
     return {
         "file": path, "camera": d["camera"],
         "local_start": start.isoformat() if start else "",

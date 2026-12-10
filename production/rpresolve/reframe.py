@@ -1189,7 +1189,8 @@ def plan(manifest, aspects=("9x16", "1x1"), samples=DEFAULT_SAMPLES, per_second=
     props in the report are given for (cut and reframe_apply recompute them
     for the timeline they write). squeeze: the source's anamorphic squeeze;
     the manifest's "squeeze" wins, then this, then what rpresolve.squeeze answers
-    (a person's record, the file's own tag, 1 for a lens with contacts).
+    (a person's record, the file's own tag, 1 for a lens with contacts, the owner's
+    no-lens setting).
     A clip of a copied card with none of those is refused, naming the card and
     the call that answers it; loose footage is planned as 1.0 and the report
     and the summary's first words say it was assumed. Planning runs on the
