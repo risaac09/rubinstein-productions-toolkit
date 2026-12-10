@@ -325,6 +325,7 @@ class TestNoLensRule(Base):
         self.setting()
         self.assertEqual(squeeze.no_lens_setting(), (1.5, datetime.date(2030, 1, 2)))
         for more in ({}, {"Panasonic:LensType": "NO-LENS"}, {"ExifIFD:LensModel": "TYPED NAME"},
+                     {"ExifIFD:LensModel": "TYPED 50MM 1.5X"},
                      {"ExifIFD:DateTimeOriginal": "2031:06:01 12:00:00"}):
             self.assertEqual(squeeze.answer(self.clips[0], exif=dict(NO_LENS, **more)), (1.5, "no lens"), more)
 
@@ -340,12 +341,30 @@ class TestNoLensRule(Base):
                      dict(NO_LENS, **{"ExifIFD:FNumber": "inf"}),
                      dict(NO_LENS, **{"ExifIFD:FNumber": "undef"}),
                      dict(NO_LENS, **{"Other:FNumber": 2.8}),                               # one tag says a lens reported
+                     dict(NO_LENS, **{"ExifIFD:LensModel": "TYPED 50MM 1.33X"}),            # a typed name states another factor
                      {}):
             self.assertEqual(squeeze.answer(self.clips[0], exif=exif), (None, None), exif)
         braw = os.path.join(self.card, "DCIM", "b.braw")  # an untagged BRAW with no lens may be a turned lens
         self.assertIsNone(squeeze.no_lens_answer(braw, NO_LENS))
+        self.assertIsNone(squeeze.lens_answer(braw, LENS))
         with mock.patch.object(squeeze, "file_tag", lambda p, ffprobe="ffprobe": None):
             self.assertEqual(squeeze.answer(braw, exif=NO_LENS), (None, None))
+            self.assertEqual(squeeze.answer(braw, exif=LENS), (None, None))
+
+    def test_a_cameras_own_proxy_is_never_answered_from_its_header(self):
+        self.setting()
+        os.makedirs(os.path.join(self.card, "BRAW", "Proxy"))
+        braw, proxy = os.path.join(self.card, "BRAW", "A001.braw"), os.path.join(self.card, "BRAW", "Proxy", "A001.mp4")
+        for p in (braw, proxy):
+            Path(p).write_text("")
+        self.assertEqual(squeeze.answer(proxy, exif=NO_LENS), (1.5, "no lens"))  # loose footage: a file like any other
+        self.make_card()
+        self.assertFalse(squeeze.asks_about(proxy))  # the card knows it as A001.braw's proxy
+        with mock.patch.object(squeeze, "file_tag", lambda p, ffprobe="ffprobe": None):
+            for exif in (NO_LENS, LENS):
+                self.assertEqual(squeeze.answer(proxy, exif=exif), (None, None), exif)
+            squeeze.write(self.card, clips={"A001.braw": 1.5})  # the original's record is the proxy's too
+            self.assertEqual(squeeze.answer(proxy, exif=NO_LENS), (1.5, "record"))
 
     def test_a_record_a_braw_tag_and_a_lens_with_contacts_come_first(self):
         self.make_card()

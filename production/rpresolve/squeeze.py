@@ -58,7 +58,9 @@ and `answer` says "no lens". There is no default: without the setting, or for a 
 before the day, the clip stays an open question, since the owner may have used other manual
 lenses then. It never answers a BRAW file (an empty tag on a BRAW clip with no lens is how a
 turned lens looks), a recorder's file or any header with no aperture field (the recorder
-writes none whatever lens was mounted), or a header that does not name its camera. A lens
+writes none whatever lens was mounted), a header that does not name its camera, or one whose
+typed lens name states another factor. A camera's own proxy of a clip is never answered from
+its header by either rule: its original is the clip that is asked. A lens
 turned 90 degrees looks the same in the header as one that is not, so it is recorded by a
 person, and the record wins.
 """
@@ -243,6 +245,8 @@ def lens_answer(path, exif=None):
     name = shoot_table.lens(exif)
     stops = _stops(exif)
     reported = bool(stops) and all(0 < v < math.inf for v in stops)  # exiftool prints x/0 as inf
+    if path.lower().endswith(".braw"):  # a BRAW file speaks through its own tag
+        return None
     return 1.0 if name and reported and not _NOT_SPHERICAL.search(name) else None
 
 
@@ -282,7 +286,11 @@ def no_lens_answer(path, exif):
     except SqueezeError:
         return None
     shot = shoot_table.parse_start(shoot_table._exif(exif, *shoot_table._START_TAGS))
-    return setting[0] if setting and shot and shot.date() >= setting[1] else None
+    if not (setting and shot and shot.date() >= setting[1]):
+        return None
+    # a name typed into the camera that states another factor is a lens the setting does not cover
+    said = re.search(r"(\d+(?:\.\d+)?)\s*x\b", shoot_table.lens(exif) or "", re.I)
+    return None if said and float(said.group(1)) != setting[0] else setting[0]
 
 
 def from_file(path, ffprobe="ffprobe", exif=None):
@@ -330,7 +338,11 @@ def answer(path, ffprobe="ffprobe", exif=None):
     a lens with contacts in its header ("lens": 1.0), else the owner's setting for a header with
     no lens ("no lens"), else (None, None). exif as in lens_answer."""
     f = recorded(path)
-    return (f, "record") if f is not None else from_file(path, ffprobe, exif)
+    if f is not None:
+        return f, "record"
+    if card_root(path) and not asks_about(path):  # an in-card proxy: its original is asked, not its header
+        return None, None
+    return from_file(path, ffprobe, exif)
 
 
 def asks_about(path):
