@@ -1593,6 +1593,10 @@ class TestDesqueeze(Base):
     def clip(self, path):
         return next(c for c in a._all_clips(self.project.pool.root) if c.props["File Path"] == path)
 
+    def test_par_text_is_what_resolve_accepts(self):
+        # Resolve 21.2.1 (sandbox, 2026-12-10) took '1.5', '1.33' and '2.0' and refused '2'.
+        self.assertEqual([a.par_text(f) for f in (1.5, 1.33, 2, 2.0)], ["1.5", "1.33", "2.0", "2.0"])
+
     def test_the_dry_run_lists_the_clip_and_sets_nothing(self):
         dry = self.go()
         self.assertEqual([(r["par"], r["current"], r["action"]) for r in dry["desqueeze"]],

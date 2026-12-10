@@ -591,7 +591,7 @@ class TestScriptingChangelog(unittest.TestCase):
     def test_a_full_month_name_parses(self):
         self.assertTrue(self.scripting(self.doc("5 December 2026"))["changed"])
         self.assertIs(self.scripting(self.doc("5 November 2026", "21.2"))["changed"], True)
-        self.assertIs(self.scripting(self.doc("1 January 2026", "21.2"))["changed"], False)
+        self.assertIs(self.scripting(self.doc("1 January 2026", tools_read.SCRIPTING_AUDITED_VERSION))["changed"], False)
 
     def test_a_new_version_heading_is_changed_on_the_audited_date(self):
         self.assertTrue(self.scripting(self.doc(tools_read.SCRIPTING_AUDITED_DATE, "21.3"))["changed"])

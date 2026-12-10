@@ -721,9 +721,10 @@ CROP_NOTE = 0.05  # the share of the desqueezed picture a shape may crop before 
 
 
 def par_text(factor):
-    """The value the PAR clip property takes for a squeeze factor ('1.5'); read from a live
-    Resolve 21.2 (sandbox), where 'Square' and a number as text are accepted."""
-    return f"{factor:g}"
+    """The value the PAR clip property takes for a squeeze factor ('1.5', '2.0'); read from a
+    live Resolve 21.2 and 21.2.1 (sandbox), where 'Square' and a number as text are accepted,
+    a whole number only with its '.0' ('2' reads back Square)."""
+    return f"{factor:.1f}" if float(factor).is_integer() else f"{factor:g}"
 
 
 def desqueeze_plan(root, p):

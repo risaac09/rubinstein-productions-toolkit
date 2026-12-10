@@ -184,7 +184,8 @@ tree and never overwrites an `.srt`.
     file with a person's squeeze record is set with a warning that Resolve also
     desqueezes it by its own tag (`PAR` accepts the factor as text, `1.5`, and
     `Square`; found on Resolve 21.2 on the sandbox, where `1.50` and a preset
-    name such as `Cinemascope` were refused). `clip_keywords` appends keywords
+    name such as `Cinemascope` were refused; on 21.2.1 `2` read back `Square`
+    and `2.0` was taken, so a whole factor is written with its `.0`). `clip_keywords` appends keywords
     after a clip's own (kept byte for byte, duplicates skipped) and replaces
     another `Description` with a warning, while it still reads as it did at plan
     time; the prior keywords and description go into the journal (an `undo`
@@ -581,6 +582,39 @@ choose the file.
   frame with crop into 5952x2646) needs 0.667 of it. Negative Tilt moves
   the picture down and shows the top of the source. `tilt-fixture
   --variant` rebuilds any of the six; `tilt-check` reads a still of it.
+
+## Scripting API audit
+
+`resolve_status` compares Blackmagic's scripting `CHANGELOG.md` with
+`SCRIPTING_AUDITED_DATE` and `SCRIPTING_AUDITED_VERSION` in
+`rpresolve/mcp/tools_read.py`; set both after an audit. Last audited:
+21.2.1 (changelog of 27 Nov 2026), on Resolve Studio 21.2.1.7, 2026-12-10.
+Each item of its changelog, checked in `DaVinciResolveScript.pyi`:
+
+| Change | Here |
+|---|---|
+| Database APIs deprecated for Project Library APIs (`GetCurrentProjectLibrary`, `GetProjectLibraryList`, `SetCurrentProjectLibrary`) | Unused. The toolkit never switches databases or libraries, and no tool opens a project. Could add the library's name to `resolve_status`, for a project name held in two libraries. |
+| `Get/SetLeftOffset`, `Get/SetRightOffset` now fail on items that are not media-backed | Used: `GetLeftOffset` is read in `timeline_items` and in `apply_effect`'s frame check, both through a safe call, so a Fusion comp, generator or adjustment clip now reads `left_offset` null. Nothing sets an offset. |
+| `TimelineItem.DecomposeInPlace` | Unused, not needed: no tool builds compound clips. |
+| `TimelineItem.SetStart`, `SetEnd` | Unused, useful: `assemble_timeline` and `cut` report an item one frame off its plan ("item 29 is 30 frames, planned 29") and stop there; `SetEnd` could trim it to the plan and read it back. `trim_review` could apply a reviewed trim the same way. |
+| `Folder.SetName` | Unused, not needed: bins are named when made. |
+| `GetClipProperty` option `skipEmpty` | Unused, not needed. |
+| Render settings `RenderAtSourceResolution`, `DisableSizingAndBlankingOutput`, `FlatPass` | Unused. `FlatPass` could give `queue_render` an ungraded reference render; the other two do not fit a delivery destination. |
+| Remote rendering workstations | Unused, not needed: one machine renders. |
+| `ImportTimelineFromFile` option `setProjectSettings` (default True) | Used: `import_timeline` passes False, so a file cannot reset the open project's settings. Run live 2026-12-10: a 29.97 FCPXML imported into a 24 fps project, every clip read back. |
+| `Timeline.GetSelectedClips` returns transitions | Unused. |
+| `SetFades` changes are saved with the project | Unused. May explain T18 (a music fade that read back and did not render); `assemble_timeline` keeps baking the fade until a render shows `SetFades` working. |
+| A conflicting timeline name no longer opens a modal dialog | Used: every builder calls `CreateEmptyTimeline` and refuses an existing name first, so this only removes a way to hang. |
+| Fusion calls deferred while a save is in progress | Used: `apply_effect` and `vertical_apply` build comps, and a snapshot saves the project just before a write. |
+| README audio-mapping offsets were swapped | Not used: `SetAudioMapping` here sets `track_mapping` only (T39). |
+
+The stub of 21.2 was not kept, so the stub was not diffed; each change
+above was found in the 21.2.1 stub.
+
+Pan and Tilt were re-checked on 21.2.1 (10 Dec 2026) with the stock
+`tilt-fixture` (9:16 at scale entire image to fit), set through
+`transform_apply` and exported with `export_frame`: `tilt-check` confirmed
+both, every marker within a pixel. `TILT_CONFIRMED` stays `True`.
 
 ## FCPXML import
 

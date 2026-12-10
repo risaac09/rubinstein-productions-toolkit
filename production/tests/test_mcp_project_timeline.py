@@ -141,6 +141,7 @@ class TestSetColorManagement(Base):
                 self.assertTrue(dry["summary"].startswith(
                     "WARNING: 'RP Automation Sandbox' is not a fresh project"), dry["summary"])
                 self.assertIn("not a fresh project", dry["warnings"][-1])
+                self.assertNotIn("(a fresh project", dry["summary"])  # the plan does not contradict the warning
                 self.assertEqual(project.settings["colorScienceMode"], "davinciYRGB")
                 self.assertEqual(rf.mutating_calls(), [])
 

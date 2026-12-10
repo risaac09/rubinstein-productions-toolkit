@@ -336,8 +336,8 @@ def set_color_management(args, ctx):
         if not r["would_change"]:
             r["summary"] = (f"'{name}' already has the '{r['preset']}' settings; nothing to set")
         elif r["dry_run"]:
-            r["summary"] = (f"would set {', '.join(r['would_change'])} on '{name}' (a fresh "
-                            f"project, '{r['preset']}' preset)" + _how(r))
+            r["summary"] = (f"would set {', '.join(r['would_change'])} on '{name}' "
+                            f"('{r['preset']}' preset)" + _how(r))
         elif r["failed"]:
             kept = ", ".join(a["key"] for a in r["applied"]) or "none"
             r["summary"] = (f"set_color_management FAILED on {r['failed']['key']}: "
