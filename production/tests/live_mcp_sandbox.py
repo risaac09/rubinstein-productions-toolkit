@@ -125,7 +125,7 @@ class Client:
         body = r.get("structuredContent") or {"summary": r["content"][0]["text"][:300]}
         real = args.get("dry_run", True) is False
         print(f"  {tool_name}{' (real)' if real else ''}: "
-              f"{'ERROR ' if r['isError'] else ''}{body.get('summary', '')[:220]}")
+              f"{'ERROR ' if r['isError'] else ''}{body.get('summary', '')[:600]}")
         if real and not r["isError"]:
             self.real_ok.add(tool_name)
         return r["isError"], body
@@ -166,6 +166,21 @@ def snapshot(project):
     return {"timelines": timelines, "clips": clips,
             "jobs": [j["JobId"] for j in project.GetRenderJobList() or []],
             "format": project.GetCurrentRenderFormatAndCodec()}
+
+
+def filler_words(manifest, clip):
+    """A Whisper-shaped words JSON with one filler, "um", at the middle of the
+    clip's first span, so trim_review_markers has one row to write."""
+    with open(manifest, encoding="utf-8") as f:
+        m = json.load(f)
+    span = next(c for c in m["clips"] if c["name"] == clip)["spans"][0]
+    mid = (span["in"] + span["out"]) / 2
+    word = {"word": " um", "start": round(mid - 0.15, 2), "end": round(mid + 0.15, 2),
+            "probability": 0.95}
+    return {"text": " um", "language": "en",
+            "segments": [{"id": 0, "seek": 0, "start": word["start"], "end": word["end"],
+                          "text": " um", "tokens": [1], "temperature": 0.0, "avg_logprob": -0.2,
+                          "compression_ratio": 1.1, "no_speech_prob": 0.01, "words": [word]}]}
 
 
 def stamp_pass(path, passed, skipped):
@@ -383,8 +398,14 @@ def main():
                             prefix=f"MCPlive{stamp}")
             check(not err and r["created"], "cut built its timelines")
             if not err and r["created"]:
+                # Clean read speech has no filler or long silence, so the review would plan
+                # no marker. A words file of the harness's own, one "um" in the middle of the
+                # clip's first span, holds one filler row by construction (silences off).
+                words = os.path.join(tmp, "words.json")
+                with open(words, "w", encoding="utf-8") as f:
+                    json.dump(filler_words(a.manifest, a.clip), f)
                 err, r = c.both("trim_review_markers", **P, timeline=r["created"][0],
-                                manifest=a.manifest, audio=False)
+                                manifest=a.manifest, words=words, audio=False)
                 check(not err and r["results"] and all(x["ok"] for x in r["results"]),
                       "trim_review_markers added each marker to the cut and read it back")
     finally:
