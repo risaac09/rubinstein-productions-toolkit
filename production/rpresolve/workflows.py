@@ -1412,7 +1412,8 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     takes the plan entry for its file (by path; by source range when the
     file has several). The props are computed here, for the timeline's own
     size and input scaling, from the entry's centre and scale.
-    Refused: a timeline not ending ' [auto]'; a timeline whose size, or
+    A timeline not ending ' [auto]' is warned and snapshotted first.
+    Refused: a timeline whose size, or
     input scaling, is not the plan's; an item whose own Scaling is not 0
     (cut.item_scaling). Per item, refused: no plan entry, an entry with no
     crop (manual, no_face), a clip whose resolution is not the one planned,
@@ -1593,8 +1594,8 @@ def transform_apply(resolve, project_name, timeline, items, track=1, dry_run=Fal
     a negative Tilt moves the picture down. For a clip filmed sideways or upside
     down, the fix framing tools cannot make. A quarter turn (90 or 270) with a zoom
     under the frame's long side over its short side gets a warning: on a source of
-    the timeline's shape that shows black at the sides. Refused: a timeline not
-    ending ' [auto]', a track or index that is not there, an index given twice, an
+    the timeline's shape that shows black at the sides. A timeline not ending
+    ' [auto]' is warned and snapshotted first. Refused: a track or index that is not there, an index given twice, an
     entry with nothing to set. An entry the item already carries writes nothing.
     Returns {project, timeline, targets, unchanged, results, leaks, warnings,
     plan_sha, dry_run, exit_status}."""

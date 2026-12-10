@@ -766,7 +766,8 @@ def apply_vertical(resolve, project_name, timeline, crops, source_timeline=None,
     to it and the copy set to 1080x1920 (an existing target must already be 1080x1920). Per item
     on video track `track`: Scaling 3, Pan, Tilt 0, the zoom checked; per rp-fx comp: pivot or
     centre and size; each comp re-rendered with cmd_effect.refresh; everything read back.
-    Refused, writing nothing: a target not ending ' [auto]', crops.json not reviewed, an item
+    Refused, writing nothing: a missing target not ending ' [auto]' (one that exists is
+    warned and snapshotted first), crops.json not reviewed, an item
     count, name, file or zoom that differs from crops.json, an existing target of another size.
     On `track` above 1, plates on the track below take the crop of the item they continue
     (_plates_below): `plates` is the plan, `plate_results` the read-backs, `unframed_below`
