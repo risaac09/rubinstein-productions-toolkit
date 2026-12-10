@@ -1980,6 +1980,92 @@ def queue_render(resolve, project_name, timeline, destination, output_dir=None,
                              check_cancel=check_cancel, volumes_root=volumes_root)
 
 
+def queue_renders(resolve, project_name, timeline, destinations, output_dir=None,
+                  name_parts=None, config=None, dry_run=False, project_id=None, expect_sha=None,
+                  check_cancel=None, volumes_root="/Volumes"):
+    """Queue one job per destination for one timeline, never start any.
+
+    The several-masters-at-once recipe of DaVinci Resolve 21.2.1's SKILLS.md
+    ("Render a timeline to several master files at once", Blackmagic Design),
+    as queued jobs: every job renders the same timeline, and a second job to
+    the same file would overwrite the first, so two destinations that name one
+    output are refused. The recipe renders through quick export presets; this
+    queues through the house destinations and starts nothing.
+
+    Each destination is planned as queue_destination plans it, with the name
+    parts its naming uses (a part no destination uses is refused). Any refusal
+    refuses the whole call before a job is queued. plan_sha covers every
+    destination's own plan. The real run queues in order and stops at the
+    first job that does not come out clean; the jobs already queued stay and
+    are listed. Returns {project, timeline, plan_sha, dry_run, jobs (each
+    queue_destination's result), outputs, not_queued, policy_warnings,
+    exit_status}."""
+    from . import deliver
+    from .config import load_config
+    config = config or load_config()
+    if len(set(destinations)) != len(destinations):
+        raise Refused("a destination is listed twice; each one is queued once")
+    parts = dict(name_parts or {})
+    per, used = [], set()
+    for key in destinations:
+        try:
+            dest = deliver.destination(config, key)
+        except deliver.DeliverError as e:
+            raise Refused(str(e))
+        want = deliver.CLIP_PARTS if dest["naming"] == "clip" else deliver.MASTER_PARTS
+        used.update(want)
+        per.append({k: v for k, v in parts.items() if k in want})
+    unused = sorted(set(parts) - used)
+    if unused:
+        raise Refused(f"name part(s) {', '.join(unused)} are used by none of these destinations")
+
+    plans = [queue_destination(resolve, project_name, timeline, key, output_dir, p,
+                               config=config, dry_run=True, project_id=project_id,
+                               volumes_root=volumes_root)
+             for key, p in zip(destinations, per)]
+    outputs = [p["output"] for p in plans]
+    twice = sorted({o for o in outputs if outputs.count(o) > 1})
+    if twice:
+        raise Refused("two destinations write the same file, and the second would overwrite "
+                      "the first: " + ", ".join(twice))
+    sha = plan_sha("queue_renders", [p["plan_sha"] for p in plans])
+    policy = []
+    for p in plans:
+        for w in p.pop("policy_warnings", None) or []:
+            if w not in policy:
+                policy.append(w)
+    out = {"project": plans[0]["project"], "timeline": plans[0]["timeline"], "plan_sha": sha,
+           "dry_run": dry_run, "jobs": plans, "outputs": outputs, "not_queued": [],
+           "policy_warnings": policy, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again and review it")
+    jobs, queued = [], []
+    try:
+        for key, p, plan in zip(destinations, per, plans):
+            r = queue_destination(resolve, project_name, timeline, key, output_dir, p,
+                                  config=config, dry_run=False, project_id=project_id,
+                                  expect_sha=plan["plan_sha"], check_cancel=check_cancel,
+                                  volumes_root=volumes_root)
+            r.pop("policy_warnings", None)
+            jobs.append(r)
+            if r.get("job"):
+                queued.append({"destination": key, "output": r["output"],
+                               "job": r["job"].get("JobId")})
+            if r["exit_status"] != 0:
+                break
+    except BaseException as stop:
+        stop.queued = queued
+        if queued:
+            stop.args = (f"{stop.args[0] if stop.args else stop} ({len(queued)} job(s) already "
+                         "queued; the journal lists them)",) + tuple(stop.args[1:])
+        raise
+    out.update(jobs=jobs, queued=queued, not_queued=list(destinations[len(jobs):]),
+               exit_status=max(r["exit_status"] for r in jobs))
+    return out
+
+
 def _subtitle_tracks(project, tl):
     """(items per enabled subtitle track, items per disabled one, whether
     the on/off state could be read). Resolve 21.0.4.5 answers

@@ -33,7 +33,7 @@ from .. import cli
 from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import clipkeywords
+from .. import camerabins, clipkeywords
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .. import snapshot
@@ -82,7 +82,7 @@ def _journalled(tool, args, run, wid_box=None):
         with snapshot.recording(on_snapshot):
             result = run()
     except BaseException as e:
-        done = {k: getattr(e, k) for k in ("relinked", "stabilized", "effects_added", "keywords_written", "undo")
+        done = {k: getattr(e, k) for k in ("relinked", "stabilized", "effects_added", "keywords_written", "moved", "queued", "undo")
                 if getattr(e, k, None)}
         if taken:
             done["snapshot"] = taken
@@ -99,7 +99,7 @@ def _journalled(tool, args, run, wid_box=None):
     warn = journal.finish(wid, tool, status, result.get("summary"),
                           {k: result.get(k) for k in ("counts", "would_create", "created",
                                                       "applied", "left_behind", "plan_sha",
-                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "undo",
+                                                      "settings_drift_rows", "relinked", "stabilized", "keywords_written", "moved", "queued", "undo",
                                                       "snapshot", "warnings")
                            if k in result})
     result["journal"] = {"id": wid, "path": journal.path()}
@@ -875,55 +875,85 @@ def vertical_apply(args, ctx):
         return _go("vertical_apply", args, run)
 
 
+def _queue_summary(r, key, config):
+    """queue_render's warnings and summary for one destination's result."""
+    tl, d = r["timeline"]["name"], r["destination"]["name"]
+    # Added after plan_sha is fixed, so it never moves the sha; it never refuses.
+    floor, rate = deliver.destination(config, key).get("min_fps"), \
+        deliver.exact_fps(r["timeline"]["fps"])
+    try:  # a bad min_fps in a config overlay must not fail a job already queued
+        floor = float(delivercheck.parse_fps(floor)) if floor else None
+    except ValueError:
+        floor = None
+    if floor and rate is not None and rate < floor - 0.005:
+        r["warnings"].append(f"the timeline runs at {r['timeline']['fps']} fps, under {d}'s "
+                             f"{floor:.2f} fps floor; it is queued as it is, the frame "
+                             "rate stays the timeline's.")
+    side = f" with sidecar {os.path.basename(r['sidecar'])}" if r["sidecar"] else ""
+    sub = deliver.destination(config, key).get("subfolder")
+    side += f" (the destination's subfolder '{sub}' is added under the target folder)" if sub else ""
+    if r["dry_run"]:
+        r["summary"] = (f"would queue '{tl}' for {d} as {r['output']}{side} (not started); "
+                        f"this sets the Deliver page's {', '.join(r['deliver_changed'])}; "
+                        "the job takes these from the Deliver page as it stands: "
+                        f"{', '.join(r['carried_over'])}" + _how(r))
+    elif r["exit_status"] == 0:
+        made = f" (made the folder {r['made_folder']})" if r.get("made_folder") else ""
+        r["summary"] = (f"queued '{tl}' for {d} as {r['output']}{side}{made}, job "
+                        f"{r['job']['JobId']}; NOT started, the operator starts renders. Resolve's "
+                        "job list does not report " +
+                        (", ".join(r["unverified"]) or "nothing else") +
+                        "; check the rendered file with deliver_check" + _ui(r) +
+                        (f"; {hand}" if (hand := (r.get("render_guard") or {})
+                                         .get("hand_reset")) else ""))
+    else:
+        r["summary"] = _not_clean(r)
+    return r
+
+
 def queue_render(args, ctx):
     _require_sha(args)
+    if ("destination" in args) == ("destinations" in args):
+        raise ValueError("give either destination (one job) or destinations (one job each), "
+                         "not both and not neither")
     config = deliver_config()
     overlay_fresh.refuse_if_stale()
     target = _abs(args["target_dir"], "target_dir") if args.get("target_dir") else None
     ctx.check_cancel()
 
-    def run():
+    def one():
         r = workflows.queue_render(ctx.session.get(), args["project"], args["timeline"],
                                    output_dir=target, destination=args["destination"],
                                    name_parts=args.get("name") or {}, config=config,
                                    dry_run=args["dry_run"], project_id=args.get("project_id"),
                                    expect_sha=args.get("plan_sha"),
                                    check_cancel=ctx.check_cancel)
-        tl, d = r["timeline"]["name"], r["destination"]["name"]
-        # Added after plan_sha is fixed, so it never moves the sha; it never refuses.
-        floor, rate = deliver.destination(config, args["destination"]).get("min_fps"), \
-            deliver.exact_fps(r["timeline"]["fps"])
-        try:  # a bad min_fps in a config overlay must not fail a job already queued
-            floor = float(delivercheck.parse_fps(floor)) if floor else None
-        except ValueError:
-            floor = None
-        if floor and rate is not None and rate < floor - 0.005:
-            r["warnings"].append(f"the timeline runs at {r['timeline']['fps']} fps, under {d}'s "
-                                 f"{floor:.2f} fps floor; it is queued as it is, the frame "
-                                 "rate stays the timeline's.")
-        side = f" with sidecar {os.path.basename(r['sidecar'])}" if r["sidecar"] else ""
-        sub = deliver.destination(config, args["destination"]).get("subfolder")
-        side += f" (the destination's subfolder '{sub}' is added under the target folder)" if sub else ""
+        return _queue_summary(r, args["destination"], config)
+
+    def several():
+        keys = args["destinations"]
+        r = workflows.queue_renders(ctx.session.get(), args["project"], args["timeline"], keys,
+                                    output_dir=target, name_parts=args.get("name") or {},
+                                    config=config, dry_run=args["dry_run"],
+                                    project_id=args.get("project_id"),
+                                    expect_sha=args.get("plan_sha"),
+                                    check_cancel=ctx.check_cancel)
+        for key, job in zip(keys, r["jobs"]):
+            _queue_summary(job, key, config)
+        r["warnings"] = [f"{job['destination']['name']}: {w}" for job in r["jobs"]
+                         for w in job["warnings"]]
+        lines = " | ".join(job["summary"] for job in r["jobs"])
         if r["dry_run"]:
-            r["summary"] = (f"would queue '{tl}' for {d} as {r['output']}{side} (not started); "
-                            f"this sets the Deliver page's {', '.join(r['deliver_changed'])}; "
-                            "the job takes these from the Deliver page as it stands: "
-                            f"{', '.join(r['carried_over'])}" + _how(r))
-        elif r["exit_status"] == 0:
-            made = f" (made the folder {r['made_folder']})" if r.get("made_folder") else ""
-            r["summary"] = (f"queued '{tl}' for {d} as {r['output']}{side}{made}, job "
-                            f"{r['job']['JobId']}; NOT started, the operator starts renders. Resolve's "
-                            "job list does not report " +
-                            (", ".join(r["unverified"]) or "nothing else") +
-                            "; check the rendered file with deliver_check" + _ui(r) +
-                            (f"; {hand}" if (hand := (r.get("render_guard") or {})
-                                             .get("hand_reset")) else ""))
+            r["summary"] = f"{len(keys)} job(s), none started: {lines}"
         else:
-            r["summary"] = _not_clean(r)
+            r["summary"] = (f"queued {len(r['queued'])} of {len(keys)} job(s), none started"
+                            + (f"; NOT queued, after the first job that did not come out clean: "
+                               f"{', '.join(r['not_queued'])}" if r["not_queued"] else "")
+                            + f": {lines}")
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("queue_render", args, run)
+        return _go("queue_render", args, several if "destinations" in args else one)
 
 
 # ---------------------------------------------------------------------------
@@ -1338,6 +1368,38 @@ def clip_keywords(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("clip_keywords", args, run, wid_box)
+
+
+def camera_bins(args, ctx):
+    _require_sha(args)
+    wid_box = []
+
+    def run():
+        r = camerabins.camera_bins(ctx.session.get(), args["project"], folder=args["folder"],
+                                   parent=args["parent"], key=args["key"],
+                                   use_detect=args["detect"], dry_run=args["dry_run"],
+                                   project_id=args.get("project_id"),
+                                   check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"),
+                                   before_write=lambda undo: journal.note(wid_box[0], "camera_bins",
+                                                                          "undo", undo))
+        c = ", ".join(f"{n} {k}" for k, n in sorted(r["counts"].items())) or "no clips"
+        b = ", ".join(f"{k} ({n})" for k, n in r["bins"].items())
+        if r["dry_run"]:
+            r["summary"] = (f"in '{r['folder']}': {c}" + (f"; would move into {b}" if b else "") +
+                            (f"; would make {', '.join(r['would_create'])}" if r["would_create"] else "")
+                            + _how(r))
+        else:
+            r["summary"] = (f"in '{r['folder']}': {c}" + (f"; moved into {b}, each read back" if b else "")
+                            + (f"; made {', '.join(r['created'])}" if r["created"] else "")
+                            + (f"; PROBLEMS: {'; '.join(r['problems'])}" if r["problems"] else ""))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        r = _go("camera_bins", args, run, wid_box)
+    page = _page(r.pop("results"), args)
+    r["results"] = page.pop("rows")
+    r.update(page)
+    return r
 
 
 # ---------------------------------------------------------------------------
@@ -2030,7 +2092,8 @@ def register(registry):
     registry.add(Tool(
         "queue_render",
         "Queue one render job for an ' [auto]' timeline for a delivery destination (with name and "
-        "target_dir); a timeline whose name does not end ' [auto]' gets a WARNING and is queued "
+        "target_dir), or with destinations one job for each of several (a ProRes master and the "
+        "web files in one call); a timeline whose name does not end ' [auto]' gets a WARNING and is queued "
         "as it stands, with no snapshot (queueing changes no timeline); a destination is the only way to queue a render. It never starts a "
         "render: the operator starts renders. A destination sets format, codec, size, frame rate, "
         "audio, colour tags and captions, and names the file by the house rule "
@@ -2051,6 +2114,13 @@ def register(registry):
                             "description": "A delivery destination, a key in the config's "
                             "destinations (checked when called, so an overlay edit needs no "
                             "restart; at start: " + ", ".join(destination_keys()) + ")."},
+            "destinations": {"type": "array", "minItems": 2, "maxItems": 12, "uniqueItems": True,
+                             "items": {"type": "string", "minLength": 1},
+                             "description": "Instead of destination: several, one job each for "
+                             "the same timeline, planned together under one plan_sha. Each takes "
+                             "the name parts its naming uses. Any refusal queues none; two that "
+                             "name one file are refused; the real run stops at the first job that "
+                             "does not come out clean and lists the rest as not queued."},
             "name": {"type": "object", "properties": {
                 "show": {"type": "string", "pattern": f"^{deliver.SHOW}$",
                          "description": "Show code in capitals, such as SW."},
@@ -2071,7 +2141,7 @@ def register(registry):
                            "git repository (default: the destination's target_dir in the "
                            "config)."},
             **DRY_RUN},
-         "required": ["project", "timeline", "destination"],
+         "required": ["project", "timeline"],
          "additionalProperties": False},
         queue_render, title="Queue a render", annotations=WRITE,
         retired_args=QUEUE_RENDER_RETIRED))
@@ -2310,3 +2380,33 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "plan"], "additionalProperties": False},
         clip_keywords, title="Write clip keywords", annotations=WRITE))
+    registry.add(Tool(
+        "camera_bins",
+        "Sort the clips of one media pool bin (default the root) into a bin per camera, "
+        "<parent>/<camera> (parent default Source, as ingest makes them). The camera is the "
+        "clip's metadata key (default Camera Type); where that is empty, detect reads the "
+        "clip's file; with neither the clip goes to <parent>/Unknown. Additive: bins are made "
+        "where missing and never deleted or renamed, a bin it empties is kept, and two bins of "
+        "one name are refused. Sub-bins of the source bin, timelines, compound clips and sound "
+        "with no picture are left where they are; an offline clip with no camera metadata, and "
+        "a file detect calls derived, proxy or corrupt, are reported and left. Every move is a "
+        "WARNING in the dry run; a real run that moves exports a .drp snapshot of the project "
+        "first, journals each clip's bin before, and reads every move back. Timelines do not "
+        "change. Imports nothing (ingest does). Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "folder": {"type": "string", "default": "",
+                       "description": "The bin whose clips are sorted, as a path from the root "
+                       "('Footage/Day 1'); empty for the root."},
+            "parent": {"type": "string", "minLength": 1, "default": "Source",
+                       "description": "The bin under the root that holds the camera bins."},
+            "key": {"type": "string", "default": camerabins.DEFAULT_KEY,
+                    "description": "The clip metadata key that names the camera ('Camera Type', "
+                    "'Camera #', 'Camera Manufacturer', 'Camera Serial #'); empty to use detect only."},
+            "detect": {"type": "boolean", "default": True,
+                       "description": "Where the key is empty, read the camera from the file "
+                       "with detect (ffprobe and exiftool)."},
+            **PAGING, "limit": _limit(100, 500),
+            **DRY_RUN},
+         "required": ["project"], "additionalProperties": False},
+        camera_bins, title="Sort pool clips into camera bins", annotations=WRITE))

@@ -422,6 +422,24 @@ class Pool(Fake):
         parent.subs.append(folder)
         return folder
 
+    move_ok = True  # MoveClips says yes and moves the clips
+    move_stuck = False  # MoveClips says yes and moves nothing
+
+    def MoveClips(self, clips, target):
+        """Moves each clip out of whichever folder holds it into target."""
+        _log(self, "MoveClips", [c.name for c in clips], getattr(target, "name", target))
+        if not self.move_ok:
+            return False
+        if self.move_stuck:
+            return True
+        stack = [self.root]
+        while stack:
+            f = stack.pop()
+            f.clips = [c for c in f.clips if c not in clips]
+            stack.extend(f.subs)
+        target.clips.extend(clips)
+        return True
+
     def RelinkClips(self, clips, folder_path):
         _log(self, "RelinkClips", [c.name for c in clips], folder_path)
         if not self.relink_ok:

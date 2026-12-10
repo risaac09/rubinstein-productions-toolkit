@@ -50,16 +50,17 @@ Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `notes`, `shotlist`, `watch`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `camera_bins`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`.
 
 Which to reach for:
 
-- New project: a person makes it; `set_color_management`, then `ingest`.
+- New project: a person makes it; `set_color_management`, then `ingest`. Clips already in the pool: `camera_bins` sorts a bin into a bin per camera.
+- Read a whole edit: the `resolve-native` MCP's `describe_timeline` reads every track, item range, transition, marker, speed and fade in one call, without opening the timeline. Use `timeline_items` when a write needs this toolkit's raw track indexes; its reply is cut at about 83 rows.
 - Know the footage before touching it: `detect`, `measure`, `sync_measure`.
 - Build a timeline: `timeline_from_clips` for an ordered pull, `cut` for a manifest, `duplicate_timeline_auto` for a safe copy, `sync` for dual-system sound.
 - Grade and frame: `apply_grade`, `reframe_plan` then `reframe_apply`, `transform_apply` for a clip filmed sideways or upside down (check each on a rendered frame), `stabilize` on a sample first.
 - Step 0 before `queue_render`: if the server runs with `RPRESOLVE_OVERLAY_CHECK`, a stale overlay refuses the queue; rebuild the overlay with the tool that wrote it, then retry.
-- Captions and delivery: `create_captions`, `queue_render`, then after a person renders, `deliver_captions`, `deliver_fix_loudness` and `deliver_check` (its `ear_check` row stays owed until the reviewer logs it).
+- Captions and delivery: `create_captions`, `queue_render` (`destinations` queues one job each for several), then after a person renders, `deliver_captions`, `deliver_fix_loudness` and `deliver_check` (its `ear_check` row stays owed until the reviewer logs it).
 - Trim review: `trim_review`, then `trim_review_markers`.
 - Offline clips: `relink`.
 

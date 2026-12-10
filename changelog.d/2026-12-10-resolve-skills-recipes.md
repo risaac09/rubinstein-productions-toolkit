@@ -1,0 +1,1 @@
+Resolve MCP: camera_bins sorts a pool bin's clips into a bin per camera, and queue_render takes destinations to queue one job each for several, both ported from Resolve 21.2.1's SKILLS.md recipes behind the guard.
