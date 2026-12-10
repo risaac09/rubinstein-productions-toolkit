@@ -105,6 +105,18 @@ class Graph(Fake):
         return True
 
 
+class ColorGroup(Fake):
+    """A colour group with its two shared graphs."""
+
+    def __init__(self, name, pre=(), post=()):
+        self.name = name
+        self.pre, self.post = Graph(list(pre)), Graph(list(post))
+
+    def GetName(self): return self.name
+    def GetPreClipNodeGraph(self): return self.pre
+    def GetPostClipNodeGraph(self): return self.post
+
+
 class Clip(Fake):
     mapping = None  # the track_mapping SetAudioMapping stored
     refuse_mapping = False  # SetAudioMapping answers False and changes nothing
@@ -159,6 +171,7 @@ class Item(Fake):
         self.props = dict(props or {})
         self.source, self.version = source, version
         self.uid = "item-%d" % next(_ITEM_IDS)
+        self.group = None  # a ColorGroup, or None
         self.stabilize_returns = True  # what Stabilize() answers; a raised Exception is also possible
 
     def GetUniqueId(self): return self.uid
@@ -210,6 +223,7 @@ class Item(Fake):
     def GetFades(self): return dict(self.__dict__.get("fades", {"FadeIn": 0, "FadeOut": 0}))
 
     def GetNodeGraph(self): return self.graph
+    def GetColorGroup(self): return self.group
     def GetCurrentVersion(self): return self.version
 
 
