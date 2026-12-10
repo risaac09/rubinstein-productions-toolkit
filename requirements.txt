@@ -112,3 +112,15 @@ Pillow==13.0.0
 opencv-python-headless==4.10.0.84
 imagehash==4.3.2
 markdown==3.9
+# OpenTimelineIO is a test-only reader: production/tests/test_interchange_otio.py reads the EDL,
+# FCPXML and OTIO files rpresolve.interchange writes back with OTIO's own adapters (the EDL and
+# FCPXML adapters are separate packages since OTIO 0.17; all three Apache-2.0). Nothing in the tools
+# imports it. 0.18.1 ships no 3.14 wheel, so pip builds it from source (cmake and a C++ compiler;
+# CI's runner has both, about 40 s). On the Mac, Homebrew clang needs hidden symbol visibility or
+# OTIO fails at import with "bad any cast" (fixed upstream after 0.18.1), and pybind11 must be
+# pointed at the venv's Python when another Homebrew python3 is first on PATH:
+#   CMAKE_ARGS="-DPYBIND11_FINDPYTHON=ON -DCMAKE_CXX_VISIBILITY_PRESET=hidden" \
+#     ~/.venvs/rp-tools/bin/python -m pip install --no-cache-dir --no-binary opentimelineio -r requirements.txt
+opentimelineio==0.18.1
+otio-cmx3600-adapter==1.0.0
+otio-fcpx-xml-adapter==1.0.0
