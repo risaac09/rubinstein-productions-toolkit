@@ -210,7 +210,7 @@ paths, so `--out` is refused inside this repository.
 ### MCP server
 
 [`resolve_mcp.py`](resolve-mcp.md) serves the same library to Claude Code
-as 54 tools: reads of the open project, the offline checks (detect,
+as 59 tools: reads of the open project, the offline checks (detect,
 survey, measure, endcheck, selects, reframe_plan, deliver_check,
 sync_measure, trim_review, shoot_table, qc, pipeline_proof,
 deliver_manifest, perceive, audio_report, overlay_check, ograf_template_check, edit_methods, notes, shotlist, watch, sheets), the card record (card_show, card_check, card_set), the offline caption conversion and loudness fix (deliver_captions, deliver_fix_loudness), and
@@ -219,7 +219,8 @@ colour management set on a fresh project, grade onto `[auto]` timelines,
 auto captions on `[auto]` timelines, queue a render without starting it,
 stack dual-system sound on a new `[auto]` timeline, camera sound under the picture of an `[auto]` timeline, trim-review markers on
 `[auto]` timelines, Fusion effects onto `[auto]` timeline items, and stabilize,
-reframe-apply and transform-apply on `[auto]` timelines; a write onto another timeline, a
+reframe-apply and transform-apply on `[auto]` timelines; a node's CDL, a copied grade,
+grade versions, takes and colour groups, a frame exported to a file, a Text+ title; a write onto another timeline, a
 pool clip or a project setting warns in its dry run and takes a snapshot first), and
 one repair, relink, which points an offline clip at a
 file that verifies as the same take. Each write is shown as a plan before it runs. It is the only
