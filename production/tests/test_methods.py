@@ -57,6 +57,26 @@ class TestShippedMethods(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no edit method 'nope'"):
             methods.load("nope")
 
+    def test_no_method_sets_a_default_look(self):
+        # decision of 2026-12-10: a look is applied only when the caller names one
+        for name in sorted(os.listdir(methods.METHOD_DIR)):
+            with open(os.path.join(methods.METHOD_DIR, name), encoding="utf-8") as f:
+                self.assertIsNone(json.load(f)["look"], name)
+
+    def test_a_plan_from_a_method_with_no_look_has_no_look_step(self):
+        from rpresolve import drafts
+        m = methods.load("beat-burst")
+        man = methods.to_manifest(m, fills(m))
+        self.assertIsNone(man["method"]["look"])
+        self.assertFalse([e for e in man["effects"] if "look" in e["effect"] or "grade" in e["effect"]])
+        self.assertFalse([s for s in man["method"]["ui_steps"] if "look" in json.dumps(s).lower()])
+        with tempfile.TemporaryDirectory() as work:
+            jobs, info = drafts.plan_jobs({"name": "p", "method": m, "manifest": man}, work, False,
+                                          camera="S5II")
+        self.assertIsNone(info["lut"])
+        self.assertFalse([j for j in jobs if "lut3d" in " ".join(j["cmd"])])
+        self.assertFalse([n for n in info["notes"] if n.startswith("look ")])  # "look X not applied"
+
 
 class TestValidate(unittest.TestCase):
     def setUp(self):

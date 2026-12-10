@@ -8,7 +8,7 @@
   "fps": 24,
   "length_s": 18.67,
   "bpm": [145, 155],
-  "look": "print-teal",
+  "look": null,
   "rules": {"reuse": true, "min_shot_s": 0.15, "snap_to_beat": true, "end": "black:1.67"},
   "slots": [
     {"role": "face", "seconds": 0.95, "query": "person in profile facing right, warm light", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "text-word", "scale": null, "text": "word"},

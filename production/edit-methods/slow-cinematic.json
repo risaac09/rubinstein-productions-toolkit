@@ -8,7 +8,7 @@
   "fps": 24,
   "length_s": 18.04,
   "bpm": [110, 115],
-  "look": "ice-blue",
+  "look": null,
   "rules": {"reuse": false, "min_shot_s": 1.0, "snap_to_beat": false, "end": null},
   "slots": [
     {"role": "face", "seconds": 3.65, "query": "person chest-up on a long lens, soft background, a hand rises toward the face at the end", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "exposure-flash", "scale": null, "text": null},
