@@ -606,7 +606,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
     is skipped, and a missing version beside an existing 16:9 is built
     from it when its V1 items still match the manifest (refused when they
     do not). exit_status: 0 all built and read back, 2 built but some
-    version leaves bars, 1 any failure, unreframed or refused version. A
+    version leaves bars or is unreframed, 1 any failure or refused version. A
     dry run stops before anything is created. The settings guard is off by
     default (RPRESOLVE_SETTINGS_GUARD=on enables it): then each result's
     settings_drift is None and settings_drift_rows is []. When it is enabled,
@@ -728,7 +728,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                       "timelines, the source's resolution or the input scaling differ); run "
                       "the dry run again and review it")
     check = _check(pin, pm, check_cancel)
-    failed = bars = False
+    failed = review = False
     snap = api.UISnapshot(resolve, project)
     with snap:
         for e in todo:
@@ -762,13 +762,14 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                     # explain() answers only for a refusal that names the input scaling.
                     t["reason"] += rpguard.explain(wide_drift, rpcut.INPUT_SCALING, t["reason"])
                 out["results"].append(t)
-                failed |= not t["ok"]
-                bars |= bool(t["bars"])
+                # A version with no crop is not built and is named; the 16:9 still stands.
+                failed |= not t["ok"] and not t.get("unreframed")
+                review |= bool(t["bars"]) or bool(t.get("unreframed"))
     out["ui_restore_problems"] = snap.problems
     out["left_behind"] = [x["left_behind"] for x in out["results"] if x.get("left_behind")]
     out["settings_drift_rows"] = rpguard.digest([(x["name"], x.get("settings_drift"))
                                            for x in out["results"]])
-    out["exit_status"] = 1 if failed else (2 if bars else 0)
+    out["exit_status"] = 1 if failed else (2 if review else 0)
     return out
 
 

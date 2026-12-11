@@ -226,7 +226,8 @@ def cut(args, ctx):
                             f". To run it, call again with dry_run false and plan_sha "
                             f"{r['plan_sha']}.")
         else:
-            bad = [x["name"] for x in r["results"]
+            bad = [f"{x['name']} ({x['reason']})" if x.get("reason") else x["name"]
+                   for x in r["results"]
                    if not x.get("ok") and not x.get("unreframed") and not x.get("refused")]
             bars = [x["name"] for x in r["results"] if x.get("bars")]
             r["summary"] = (f"cut created {len(r['created'])} timeline(s) in "
