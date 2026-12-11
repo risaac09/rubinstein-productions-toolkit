@@ -71,6 +71,7 @@ as is a DIR that is not empty.
 import argparse
 import concurrent.futures
 import functools
+from fractions import Fraction
 import json
 import os
 import re
@@ -841,9 +842,11 @@ def finish(src, dst, size, fps, frames, over, sounds, hw):
     """Draw the manifest's overlays on src and mix its sfx under it, into dst."""
     w, h = size
     secs = frames / fps
+    rate = str(Fraction(fps).limit_denominator(1001))
     args, graph, v = ["ffmpeg", "-v", "error", "-y", "-i", src], [], "[0:v]"
     for k, o in enumerate(over, 1):
-        args += ["-loop", "1", "-t", f"{secs:.4f}", "-i", o["path"]]
+        # at the draft's rate: ffmpeg 6 evaluates enable on every input's frames, the PNG's too
+        args += ["-loop", "1", "-framerate", rate, "-t", f"{secs:.4f}", "-i", o["path"]]
         a, b = (o["frame"] - 0.5) / fps, (o["frame"] + o["frames"] - 0.5) / fps
         graph += [f"[{k}:v]scale={w}:{h},format=rgba[o{k}]",
                   f"{v}[o{k}]overlay=0:0:eof_action=pass:enable='between(t,{a:.4f},{b:.4f})'[v{k}]"]
