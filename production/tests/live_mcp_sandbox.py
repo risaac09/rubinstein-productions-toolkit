@@ -9,31 +9,48 @@ hand with Resolve open on the sandbox; CI never runs it.
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
         [--drx <.drx with its .json label manifest beside it>] \\
         [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
-        [--ingest <camera file not yet in the pool>] \\
-        [--manifest <cut manifest> --clip <clip name>] [--captions] \\
-        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>]
+        [--ingest <camera file not yet in the pool; clip_keywords then tags that clip>] \\
+        [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
+        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
+        [--fcpxml <an FCPXML file for import_timeline>] \\
+        [--stabilize] [--reframe-plan <plan JSON from reframe_plan, for the copy's V1>] \\
+        [--crops <reviewed crops.json for vertical_apply on a 9:16 copy>] \\
+        [--method-manifest <method manifest for assemble_timeline>] \\
+        [--sync <reference pool clip> <other pool clip>] \\
+        [--silent-timeline <a timeline whose A1 is empty; camera_sound fills a copy's A1>] \\
+        [--camera-bins <a bin whose clips are sorted into camera bins under a new parent>] \\
+        [--relink-root <folder relink searches; default an empty temp folder>]
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
 grade fingerprints), every pool clip's properties, the UI, the render
 queue and the Deliver format; then drives the server over stdio through
-every tool, dry run then real run for the writes, plus the refusals
-(a non-[auto] grade, the wrong project, a stale plan_sha). Last, it deletes
-the one render job it queued (and the empty folder that job's destination
-made) and checks that nothing that existed before changed and that the UI
-is where it was. New timelines are named
-"MCP live <time> ... [auto]" and stay in the sandbox. With --captions it
-also runs create_captions on the copy (Resolve transcribes it, about as
-long as the timeline runs); the copy must have audio and no subtitle items.
+the reads, the refusals (a non-[auto] grade, the wrong project, a stale
+plan_sha) and every write tool it has material for, dry run then real run
+with the plan_sha the dry run returned. A write tool whose material is not
+given (the optional arguments above) is listed as not run at the end; the
+unit test test_live_harness_coverage.py pins that every registered write
+tool has a case here. Last, it deletes the one render job it queued (and
+the empty folder that job's destination made) and checks that nothing that
+existed before changed and that the UI is where it was. New timelines are
+named "MCP live <time> ... [auto]" and stay in the sandbox; --camera-bins
+moves that bin's clips, which stay moved. With --captions it also runs
+create_captions on the copy (Resolve transcribes it, about as long as the
+timeline runs); the copy must have audio and no subtitle items.
 
-Exit 0 when every check passes, 1 otherwise.
+A pass writes a stamp (date, commit, the write tools run for real, the ones
+not run, a hash of tools_write.py) to live-pass.json beside the write
+journal; resolve_status reports it and warns when the write tools changed
+since. Exit 0 when every check passes, 1 otherwise.
 """
 
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,6 +58,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from rpresolve import api, grade  # noqa: E402
+from rpresolve.mcp import tools_read  # noqa: E402
 
 SERVER = HERE.parent / "resolve_mcp.py"
 # Counters Resolve updates itself when a new timeline uses a clip.
@@ -55,11 +73,25 @@ def check(ok, what):
     return ok
 
 
+def items_ok(err, r):
+    """A per-item write: every item read back, nothing leaked elsewhere."""
+    return (not err and bool(r.get("results")) and all(x["ok"] for x in r["results"])
+            and r.get("leaks", []) == [])
+
+
+def nothing_to_do(err, r):
+    """A pool write with nothing to change on this sandbox (no BRAW, no offline clip)
+    is not a failure; it is listed as not run."""
+    s = r.get("summary", "").lower()
+    return err and ("nothing" in s or "no braw" in s or " 0 of 0" in s)
+
+
 class Client:
     def __init__(self):
         self.proc = subprocess.Popen([sys.executable, str(SERVER)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.n = 0
+        self.real_ok = set()  # write tools whose real run returned without error
         self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                 "clientInfo": {"name": "live_mcp_sandbox", "version": "1"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -79,13 +111,23 @@ class Client:
             if msg.get("id") == self.n:
                 return msg
 
+    def write_tools(self):
+        """The registered write tools, as test_mcp_doc_count counts them."""
+        tools = self.rpc("tools/list", {})["result"]["tools"]
+        return {t["name"] for t in tools
+                if not (t.get("annotations") or {}).get("readOnlyHint")
+                and "project" in (t.get("inputSchema") or {}).get("properties", {})}
+
     # The tool's own name is positional and called tool_name, because a tool's
     # arguments may themselves include "name" (queue_render's file-name parts).
     def tool(self, tool_name, **args):
         r = self.rpc("tools/call", {"name": tool_name, "arguments": args})["result"]
         body = r.get("structuredContent") or {"summary": r["content"][0]["text"][:300]}
-        print(f"  {tool_name}{'' if args.get('dry_run', True) is not False else ' (real)'}: "
-              f"{'ERROR ' if r['isError'] else ''}{body.get('summary', '')[:220]}")
+        real = args.get("dry_run", True) is False
+        print(f"  {tool_name}{' (real)' if real else ''}: "
+              f"{'ERROR ' if r['isError'] else ''}{body.get('summary', '')[:600]}")
+        if real and not r["isError"]:
+            self.real_ok.add(tool_name)
         return r["isError"], body
 
     def both(self, tool_name, **args):
@@ -126,6 +168,32 @@ def snapshot(project):
             "format": project.GetCurrentRenderFormatAndCodec()}
 
 
+def filler_words(manifest, clip):
+    """A Whisper-shaped words JSON with one filler, "um", at the middle of the
+    clip's first span, so trim_review_markers has one row to write."""
+    with open(manifest, encoding="utf-8") as f:
+        m = json.load(f)
+    span = next(c for c in m["clips"] if c["name"] == clip)["spans"][0]
+    mid = (span["in"] + span["out"]) / 2
+    word = {"word": " um", "start": round(mid - 0.15, 2), "end": round(mid + 0.15, 2),
+            "probability": 0.95}
+    return {"text": " um", "language": "en",
+            "segments": [{"id": 0, "seek": 0, "start": word["start"], "end": word["end"],
+                          "text": " um", "tokens": [1], "temperature": 0.0, "avg_logprob": -0.2,
+                          "compression_ratio": 1.1, "no_speech_prob": 0.01, "words": [word]}]}
+
+
+def stamp_pass(path, passed, skipped):
+    """Record the pass beside the write journal, for resolve_status."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"date": time.strftime("%Y-%m-%d %H:%M:%S%z"),
+                   "commit": tools_read._git("rev-parse", "--short", "HEAD"),
+                   "passed": passed, "skipped": skipped,
+                   "write_tools_sha256": tools_read.write_tools_hash()}, f, indent=1)
+        f.write("\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--project", required=True)
@@ -141,6 +209,16 @@ def main():
     ap.add_argument("--fcpxml", help="an FCPXML file for import_timeline (its media must exist)")
     ap.add_argument("--captions", action="store_true",
                     help="Also run create_captions on the copy")
+    ap.add_argument("--stabilize", action="store_true",
+                    help="Also run stabilize on the copy's first item (slow on a large item)")
+    ap.add_argument("--reframe-plan", help="a framing plan JSON from reframe_plan, for the copy's V1")
+    ap.add_argument("--crops", help="a reviewed crops.json; vertical_apply builds a 9:16 copy from it")
+    ap.add_argument("--method-manifest", help="a method manifest JSON for assemble_timeline")
+    ap.add_argument("--sync", nargs=2, metavar=("REFERENCE", "OTHER"),
+                    help="two pool clips (unique id, path or name) for sync")
+    ap.add_argument("--silent-timeline", help="a timeline whose A1 is empty; camera_sound fills a copy")
+    ap.add_argument("--camera-bins", help="a bin whose clips camera_bins sorts under a new parent")
+    ap.add_argument("--relink-root", help="a folder relink searches (default: an empty temp folder)")
     a = ap.parse_args()
     if "Sandbox" not in a.project:
         print("REFUSED: --project must be a sandbox (its name contains 'Sandbox').")
@@ -161,7 +239,9 @@ def main():
     stamp = time.strftime("%H%M%S")
     dup_name = f"MCP live {stamp} [auto]"
     P = {"project": a.project, "project_id": a.project_id}
+    tmp = tempfile.mkdtemp(prefix="mcp-live-")
     c = Client()
+    writes = c.write_tools()
     job_id = made_folder = None
     try:
         print("Reads")
@@ -213,6 +293,60 @@ def main():
                   ".drx applied, labels read back, no leak")
         elif a.drx:
             print("  skip  .drx: the timeline has one item on V1 (the LUT took it)")
+
+        print("Writes on the copy")
+        err, r = c.both("set_current_timeline", **P, timeline=dup_name)
+        check(not err and r["target"]["name"] == dup_name, "set_current_timeline made the copy current")
+        if not err and r.get("previous_unique_id"):
+            was = r["previous"]
+            err, r = c.both("set_current_timeline", **P, restore_to=r["previous_unique_id"])
+            check(not err and r["target"]["name"] == was, "set_current_timeline put the previous one back")
+        err, r = c.both("transform_apply", **P, timeline=dup_name, items=[{"index": 1, "zoom": 1.01}])
+        check(items_ok(err, r), "transform_apply set a zoom, read back, no leak")
+        err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
+        check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
+        if v1_items >= 2:
+            err, r = c.both("copy_grade", **P, timeline=dup_name, source=1, targets=[2], overwrite=True)
+            check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
+        else:
+            print("  skip  copy_grade: the timeline has one item on V1")
+        err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
+                        name=f"MCP live {stamp}")
+        check(items_ok(err, r), "color_versions added a version, read back, no leak")
+        frame_path = os.path.join(tmp, "frame.jpg")
+        err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
+        check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
+        err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
+        check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
+        if a.stabilize:
+            err, r = c.both("stabilize", **P, timeline=dup_name, items=[1], max_items=1)
+            check(not err and r["results"] and r["results"][0]["ok"], "stabilize returned True on item 1")
+        if a.reframe_plan:
+            err, r = c.both("reframe_apply", **P, timeline=dup_name, plan=a.reframe_plan)
+            check(items_ok(err, r), "reframe_apply wrote the plan, read back, no leak")
+        if a.crops:
+            tl_name = f"MCP live {stamp} 9x16 [auto]"
+            err, r = c.both("vertical_apply", **P, timeline=tl_name, source_timeline=dup_name,
+                            crops=a.crops)
+            both_rows = (r.get("results") or []) + (r.get("plate_results") or [])
+            check(not err and both_rows and all(x["ok"] for x in both_rows),
+                  "vertical_apply built the 9:16 copy and read every framing back")
+        if a.silent_timeline:
+            tl_name = f"MCP live {stamp} sound [auto]"
+            err, r = c.both("duplicate_timeline_auto", **P, timeline=a.silent_timeline, new_name=tl_name)
+            check(not err and r.get("mismatches") == [], "the silent copy matches its origin")
+            err, r = c.both("camera_sound", **P, timeline=tl_name)
+            check(not err and r["placed"] and r["problems"] == [],
+                  "camera_sound placed each clip's sound on A1 and read it back")
+
+        print("Writes on the pool and project")
+        err, r = c.both("link_proxies", **P)
+        check(not err or nothing_to_do(err, r), "link_proxies ran, or had no BRAW clip to link")
+        err, r = c.both("relink", **P, search_roots=[a.relink_root or tmp])
+        check(not err or nothing_to_do(err, r), "relink ran, or had no offline clip to relink")
+        if a.camera_bins:
+            err, r = c.both("camera_bins", **P, folder=a.camera_bins, parent=f"MCP live {stamp} cameras")
+            check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
         if a.render_dir:
             err, r = c.both("queue_render", **P, timeline=dup_name, destination="client_master",
                             target_dir=a.render_dir,
@@ -236,9 +370,25 @@ def main():
                   all(i["ok"] for i in r["items"]),
                   "import_timeline imported the file and read every video clip back in place")
             check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
+        if a.method_manifest:
+            tl_name = f"MCP live {stamp} method [auto]"
+            err, r = c.both("assemble_timeline", **P, name=tl_name, manifest=a.method_manifest)
+            check(not err and r.get("created") and r.get("problems") == [],
+                  "assemble_timeline built the method timeline and read it back")
+        if a.sync:
+            tl_name = f"MCP live {stamp} sync [auto]"
+            err, r = c.both("sync", **P, reference=a.sync[0], other=a.sync[1], name=tl_name)
+            placements = (r.get("built") or {}).get("placements") or []
+            check(not err and placements and all(p["ok"] for p in placements) and r["problems"] == [],
+                  "sync stacked the pair at the measured offset and read each placement back")
         if a.ingest:
             err, r = c.both("ingest", **P, paths=[a.ingest])
             check(not err and r["exit_status"] in (0, 2), "ingest ran")
+            plan = os.path.join(tmp, "keywords.tsv")
+            with open(plan, "w", encoding="utf-8") as f:
+                f.write(f"clip_id\tkeywords\n{os.path.basename(a.ingest)}\tmcplive\n")
+            err, r = c.both("clip_keywords", **P, plan=plan)
+            check(not err and r["problems"] == [], "clip_keywords tagged the ingested clip and read it back")
         if a.captions:
             err, r = c.both("create_captions", **P, timeline=dup_name)
             check(not err and r.get("items", 0) > 0 and not r.get("ui_restore_problems"),
@@ -247,8 +397,20 @@ def main():
             err, r = c.both("cut", **P, manifest=a.manifest, clips=[a.clip],
                             prefix=f"MCPlive{stamp}")
             check(not err and r["created"], "cut built its timelines")
+            if not err and r["created"]:
+                # Clean read speech has no filler or long silence, so the review would plan
+                # no marker. A words file of the harness's own, one "um" in the middle of the
+                # clip's first span, holds one filler row by construction (silences off).
+                words = os.path.join(tmp, "words.json")
+                with open(words, "w", encoding="utf-8") as f:
+                    json.dump(filler_words(a.manifest, a.clip), f)
+                err, r = c.both("trim_review_markers", **P, timeline=r["created"][0],
+                                manifest=a.manifest, words=words, audio=False)
+                check(not err and r["results"] and all(x["ok"] for x in r["results"]),
+                      "trim_review_markers added each marker to the cut and read it back")
     finally:
         code = c.close()
+        shutil.rmtree(tmp, ignore_errors=True)
         # Always take the test job back out, even when a later step raised.
         with api.ResolveLock():
             pm, project = api.current_project(resolve)
@@ -288,6 +450,13 @@ def main():
     check(after["jobs"] == before["jobs"], "the render queue is as it was")
     check(after["format"] == before["format"], "the Deliver format and codec are as they were")
     check(ui1 == ui0, "the page and current timeline are as they were")
+
+    passed, skipped = sorted(c.real_ok & writes), sorted(writes - c.real_ok)
+    print(f"\nWrite tools run for real: {len(passed)} of {len(writes)}"
+          + (f"; not run: {', '.join(skipped)}" if skipped else ""))
+    if not FAILS:
+        stamp_pass(tools_read.live_pass_path(), passed, skipped)
+        print(f"Stamped {tools_read.live_pass_path()}")
     print(f"\n{'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} failed check(s)")
     return 1 if FAILS else 0
 
