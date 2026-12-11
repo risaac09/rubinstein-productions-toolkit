@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from rpresolve import cli, cmd_vertical, cutlist, drafts, shotlist  # noqa: E402
+from rpresolve import cli, cmd_vertical, cutlist, drafts, methods, shotlist  # noqa: E402
 
 
 def shot(name, clip, at, beats, cx, fps=None, **kw):
@@ -334,8 +334,10 @@ class TestCommand(unittest.TestCase):
 
     def test_method_copies_its_look_and_end_and_nothing_else(self):
         out = os.path.join(self.dir, "out")
+        method = os.path.join(self.dir, "method.json")  # a shipped method carries no look; name one
+        Path(method).write_text(json.dumps({**methods.load("slow-cinematic"), "look": "ice-blue"}))
         s, _, err = self.cmd("compile", self.list, "--cuts", self.plan, "--out", out,
-                             "--method", "slow-cinematic")
+                             "--method", method)
         self.assertEqual(s, 0, err)
         man = json.loads(Path(out, "manifest.json").read_text())
         self.assertEqual((man["method"]["look"], man["method"]["end"]), ("ice-blue", None))
