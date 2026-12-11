@@ -9,9 +9,9 @@ ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
 
-mkdir -p "$TMP/nogit"; R="$TMP/repo"; mkdir -p "$R/scripts" "$R/docs" "$R/changelog.d"
+mkdir -p "$TMP/nogit"; R="$TMP/repo"; mkdir -p "$R/scripts" "$R/docs" "$R/.github"
 cp "$SRC/LICENSE" "$R/"
-for d in scripts docs changelog.d; do echo x > "$R/$d/f"; done
+for d in scripts docs .github; do echo x > "$R/$d/f"; done
 git -C "$R" init -q -b main && git -C "$R" add -A && git -C "$R" commit -qm base
 "$SRC/scripts/check-licence-scope.sh" "$R" >/dev/null 2>&1 && ok "classified tree passes" || bad "classified tree passes"
 

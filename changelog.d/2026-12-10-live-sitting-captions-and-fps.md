@@ -1,1 +1,0 @@
-create_captions waits for Resolve's asynchronous caption job (21.1.1 and later) instead of giving up after 3 s; assemble_timeline refuses a fractional fps that Resolve will not set on a timeline of a whole-rate project, and sets nothing when fps is the project's own rate.

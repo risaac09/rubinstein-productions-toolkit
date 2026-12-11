@@ -1,1 +1,0 @@
-Add clerkwork/, a practice admin kit (PR 1 of 3, draft): a skeleton with contacts, projects and financials ledgers and schemas, the add-contact, add-project, add-invoice, today and validate scripts, an invented example practice, and two shell tests run in the hygiene-checks job.

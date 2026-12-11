@@ -1,1 +1,0 @@
-OpenTimelineIO reads the interchange writers' EDL, FCPXML and OTIO files back in a new test module, checking every clip's order, source range and record range against the frames the writer counted. Test-only dependency, pinned in requirements.txt with its two adapter packages.

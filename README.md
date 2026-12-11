@@ -56,7 +56,7 @@ Tools that work on anyone's footage, each with tests.
 - **[iPad lane](docs/ipad-lane.md)** (draft): what an iPad can do with no Mac at each stage from ingest to QC, what is verified, and the one-hour on-device probe that settles the rest.
 
 ### `scripts/`
-The doc-link checker, the methodology status check, the site builder, `burst-gate` (mechanical gates for a worker branch) and `changelog-fragments` (one release-note fragment per pull request in [`changelog.d/`](changelog.d/README.md), compiled into [`CHANGELOG.md`](CHANGELOG.md) at tag time). All but the doc-link checker and the site builder have a test script.
+The doc-link checker, the methodology status check, the site builder and `burst-gate` (mechanical gates for a worker branch). All but the doc-link checker and the site builder have a test script. `git log` is the changelog; [`CHANGELOG.md`](CHANGELOG.md) is frozen.
 
 ### `phase-zero/` and `public-kit/`
 Two deployment kits, exported here from a private source. `phase-zero/` is session infrastructure for AI agents (hooks, an operating brief, model routing, a retrospective) that installs into a repository's `.claude/`. `public-kit/` is public-repository hygiene: license templates, a README shape, `CONTRIBUTING` and `SECURITY` templates, and public voice rules. Fork them freely; fixes sent here are not merged back by hand.

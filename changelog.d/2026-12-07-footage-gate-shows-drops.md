@@ -1,1 +1,0 @@
-footage_index: every command that applies the quality gate prints and returns how many shots it considered, passed and dropped by reason, with a warning to read gate --sheet when the sharpness rule overshoots or under half pass; narrate find offers the shots the gate failed after the passes, marked with the reason (--strict-gate for passes only).

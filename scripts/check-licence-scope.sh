@@ -6,7 +6,7 @@ set -eu
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 MIT=" scripts production tools phase-zero public-kit clerkwork "
 CC=" docs methodology templates prompts "
-EXEMPT=" changelog.d .github .claude .agents "
+EXEMPT=" .github .claude .agents "
 cd "$ROOT"
 bad=0
 files=$(git ls-files) || { echo "git ls-files failed in $ROOT" >&2; exit 2; }

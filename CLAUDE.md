@@ -26,7 +26,7 @@ A green CI run did not catch #498, where `offload.sh safe --lite` printed SAFE T
 - **Merge:** the path rules in "Who merges" stay as they are. A plumbing pull request without this block is not merged.
 
 ## Working here
-- One fragment per pull request in `changelog.d/` (`scripts/changelog-fragments new SLUG "TEXT"`).
-- CI runs the link check, the methodology status check, the instrument test, the fragment and burst-gate tests, shellcheck, and the production unit tests; run the relevant ones before pushing.
+- `git log` is the changelog; `CHANGELOG.md` is frozen. A pull request adds no changelog entry.
+- CI runs the link check, the methodology status check, the instrument test, the burst-gate tests, shellcheck, and the production unit tests; run the relevant ones before pushing.
 - A new `resolve_workflow.py` command is one module, `production/rpresolve/cmd_<name>.py`, plus its own test file; it edits no shared file (`production/rpresolve/cli.py` says how).
 - Public voice rules: `public-kit/VOICE-RULES.md`.
