@@ -297,6 +297,16 @@ class TestGraphHelpers(unittest.TestCase):
         self.assertEqual(len(problems), 3)
 
 
+    def test_enabled_checked_against_the_manifest(self):
+        g = FakeGraph(["CST", "Look"])
+        man = {"num_nodes": 2, "labels": ["CST", "Look"], "enabled": [True, False]}
+        self.assertEqual(api.assert_graph_matches(g, man), [])  # no GetNodeEnabled: not checked
+        g.GetNodeEnabled = lambda i: True
+        self.assertEqual(api.assert_graph_matches(g, man), ["node 2 enabled: expected False, got True"])
+        g.GetNodeEnabled = lambda i: i == 1
+        self.assertEqual(api.assert_graph_matches(g, man), [])
+
+
 class TestExitClean(unittest.TestCase):
     def test_flushes_then_exits_with_code(self):
         # Run in a child so os._exit does not end the test runner; the
@@ -432,6 +442,18 @@ class TestApplyDrx(unittest.TestCase):
         g.GetToolsInNode = lambda i: list(g.tools)
         def apply(path, mode):
             g.tools = ["Primary", "Curves"]
+            return True
+        g.ApplyGradeFromDRX = apply
+        ok, detail = apply_drx_to_item(FakeItem("c1", g), "/g/look.drx", 0)
+        self.assertTrue(ok, detail)
+
+    def test_a_node_switched_off_counts_as_applied(self):
+        # Same labels, LUTs and tools; only node 2's enabled state differs (21.2 GetNodeEnabled).
+        g = FakeGraph(["CST", "Look"])
+        g.on = [True, True]
+        g.GetNodeEnabled = lambda i: g.on[i - 1]
+        def apply(path, mode):
+            g.on = [True, False]
             return True
         g.ApplyGradeFromDRX = apply
         ok, detail = apply_drx_to_item(FakeItem("c1", g), "/g/look.drx", 0)

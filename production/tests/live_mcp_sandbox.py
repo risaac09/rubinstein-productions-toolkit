@@ -7,7 +7,7 @@ hand with Resolve open on the sandbox; CI never runs it.
         --project "RP Automation Sandbox" --project-id <unique id> \\
         --timeline "<an existing timeline to copy>" \\
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
-        [--drx <.drx with its .json label manifest beside it>] \\
+        [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
         [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
         [--ingest <camera file not yet in the pool; clip_keywords then tags that clip>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
@@ -298,6 +298,17 @@ def main():
             err, r = c.both("apply_grade", **P, timeline=dup_name, items=[2], drx={"path": a.drx})
             check(not err and r["results"][0]["ok"] and r["leaks"] == [],
                   ".drx applied, labels read back, no leak")
+            # The node enabled state (GetNodeEnabled, 21.2) reads back per node; where the
+            # manifest names it, apply_grade has checked it and timeline_items must agree.
+            with open(os.path.splitext(a.drx)[0] + ".json", encoding="utf-8") as f:
+                want_on = json.load(f).get("enabled")
+            err, r = c.tool("timeline_items", **P, timeline=dup_name, track=1, grades=True,
+                            limit=2)
+            nodes = ((r.get("rows") or [{}, {}])[1].get("grade") or {}).get("nodes") or []
+            on = [n.get("enabled") for n in nodes]
+            check(not err and nodes and all(isinstance(x, bool) for x in on)
+                  and (want_on is None or on == [bool(x) for x in want_on]),
+                  f"timeline_items reads each node's enabled state ({on})")
         elif a.drx:
             print("  skip  .drx: the timeline has one item on V1 (the LUT took it)")
 
