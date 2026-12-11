@@ -102,13 +102,13 @@ class TestReviewAndRelease(unittest.TestCase):
         self.assertIn("git working tree", p.stderr)
 
     def test_review_packet_key_decodes_through_review_log(self):
-        from rpresolve import cli, reelab, reviewlog, tastedistill
+        from rpresolve import cli, reel, reviewlog, tastedistill
         packet = os.path.join(self.root, "packet")
         p = self.cut("-o", packet, "--only", "1", "--review", "--review-seed", "5",
                      "--variant", "x=-0.8", "--variant", "x=0.8")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(sorted(os.listdir(packet)), ["A.mp4", "B.mp4", "README.txt", "packet.json"])
-        key = json.loads(Path(reelab.key_dir(packet), "key.json").read_text())
+        key = json.loads(Path(reel.key_dir(packet), "key.json").read_text())
         names = ["variant1-x--0.8.mp4", "variant2-x-0.8.mp4"]
         self.assertEqual(sorted(os.path.basename(v["source"]) for v in key["labels"].values()), names)
         proj = os.path.join(self.root, "proj")

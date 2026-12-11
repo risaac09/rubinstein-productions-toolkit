@@ -28,14 +28,14 @@ def add_arguments(p):
 
 def run(args):
     from rpresolve import delivercheck as dc
-    from rpresolve import reelab
+    from rpresolve import reel
     try:
-        packet = reelab.build(args.files, args.out, args.start, args.seconds, args.seed, args.opening)
-    except (reelab.ReelAbError, dc.ToolMissing, dc.CheckError, OSError) as e:
+        packet = reel.ab_packet(args.files, args.out, args.start, args.seconds, args.seed, args.opening)
+    except (reel.ReelAbError, dc.ToolMissing, dc.CheckError, OSError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
     print(f"packet: {args.out} ({len(packet['labels'])} files, spread {packet['spread_lu']} LU)")
-    print(f"key: {reelab.key_dir(args.out)}/key.json (keep it out of what the reviewer sees)")
+    print(f"key: {reel.key_dir(args.out)}/key.json (keep it out of what the reviewer sees)")
     return 0
 
 
