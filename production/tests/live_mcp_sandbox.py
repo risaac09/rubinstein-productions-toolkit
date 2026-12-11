@@ -19,7 +19,8 @@ hand with Resolve open on the sandbox; CI never runs it.
         [--sync <reference pool clip> <other pool clip>] \\
         [--silent-timeline <a timeline whose A1 is empty; camera_sound fills a copy's A1>] \\
         [--camera-bins <a bin whose clips are sorted into camera bins under a new parent>] \\
-        [--relink-root <folder relink searches; default an empty temp folder>]
+        [--relink-root <folder relink searches; default an empty temp folder>] \\
+        [--retag <a pool clip's unique id; retag_input_space sets its input tags from detect>]
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -34,7 +35,8 @@ tool has a case here. Last, it deletes the one render job it queued (and
 the empty folder that job's destination made) and checks that nothing that
 existed before changed and that the UI is where it was. New timelines are
 named "MCP live <time> ... [auto]" and stay in the sandbox; --camera-bins
-moves that bin's clips, which stay moved. With --captions it also runs
+moves that bin's clips, which stay moved, and --retag sets that clip's Input
+Color Space and Data Level from detect, which stay set. With --captions it also runs
 create_captions on the copy (Resolve transcribes it, about as long as the
 timeline runs); the copy must have audio and no subtitle items.
 
@@ -63,6 +65,8 @@ from rpresolve.mcp import tools_read  # noqa: E402
 SERVER = HERE.parent / "resolve_mcp.py"
 # Counters Resolve updates itself when a new timeline uses a clip.
 VOLATILE_CLIP_PROPS = {"Usage"}
+# What retag_input_space may change on the one clip --retag names.
+RETAG_PROPS = {"Input Color Space", "Data Level"}
 FAILS = []
 
 
@@ -218,6 +222,8 @@ def main():
                     help="two pool clips (unique id, path or name) for sync")
     ap.add_argument("--silent-timeline", help="a timeline whose A1 is empty; camera_sound fills a copy")
     ap.add_argument("--camera-bins", help="a bin whose clips camera_bins sorts under a new parent")
+    ap.add_argument("--retag", help="a pool clip's unique id; retag_input_space sets its Input "
+                    "Color Space and Data Level from detect (the only change to a clip that existed)")
     ap.add_argument("--relink-root", help="a folder relink searches (default: an empty temp folder)")
     a = ap.parse_args()
     if "Sandbox" not in a.project:
@@ -243,6 +249,7 @@ def main():
     c = Client()
     writes = c.write_tools()
     job_id = made_folder = None
+    retagged = set()  # clip ids whose RETAG_PROPS may change
     try:
         print("Reads")
         err, st = c.tool("resolve_status")
@@ -347,6 +354,13 @@ def main():
         if a.camera_bins:
             err, r = c.both("camera_bins", **P, folder=a.camera_bins, parent=f"MCP live {stamp} cameras")
             check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
+        if a.retag:
+            err, r = c.both("retag_input_space", **P, clips=[a.retag])
+            rows = r.get("results") or []
+            retagged.update(x["id"] for x in rows if x.get("id"))
+            check(not err and r.get("problems") == [] and
+                  [x["result"] for x in rows] in (["retagged"], ["already tagged"]),
+                  "retag_input_space set the clip's input tags from detect and read them back")
         if a.render_dir:
             err, r = c.both("queue_render", **P, timeline=dup_name, destination="client_master",
                             target_dir=a.render_dir,
@@ -442,7 +456,8 @@ def main():
     for k, v in before["clips"].items():
         now = after["clips"].get(k) or {}
         keys = sorted(key for key in set(v) | set(now)
-                      if key not in VOLATILE_CLIP_PROPS and v.get(key) != now.get(key))
+                      if key not in VOLATILE_CLIP_PROPS and v.get(key) != now.get(key)
+                      and not (k in retagged and key in RETAG_PROPS))
         if keys:
             changed[v.get("Clip Name") or k] = keys
     check(not changed, "every pre-existing clip's properties are unchanged" +

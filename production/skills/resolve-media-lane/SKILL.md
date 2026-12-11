@@ -50,11 +50,11 @@ Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `notes`, `shotlist`, `watch`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `camera_bins`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`.
 
 Which to reach for:
 
-- New project: a person makes it; `set_color_management`, then `ingest`. Clips already in the pool: `camera_bins` sorts a bin into a bin per camera.
+- New project: a person makes it; `set_color_management`, then `ingest`. Clips already in the pool: `camera_bins` sorts a bin into a bin per camera; `retag_input_space` sets Input Color Space and Data Level from `detect` on a clip imported before `ingest` or tagged wrong (pass `clips` for just that one; a graded clip is a WARNING, since its look changes with its input).
 - Read a whole edit: the `resolve-native` MCP's `describe_timeline` reads every track, item range, transition, marker, speed and fade in one call, without opening the timeline. Use `timeline_items` when a write needs this toolkit's raw track indexes; its reply is cut at about 83 rows.
 - Know the footage before touching it: `detect`, `measure`, `sync_measure`.
 - Build a timeline: `timeline_from_clips` for an ordered pull, `cut` for a manifest, `duplicate_timeline_auto` for a safe copy, `sync` for dual-system sound.
