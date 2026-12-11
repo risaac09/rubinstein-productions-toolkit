@@ -151,8 +151,12 @@ class TestPlan(Base):
         self.assertEqual(a.plan(self.manifest)["not_built"], [])
         self.manifest["clips"][0]["spans"][2].update(audio_lead=0.5, audio_tail=0.2, layer={"path": "x"})
         self.manifest["squeeze"] = 1.33
+        self.manifest["overlays"] = [{"path": "/x.png", "frame": 0, "frames": 1}]
+        self.manifest["sfx"] = [{"path": "/x.wav", "frame": 0}]
         self.assertEqual(a.plan(self.manifest)["not_built"], [
             "squeeze: not built by assemble_timeline",
+            "overlays: not built by assemble_timeline",
+            "sfx: not built by assemble_timeline",
             "audio_lead on span 3: not built by assemble_timeline",
             "audio_tail on span 3: not built by assemble_timeline",
             "layer on span 3: not built by assemble_timeline"])
