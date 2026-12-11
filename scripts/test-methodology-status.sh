@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-methodology-status.sh: exercise scripts/check-methodology-status.sh on
-# fixture trees. Covers each root it checks and the three outcomes: no status
+# fixture trees. Covers each root it checks, that production/ is not one, and the three outcomes: no status
 # fails, a valid word passes, an invalid word fails. Exit 1 on any failure.
 set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,8 +12,8 @@ ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
 mk() { # root: a tree with one passing doc in each covered place
-  mkdir -p "$1/methodology" "$1/docs/sub/deep" "$1/production/skills" "$1/production/tool"
-  for f in methodology/a.md docs/a.md docs/sub/deep/b.md production/a.md; do
+  mkdir -p "$1/methodology" "$1/docs/sub/deep" "$1/production/skills"
+  for f in methodology/a.md docs/a.md docs/sub/deep/b.md; do
     printf '# T\n\n> **Status:** draft, 2026-10-31. Note.\n' > "$1/$f"
   done
 }
@@ -30,14 +30,14 @@ for w in operational draft aspirational superseded; do
   expect "word $w passes" "$R" 0
 done
 
-for spot in docs/new.md docs/sub/deep/new.md production/new.md methodology/new.md; do
+for spot in docs/new.md docs/sub/deep/new.md methodology/new.md; do
   R="$TMP/miss"; rm -rf "$R"; mk "$R"; printf '# T\n\nNo status here.\n' > "$R/$spot"
   expect "no status fails: $spot" "$R" 1 "no status header: $spot"
 done
 
 R="$TMP/badword"; mk "$R"
-printf '# T\n\n> **Status:** accepted 2026-10-16.\n' > "$R/production/a.md"
-expect "invalid word fails" "$R" 1 "production/a.md"
+printf '# T\n\n> **Status:** accepted 2026-10-16.\n' > "$R/docs/a.md"
+expect "invalid word fails" "$R" 1 "docs/a.md"
 
 for w in draft-ish operational/draft draft_old; do
   R="$TMP/prefix"; mk "$R"; printf '# T\n\n**Status:** %s\n' "$w" > "$R/docs/a.md"
@@ -68,9 +68,9 @@ printf '# T\n\n````\n```\n````\n\n**Status:** draft\n' > "$R/docs/a.md"
 expect "a matching longer run closes the fence" "$R" 0
 
 R="$TMP/skip"; mk "$R"
+printf '# T\n\nNo status.\n' > "$R/production/a.md"
 printf '# Skill\n\nNo status.\n' > "$R/production/skills/s.md"
-printf '# Tool\n\nNo status.\n' > "$R/production/tool/t.md"
-expect "production subfolders are not checked" "$R" 0
+expect "production/ is not checked" "$R" 0
 
 # A folder the check cannot list is an error, never a clean pass.
 R="$TMP/unlistable"; mk "$R"

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# check-methodology-status.sh: every methodology, docs and production document
-# says how far to trust it.
+# check-methodology-status.sh: every methodology and docs document says how far
+# to trust it.
 #
-# Covered: methodology/*.md, docs/**/*.md (any depth) and production/*.md (top
-# level only; not production/skills/ or the tool subfolders). Each must carry a
+# Covered: methodology/*.md and docs/**/*.md (any depth). production/ is not
+# checked: one pull request touched 22 tool docs to satisfy it. Each must carry a
 # line `**Status:** <word>` in its first 25 lines, outside code fences, where <word> is one of:
 #   operational   in use as written
 #   draft         working text; parts are open or unsettled
@@ -20,11 +20,11 @@
 set -u
 cd "${1:-$(dirname "$0")/..}" || exit
 bad=0
-for d in methodology docs production; do
+for d in methodology docs; do
   [ -d "$d" ] || { echo "missing directory: $d" >&2; bad=1; }
 done
 # A folder find cannot read is an error, never a clean pass.
-files=$(find methodology production -maxdepth 1 -name '*.md' ! -name '.*') \
+files=$(find methodology -maxdepth 1 -name '*.md' ! -name '.*') \
   || { echo "cannot list every covered folder" >&2; bad=1; }
 files="$files
 $(find docs -name '*.md')" || { echo "cannot list every covered folder" >&2; bad=1; }
