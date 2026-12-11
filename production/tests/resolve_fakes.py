@@ -644,6 +644,9 @@ class Project(Fake):
         self.current = tl
         return True
 
+    def GetRenderFormats(self):
+        return {"MP4": "mp4", "QuickTime": "mov"}
+
     def GetRenderCodecs(self, fmt):
         return {"mov": {"Apple ProRes 422 HQ": "ProRes422HQ"},
                 "mp4": {"H.264": "H264", "H.265": "H265"}}.get(fmt, {})
