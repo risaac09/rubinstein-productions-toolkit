@@ -90,9 +90,17 @@ class TestSnap(unittest.TestCase):
         n = {"period": 0.5, "onsets": [], "strength": []}
         self.assertEqual(notes.snap(n, [4, 0.5, 0.5], first=4.0, fps=24, lead=0.04)["cut_frames"],
                          [0] + [round((t - 3.96) * 24) for t in (6.0, 6.25, 6.5)])
-        # onsets pulled toward one note by the window put two cuts on the same frame
-        n = {"period": 0.1, "onsets": [4.1], "strength": [5.0]}
-        with self.assertRaisesRegex(notes.NotesError, "smaller --window"):
+
+    def test_a_burst_falls_back_to_its_beat_instead_of_sharing_a_note(self):
+        # a third of a beat at 120 BPM (0.167 s) is near the 0.16 s window: cut 2 would take
+        # cut 1's note at 4.55; it keeps its own planned beat instead and is listed in fallbacks
+        n = {"period": 0.5, "onsets": [4.55], "strength": [5.0]}
+        out = notes.snap(n, [1, 1 / 3, 1 / 3], first=4.0, fps=30, lead=0.04)
+        self.assertEqual(out["cut_frames"], [0] + [round((t - 3.96) * 30) for t in (4.55, 4.5 + 0.5 / 3, 4.5 + 1 / 3)])
+        self.assertEqual(out["fallbacks"], [2])
+        # a cut that still lands on or before the one ahead is refused: its beat is under a frame
+        n = {"period": 0.01, "onsets": [], "strength": []}
+        with self.assertRaisesRegex(notes.NotesError, "under a frame"):
             notes.snap(n, [1, 1], first=4.0, fps=24, lead=0.04)
 
 

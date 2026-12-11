@@ -9,7 +9,10 @@ the notes actually played. Three steps, offline:
              {period, bpm, onsets, strength, sr, hop}
     snap     for each planned beat first + k * period, the strongest onset
              within the window if its strength reaches the floor, else the
-             planned beat; frames are round((note - music_in) * fps)
+             planned beat; frames are round((note - music_in) * fps). A cut
+             whose note the cut ahead already took, or that would land on or
+             before it (a burst of fractions of a beat), keeps its planned
+             beat and is listed in fallbacks
     check    how many cuts land within one frame of a played onset, against
              the chance level: the share of the cuts' span within one frame
              of any onset
@@ -74,20 +77,24 @@ def snap(notes, beats_planned, first, fps=FPS, window=WINDOW, floor=FLOOR, lead=
     """{music_in, cut_frames, cut_times, cut_notes}; cut_notes are seconds after music_in."""
     on, st, per = notes["onsets"], notes["strength"], notes["period"]
     music_in = first - lead
-    frames, picked, cum = [0], [first], 0
+    frames, picked, cum, taken, fallbacks = [0], [first], 0, None, []
     for n in beats_planned:
         cum += n
         p = first + cum * per
         near = [i for i, t in enumerate(on) if abs(t - p) < window]
         best = max(near, key=lambda i: st[i]) if near else None
         c = on[best] if best is not None and st[best] >= floor else p
+        if c != p and (best == taken or round((c - music_in) * fps) <= frames[-1]):
+            c, best = p, None   # a burst: the note belongs to the cut ahead, so keep the planned beat
+            fallbacks.append(len(frames))
+        taken = best if c != p else None
         picked.append(c)
         frames.append(round((c - music_in) * fps))
         if frames[-1] <= frames[-2]:
             raise NotesError(f"cut {len(frames) - 1} lands on or before the one ahead of it: its beat is "
-                             "under a frame, or two cuts took one note (pass a smaller --window)")
+                             "under a frame")
     return {"music_in": music_in, "cut_frames": frames, "cut_times": [f / fps for f in frames],
-            "cut_notes": [g - music_in for g in picked]}
+            "cut_notes": [g - music_in for g in picked], "fallbacks": fallbacks}
 
 
 def check(notes, cuts, music_in=0.0, fps=FPS, floor=FLOOR):
