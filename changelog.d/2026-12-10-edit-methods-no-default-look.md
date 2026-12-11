@@ -1,0 +1,1 @@
+Edit methods carry no default look: every shipped method's look is null, and a look is applied only when the caller names one (the shot list's look, --lut on the draft farm, --look on the project build). A test fails on any method file that sets one.

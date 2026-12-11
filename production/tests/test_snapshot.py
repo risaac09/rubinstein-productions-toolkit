@@ -102,6 +102,65 @@ class TestProjectSnapshot(Base):
         self.assertEqual(rf.CALLS, [])
 
 
+class TestRetention(Base):
+    """After a verified .drp, the folder keeps the newest snapshot.KEEP files of the module's own
+    name pattern and nothing else is touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.snaps = os.path.join(self.dir, "snaps")
+        rf.set_env(self, "RPRESOLVE_MCP_SNAPSHOTS", self.snaps)
+        os.makedirs(self.snaps)
+        # 24 older snapshots of two projects, a second-run " 2" among them, and two foreign files.
+        self.old = [os.path.join(self.snaps, f"{'Other' if i % 2 else 'Edit'} 2026-12-09 "
+                                            f"{100000 + i:06d}{' 2' if i == 3 else ''}.drp")
+                    for i in range(24)]
+        self.foreign = [os.path.join(self.snaps, "foreign.drp"),
+                        os.path.join(self.snaps, "notes.txt")]
+        for f in self.old + self.foreign:
+            Path(f).write_text("x")
+
+    def names(self):
+        return sorted(os.listdir(self.snaps))
+
+    def test_twenty_five_are_pruned_to_the_newest_twenty(self):
+        self.assertEqual(snapshot.KEEP, 20)
+        with mock.patch.object(snapshot, "_stamp", lambda: "2026-12-10 120000"):
+            rec = snapshot.project(self.resolve.pm, self.project)
+        self.assertEqual(rec["pruned"], self.old[:5])  # the five oldest, by the stamp in the name
+        self.assertNotIn("prune_error", rec)
+        kept = [f for f in self.names() if f.endswith(".drp") and f != "foreign.drp"]
+        self.assertEqual(len(kept), 20)
+        self.assertTrue(os.path.isfile(rec["path"]))
+        for f in self.foreign:
+            self.assertTrue(os.path.isfile(f), f)
+
+    def test_under_the_limit_nothing_is_pruned(self):
+        for f in self.old[:10]:
+            os.remove(f)
+        rec = snapshot.project(self.resolve.pm, self.project)
+        self.assertEqual(rec["pruned"], [])
+        self.assertEqual(len(self.names()), 14 + 2 + 1)
+
+    def test_a_failed_snapshot_prunes_nothing(self):
+        Path(os.path.join(self.snaps, "Edit 2026-12-09 110000.drp")).write_text("x")  # 25 now
+        self.resolve.pm.export_fails = True
+        with self.assertRaises(snapshot.SnapshotFailed):
+            snapshot.project(self.resolve.pm, self.project)
+        self.assertEqual(len(self.names()), 25 + 2)
+
+    def test_a_prune_error_is_reported_and_does_not_fail_the_write(self):
+        seen = []
+        with mock.patch.object(snapshot.os, "remove", side_effect=OSError("busy")):
+            with snapshot.recording(seen.append):
+                rec = snapshot.project(self.resolve.pm, self.project)
+        self.assertTrue(os.path.isfile(rec["path"]))
+        self.assertEqual(rec["pruned"], [])
+        self.assertIn("busy", rec["prune_error"])
+        self.assertEqual(seen, [rec])  # the journal gets the prune outcome with the snapshot
+        self.assertEqual(len(self.names()), 24 + 2 + 1)
+
+
 class TestThroughTheServer(Base):
     """transform_apply on 'Edit', a timeline a person made."""
 

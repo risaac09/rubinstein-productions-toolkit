@@ -266,6 +266,19 @@ class TestApply(Base):
         self.assertLess(sets.index("useCustomSettings"), sets.index("timelineFrameRate"))
         self.assertEqual([i.GetDuration() for i in tl.GetItemListInTrack("video", 1)][0], 30)
 
+    def test_a_fractional_fps_in_a_whole_rate_project_is_refused_before_anything_is_made(self):
+        # Live 2026-12-10, 21.2.1: Resolve took every whole rate on an empty timeline of a
+        # 24 fps project and refused every NTSC one, so the dry run refuses it first.
+        self.manifest["fps"] = 29.97
+        with self.assertRaisesRegex(Refused, "29.97.*runs at 24.*whole rate"):
+            self.go(dry_run=False, fps=29.97)
+        self.assertEqual([c for c in rf.CALLS if c[1].startswith(rf.MUTATING_PREFIXES)], [])
+
+    def test_fps_equal_to_the_project_rate_sets_no_rate(self):
+        r = self.go(dry_run=False, fps=24)  # the project runs at 24
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        self.assertNotIn("timelineFrameRate", [c[2][0] for c in rf.CALLS if c[1] == "SetSetting"])
+
     def test_fps_not_matching_the_manifest_is_refused_writing_nothing(self):
         with self.assertRaisesRegex(Refused, "manifest runs at 24 fps and fps is 30"):
             self.go(dry_run=False, fps=30)
