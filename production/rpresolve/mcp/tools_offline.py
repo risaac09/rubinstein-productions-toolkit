@@ -310,7 +310,12 @@ def _framing_plan(args, ctx):
     write(stem + ".tsv", reframe.tsv(p["rows"]))
     n = p["counts"]
     person = reframe.needs_person(p["rows"])
-    result = {"summary": (f"framing plan for {len(p['items'])} item(s) at {aspects[0]} "
+    assumed = [i["name"] for i in p["items"] if i["squeeze_from"] == "assumed"]
+    result = {"summary": ((f"WARNING: squeeze not read for {len(assumed)} item(s) ("
+                           + ", ".join(assumed[:4]) + (" ..." if len(assumed) > 4 else "")
+                           + "): planned as 1.0, so give squeeze for an anamorphic source. "
+                           if assumed else "")
+                          + f"framing plan for {len(p['items'])} item(s) at {aspects[0]} "
                           f"{p['out'][0]}x{p['out'][1]}: {n['none']} need nothing, "
                           f"{n[reframe.PASS] - n['none']} pass with a move, "
                           f"{n[reframe.FALLBACK]} fallback, {n[reframe.MANUAL]} manual, "
@@ -891,7 +896,8 @@ def sheets(args, ctx):
         raise paths.OutputRefused(problem)
     ctx.check_cancel()
     r = cmd_sheets.make(folder, out, args["per_clip"], args["cols"], args["rows"], args.get("proxy_dir"))
-    r["summary"] = f"{r['cells']} cell(s) from {r['clips']} clip(s) on {len(r['sheets'])} sheet(s) in {out}"
+    r["summary"] = ("".join(f"WARNING: {w}. " for w in r["warnings"])
+                    + f"{r['cells']} cell(s) from {r['clips']} clip(s) on {len(r['sheets'])} sheet(s) in {out}")
     return r
 
 
@@ -914,7 +920,8 @@ def register(registry):
         "card_check",
         "Check a card copy, or every card under a folder, against the five standards: S1 a sound "
         "record, S2 a SHA256SUMS that verifies the folder, S3 a squeeze answer for every clip (a "
-        "record, or a BRAW file's own tag), S4 an offsite.txt for this card, S5 the folder named "
+        "record, a BRAW file's own tag, a lens with electronic contacts in the header, or the owner's "
+        "no_lens_squeeze setting for a header with no lens), S4 an offsite.txt for this card, S5 the folder named "
         "<CAM>-<id6>. One row per card naming each failing standard. quick (the default) compares "
         "the file set and the record's counts and skips the hashing, which reads every byte; pass "
         "quick false to verify by hash. Reads only. Never connects to Resolve.",
@@ -930,7 +937,8 @@ def register(registry):
         "sheets",
         "Tile frames of every video under a folder (a card copy or any folder, searched "
         "recursively) onto labelled contact sheets, desqueezed by the card's record, so a person "
-        "can answer what the squeeze is. A BRAW source is read through its proxy. Writes "
+        "can answer what the squeeze is; the summary leads with a WARNING for each card with a "
+        "clip nothing answers. A BRAW source is read through its proxy. Writes "
         "sheet-NN.jpg and sheets.json into `out`, a folder outside any git tree and outside any "
         "mounted volume. Never connects to Resolve, never writes beside the footage.",
         _obj({"folder": {"type": "string", "description": "Absolute path of the folder of clips."},
@@ -1044,7 +1052,9 @@ def register(registry):
         "with the reason. The master shape keeps the shot as shot (centre fill) and moves "
         "only for a head; 'move' says what changed (none, zoom, pan, tilt). Pan and Tilt "
         "are in Resolve's units, confirmed on six stills exported from Resolve 2026-10-15. An anamorphic source "
-        "is planned desqueezed: squeeze from the manifest, the argument or the file's tag. "
+        "is planned desqueezed: squeeze from the manifest, the argument, the card's record, the "
+        "file's tag, 1 for a lens with electronic contacts, or the owner's no_lens_squeeze factor "
+        "for a header with no lens; a card clip with none is refused. "
         "Never connects to Resolve.",
         _obj({"manifest": {"type": "string",
                            "description": "Absolute path of the cut manifest (it is not changed). "

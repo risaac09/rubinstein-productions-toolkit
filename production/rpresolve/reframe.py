@@ -118,6 +118,7 @@ import tempfile
 
 from . import composition, cutlist, framing_rules, vision
 from . import scene as scenemod
+from . import squeeze as rpsqueeze
 from .detect import DetectError, cropped_size, fit_frame, run_ffprobe
 
 FFMPEG = os.environ.get("RPRESOLVE_FFMPEG", "/opt/homebrew/bin/ffmpeg")
@@ -1187,8 +1188,12 @@ def plan(manifest, aspects=("9x16", "1x1"), samples=DEFAULT_SAMPLES, per_second=
     is needed when aspects include MASTER; scaling is the input scaling the
     props in the report are given for (cut and reframe_apply recompute them
     for the timeline they write). squeeze: the source's anamorphic squeeze;
-    the manifest's "squeeze" wins, then this, then the file's own tag, else
-    1.0 and the report says it was assumed. Planning runs on the
+    the manifest's "squeeze" wins, then this, then what rpresolve.squeeze answers
+    (a person's record, the file's own tag, 1 for a lens with contacts, the owner's
+    no-lens setting).
+    A clip of a copied card with none of those is refused, naming the card and
+    the call that answers it; loose footage is planned as 1.0 and the report
+    and the summary's first words say it was assumed. Planning runs on the
     desqueezed picture (width times squeeze). scene: True (scene.read) or a
     callable (image, previous image or None) -> a scene.read() dict or None,
     run on each sampled frame; the report then has scene: true (when any read
@@ -1227,12 +1232,21 @@ def plan(manifest, aspects=("9x16", "1x1"), samples=DEFAULT_SAMPLES, per_second=
     reader = reader or SourceReader(one["path"])
     detect = detect or vision.face_boxes
     stored = tuple(reader.size)
-    for value, source in ((manifest.get("squeeze"), "manifest"), (squeeze, "argument"),
-                          (getattr(reader, "squeeze", None), "file tag")):
+    for value, source in ((manifest.get("squeeze"), "manifest"), (squeeze, "argument")):
         if value is not None:
             break
-    else:
-        value, source = 1.0, "assumed"
+    else:  # what rpresolve.squeeze knows: a person's record, the file's own tag, a lens with contacts
+        try:
+            value, source = rpsqueeze.answer(one["path"])
+            ask = value is None and rpsqueeze.open_lines([one["path"]])
+        except rpsqueeze.SqueezeError as e:
+            raise ReframeError(str(e))
+        if value is None and getattr(reader, "squeeze", None) is not None:
+            value, source = reader.squeeze, "file tag"
+        elif value is None and ask:  # a card clip nothing answers: a crop planned on a guess is wrong
+            raise ReframeError(ask[0] + ", or give squeeze for this plan")
+        elif value is None:
+            value, source = 1.0, "assumed"
     try:
         sq = float(value)
     except (TypeError, ValueError):
@@ -1477,7 +1491,10 @@ def tsv(rows_):
 
 def summary(report):
     n = report["counts"]
-    return (f"reframe-plan: {len(report['rows'])} crop(s) over {len(report['spans'])} span(s): "
+    return (("WARNING: squeeze not read (no manifest value, argument, record, file tag or lens "
+             "data): planned as 1.0, so give squeeze for an anamorphic source. "
+             if report.get("squeeze_from") == "assumed" else "") +
+            f"reframe-plan: {len(report['rows'])} crop(s) over {len(report['spans'])} span(s): "
             f"{n[PASS]} pass, {n[FALLBACK]} fallback (widest filled scale), {n[MANUAL]} manual, "
             f"{n[NO_FACE]} no face" + (f", {n[SCENE]} scene crop, no face seen: look" if n[SCENE] else "") + (f", {n[BARS]} kept with bars" if n[BARS] else "") +
             (f", {n[HAND]} by hand" if n[HAND] else "") +
@@ -1486,10 +1503,8 @@ def summary(report):
             (f"; {n['review']} flagged for review" if n["review"] else "") +
             (f"; {n['tilt']} set a Tilt, whose sign no render has confirmed yet (check a still)"
              if n.get("tilt") else "") +
-            ("; squeeze not read (no manifest value, argument or file tag): planned as 1.0, "
-             "so give squeeze for an anamorphic source" if report.get("squeeze_from") == "assumed"
-             else f"; squeeze {report['squeeze']:g} ({report['squeeze_from']})"
-             if report.get("squeeze_from") else "") +
+            (f"; squeeze {report['squeeze']:g} ({report['squeeze_from']})"
+             if report.get("squeeze_from") not in (None, "assumed") else "") +
             ("; scene reads unavailable" if report.get("scene") is False else ""))
 
 

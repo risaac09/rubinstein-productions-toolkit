@@ -400,6 +400,19 @@ class TestTimelineFromClips(Base):
         self.assertEqual(self.calls("CreateEmptyTimeline"), [])
         self.assertEqual(self.tl_names(), ["Where the operator is"])
 
+    def test_an_open_squeeze_leads_the_dry_run_and_stops_nothing(self):
+        seen = []
+
+        def lines(paths):
+            seen.extend(paths)
+            return ["squeeze unknown for 1 clip(s) of the card /c (a.mov): answer it with card_set"]
+        with mock.patch.object(workflows.rpsqueeze, "open_lines", lines):
+            dry, real = run_twice("timeline_from_clips", {"name": self.name, "bin": "Ladder"}, self.resolve)
+        self.assertTrue(dry["summary"].startswith("WARNING: squeeze unknown for 1 clip(s) of the card /c"))
+        self.assertEqual(dry["warnings"], real["warnings"])
+        self.assertEqual(sorted(set(seen)), sorted({r["path"] for r in dry["plan"]}))
+        self.assertIn(self.name, self.tl_names())  # warned, then built
+
     def test_the_name_must_end_auto_and_must_be_new(self):
         with self.assertRaises(AssertionError):  # the schema's pattern
             call("timeline_from_clips", {"name": "Ladder", "bin": "Ladder"}, self.resolve)

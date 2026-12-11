@@ -110,6 +110,11 @@ class Sheets(Tmp):
         self.assertEqual(cmd_sheets.label("/x/a.mp4", 2.0, 0.6667), ("a 2.0s", "1.5x tall"))
         self.assertEqual(cmd_sheets.label("/x/a.mp4", 2.0, 1), ("a 2.0s", ""))
         self.assertEqual((idx[0]["sheet"], idx[0]["row"], idx[0]["col"]), (1, 1, 1))
+        self.assertEqual(r["warnings"], [])  # not a card copy: nobody is asked
+        Path(card + ".card.json").write_text("{}")
+        r, _ = self.draw(card, per_clip=1, cols=2, rows=1)
+        self.assertEqual(len(r["warnings"]), 1)  # b.mp4 has no answer; a.mp4 is recorded
+        self.assertIn(f"squeeze unknown for 1 clip(s) of the card {card} (b.mp4)", r["warnings"][0])
 
     def test_a_clip_squeezed_in_the_height_is_drawn_narrower(self):
         card = os.path.join(self.dir, "card")

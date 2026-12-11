@@ -5,14 +5,14 @@ read-only; nothing here imports Resolve.
 
 Camera and profile come from detect.classify, never re-derived here. The
 rest is ffprobe (duration, fps, size, sample aspect, audio stream),
-exiftool (start time, lens, squeeze; a recorded squeeze wins) and one ffmpeg volumedetect pass over
+exiftool (start time, lens, squeeze; a recorded squeeze wins, and a lens with contacts answers 1) and one ffmpeg volumedetect pass over
 the audio of a non-BRAW clip. A BRAW file is never handed to ffmpeg: ffprobe
 reads its headers, as detect does, and its audio is reported as not measured.
 
 Columns are COLUMNS. `camera` and `profile` are detect's names; `size` is
 WxH; `vfr` is detect's value, off-speed included; `flags` is a semicolon list
 of: long-take, vfr, off-speed, no-audio, weak-audio, squeeze-unknown (a clip of a
-copied card with no recorded squeeze: rpresolve/squeeze.py), unexpected (detect did
+copied card with no squeeze answer, recorded or in the file: rpresolve/squeeze.py), unexpected (detect did
 not pin the row: review, corrupt, derived, proxy or unknown camera, or a
 capture-audit flag below).
 
@@ -313,11 +313,16 @@ def _row(path, h, d, is_braw, long_min, weak_db, offs, ffmpeg, audio_seconds=AUD
                 notes.append("audio audit could not decode")
     fps = _fps(h, is_braw)
     lens_name = lens(h.exif)
-    recorded = rpsqueeze.answer(path)[0]  # a person's answer, else a BRAW file's own tag
-    if recorded is None and rpsqueeze.asks_about(path):
+    # a person's answer, else a BRAW file's own tag, else 1 for a lens with contacts
+    recorded, where = rpsqueeze.answer(path, exif=h.exif or {})
+    if where == "lens":
+        notes.append("squeeze 1: the header shows a lens with contacts")
+    elif where == "no lens":
+        notes.append(f"squeeze {recorded:g}: no lens data, so the owner's no_lens_squeeze setting")
+    elif recorded is None and rpsqueeze.asks_about(path):
         flags.append("squeeze-unknown")
-        notes.append("no squeeze recorded for this card (squeeze set)"
-                     + ("" if lens_name else "; no lens data: likely a manual lens"))
+        notes.append("squeeze unknown: no record, no file tag, no lens with contacts, no setting that "
+                     "covers it (card_set answers it)")
     return {
         "file": path, "camera": d["camera"],
         "local_start": start.isoformat() if start else "",

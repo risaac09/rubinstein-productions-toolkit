@@ -353,6 +353,8 @@ class Chain(unittest.TestCase):
         Path(p).write_text(json.dumps({"work_roots": "/w"}))
         with self.assertRaisesRegex(project.ProjectError, "unknown key"):
             project.load_config(p)
+        Path(p).write_text(json.dumps({"work_root": "/w", "no_lens_squeeze": {"factor": 1.5, "from": "2030-01-02"}}))
+        self.assertEqual(project.load_config(p)["work_root"], "/w")  # squeeze reads that key; project lets it be
 
     def test_the_example_config_loads(self):
         cfg = project.load_config(str(HERE.parent / "project.example.json"))

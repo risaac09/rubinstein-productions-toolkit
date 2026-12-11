@@ -29,7 +29,8 @@ OFFLOAD = os.path.join(PRODUCTION, "offload.sh")
 STATE = "project.json"
 CONFIG_ENV = "RP_PIPELINE_CONFIG"
 CONFIG_KEYS = ("landing_root", "work_root", "indexer", "offsite_remote", "sheets_root", "music_root")
-READ_ELSEWHERE = ("footage_index",)  # the indexer's own block; project does not use it but must not refuse it
+# read by others (the indexer's own block, squeeze's no-lens setting); project must not refuse them
+READ_ELSEWHERE = ("footage_index", "no_lens_squeeze")
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 PER_CARD = ("identify", "index", "sheets")  # run once for every card of the project

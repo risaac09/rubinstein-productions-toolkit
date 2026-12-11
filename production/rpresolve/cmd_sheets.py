@@ -3,8 +3,8 @@ sheets: contact sheets of every video file under a folder, with no index.
 
 Up to --per-clip frames of each clip, spread over its duration, tiled onto sheet-NN.jpg in
 --out (outside any git tree). Each cell keeps its picture's aspect and is labelled with the
-file stem and the second; a clip with a squeeze answer (squeeze.py: a person's record, or a
-BRAW file's own tag) is stretched to its real shape and marked with the factor, and one with
+file stem and the second; a clip with a squeeze answer (squeeze.py: a person's record, a
+BRAW file's own tag, 1 for a lens with contacts, or the owner's no-lens setting) is stretched to its real shape and marked with the factor, and one with
 no answer is marked "squeeze open". sheets.json maps every cell (sheet, row, col) to the
 file's absolute path and the second. BRAW is read through braw2ppm, or, when that is not
 built, through its proxy (<stem>.mov or .mp4 in --proxy-dir or a camera's `Proxy` folder).
@@ -193,7 +193,8 @@ def read_clip(path, per_clip, proxy_dir, detected, convert, Image):
 
 def make(folder, out, per_clip=6, cols=6, rows=4, proxy_dir=None, only=None, convert=True,
          lanes=LANES):
-    """Write sheet-NN.jpg and sheets.json into out; returns {"sheets": [paths], "clips": n, "cells": n}."""
+    """Write sheet-NN.jpg and sheets.json into out; returns {"sheets": [paths], "clips": n, "cells": n,
+    "skipped": [paths], "warnings": [one line per card with a clip whose squeeze nothing answers]}."""
     from PIL import Image, ImageDraw, ImageFont
     clips = [c for c in find_clips(folder) if not only or c in {os.path.abspath(o) for o in only}]
     font = ImageFont.load_default(size=13)
@@ -229,7 +230,7 @@ def make(folder, out, per_clip=6, cols=6, rows=4, proxy_dir=None, only=None, con
     with open(os.path.join(out, "sheets.json"), "w", encoding="utf-8") as fh:
         json.dump(index, fh, indent=1)
     return {"sheets": sheets, "clips": len(clips) - len(skipped), "cells": len(cells),
-            "skipped": skipped}
+            "skipped": skipped, "warnings": rpsqueeze.open_lines(clips)}
 
 
 def run(args):
@@ -253,6 +254,8 @@ def run(args):
         return 1
     r = make(args.folder, args.out, args.per_clip, args.cols, args.rows, args.proxy_dir, args.only,
                  not args.no_convert, args.lanes)
+    for w in r["warnings"]:
+        print(f"WARNING: {w}", file=sys.stderr)
     for s in r["skipped"]:
         print(f"skipped (no duration, or no proxy for BRAW): {s}", file=sys.stderr)
     print(f"{r['cells']} cell(s) from {r['clips']} clip(s) on {len(r['sheets'])} sheet(s) in {args.out}")
