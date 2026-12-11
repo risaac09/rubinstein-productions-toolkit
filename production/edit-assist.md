@@ -62,6 +62,8 @@ What it does not do, and limits:
 
 ## decon
 
+**Frozen since 2026-12-10.** No new work until a real project uses it. It keeps working as written and keeps its tests.
+
 ```sh
 python3 resolve_workflow.py decon fetch URL --out-dir DIR [--yt-dlp PATH]
 python3 resolve_workflow.py decon recipe REF --out recipe.json [--id ID] [--beats MAP.json] [--against METHOD] [--grade] [--titles] [--effects] [--sound [--kinds KINDS.json]] [--moves]
