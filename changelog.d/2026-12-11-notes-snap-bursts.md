@@ -1,1 +1,0 @@
-`notes snap` takes bursts: a cut whose note the cut ahead already took, or that would land on or before it, keeps its planned beat instead of failing, and the plan lists those cuts in `fallbacks`. Only a beat under a frame is still refused. A run of shots a third of a beat long at 120 BPM now plans.
