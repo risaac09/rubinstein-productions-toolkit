@@ -29,7 +29,6 @@
 # summary lists all failures.
 set -uo pipefail
 
-SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "not in a git repository" >&2; exit 2; }
 cd "$ROOT" || exit 2
 
