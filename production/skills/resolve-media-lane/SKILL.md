@@ -34,7 +34,7 @@ A "no" with a reason is a full answer; a missing answer fails the check. The scr
 | Colour: camera log to a working space, per-shot balance, looks, an iPad LUT pack | `python -m lutlab` (`cst`, `balance`, `shot-match`, `pack`) | `lutlab/README.md`, `lutlab-cst.md`, `lutlab-balance.md` |
 | Sound: room tone, ducking, metrics, a mix | `rpresolve.roomtone`, `duckplan`, `dxmetrics`, `mixbuild` | `sound-assist.md`, `media-lane-quickstart.md` |
 | Cut files for another editor (EDL, FCPXML, OTIO) | `rpresolve.interchange` | `interchange.md`, `manifest.md` |
-| Edit assists and checks (word snap, shots, beats, captions lint, pacing, best take) | `rpresolve.wordsnap`, `shots`, `beats`, `captionlint`, `pacing`, `besttake` | `edit-assist.md`, `besttake.md` |
+| Edit assists and checks (word snap, word align, shots, beats, captions lint, pacing, best take) | `rpresolve.wordsnap`, `wordalign`, `shots`, `beats`, `captionlint`, `pacing`, `besttake` | `edit-assist.md`, `besttake.md` |
 | Anything inside DaVinci Resolve | the Resolve MCP tools below | `resolve-mcp.md` |
 | A colour, cut or mix choice that needs a person's eye or ear | stop and use the review loop | `media-review-loop.md` |
 

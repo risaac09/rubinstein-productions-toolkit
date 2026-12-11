@@ -1,6 +1,6 @@
 """
 The resolve_workflow commands that wrap an rpresolve module with its own CLI
-(interchange, shots, wordsnap, beats, roomtone, dxmetrics, duckplan, captionlint,
+(interchange, shots, wordsnap, wordalign, beats, roomtone, dxmetrics, duckplan, captionlint,
 pacing, transcribe, besttake, trim-apply, cutout, reel): each
 shows that module's flags under --help and hands the parsed arguments to its
 run(). The modules' own tests cover the work.
@@ -28,6 +28,7 @@ WRAPPERS = {
                     ("format", "edl")),
     "shots": (["src.mov", "--out", "o.csv"], "--no-dissolves", ("source", "src.mov")),
     "wordsnap": (["w.json", "src.wav", "--out", "o.json"], "--margin-db", ("source", "src.wav")),
+    "wordalign": (["w.json", "src.wav", "--out", "o.json"], "--language", ("source", "src.wav")),
     "beats": (["m.wav", "--out", "b.json"], "--prior-bpm", ("music", "m.wav")),
     "reel": (["plan", "m.json", "--music", "t.mp3", "--beats", "b.json", "--out", "dir"],
              "{plan,preview,duck}", ("step", "plan")),

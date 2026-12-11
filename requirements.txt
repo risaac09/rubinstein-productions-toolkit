@@ -25,6 +25,11 @@
 #   mlx-whisper       vertcut transcribe only, Apple silicon, so not pinned in this file (CI runs on Linux).
 #                     Into the same venv, held at these pins:
 #                     ~/.venvs/rp-tools/bin/python -m pip install -c requirements.txt mlx-whisper==0.4.3
+#   whisperx          rpresolve wordalign only (wordsnap runs without it). Brings torch and torchaudio, about
+#                     1.5 GB, plus the alignment model, fetched once by hand (wordalign says how). Not in CI:
+#                     its tests use stand-ins. Tried at 3.8.6 on Python 3.12 in a venv of its own; run
+#                     wordalign with that venv's python:
+#                     python3.12 -m venv ~/.venvs/whisperx && ~/.venvs/whisperx/bin/pip install whisperx==3.8.6
 #   DaVinci Resolve   its own scripting module, loaded by the MCP server at run time. Not on pip.
 #
 # Environment overrides

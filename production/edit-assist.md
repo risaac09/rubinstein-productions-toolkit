@@ -1,4 +1,4 @@
-# Edit assist: wordsnap, shots, decon, beats, cutout
+# Edit assist: wordsnap, wordalign, shots, decon, beats, cutout
 
 **Status:** operational.
 
@@ -7,6 +7,7 @@ Three offline helpers for the edit. Each reads media with ffmpeg, does its arith
 | Tool | Reads | Writes | Feeds |
 |---|---|---|---|
 | `wordsnap` | an mlx_whisper words JSON and the media it came from | the same JSON with word edges moved onto the speech | anything that reads words through `cutlist.load_words`: selects, endcheck, trim review |
+| `wordalign` | the same words JSON and media | the same JSON with each word re-timed by forced alignment (whisperX); wordsnap's output when whisperx is not installed | the same readers |
 | `shots` | a video file (camera original, screen recording, supplied edit) | a shot list, `.csv` or `.tsv` | `qc --shots`, and rhythm (`.tsv`) |
 | `beats` | a music file, or a cut's own audio | `beats.json` | rhythm `--beats` |
 | `cutout` | a span of a talking-head clip | a ProRes 4444 clip with alpha and `cutout-report.json` | a Resolve timeline or an ffmpeg overlay |
@@ -39,6 +40,22 @@ What it does not do, and limits:
 - When Whisper's last word swallows a pause and the start of something it did not transcribe, the end stays put (the pause inside the word blocks the move). Re-transcribe or trim by hand.
 - The threshold is relative to the file's own quietest tenth, with windows of digital silence (exact zeros: a muted call track, a gated head) left out. A file that is speech wall to wall has no real floor; quiet syllables then read as pause. Loud room tone (HVAC, traffic) lifts the floor and the threshold with it.
 - Breaths and lip noise over the threshold count as speech.
+
+## wordalign
+
+```sh
+python3 -m rpresolve.wordalign WORDS.json SOURCE --out ALIGNED.json [--language en]
+```
+
+wordsnap can only move an edge to the nearest energy edge within its reach, so a word Whisper ran across a pause stays wrong. wordalign keeps Whisper's text and asks whisperX's wav2vec2 aligner where each word sits inside its segment, one segment at a time, on the CPU.
+
+Needs `whisperx` (3.8.6, which brings torch and torchaudio; only its alignment module is imported) and the language's alignment model already on disk. Nothing is downloaded: a missing model exits 2 with the one line that fetches it. With no `whisperx` at all, wordalign runs wordsnap, prints that it did, and records `"fallback": "wordsnap"` in the `wordalign` block. The language comes from `--language`, else the words JSON's own; with neither it exits 2.
+
+The output keeps the `segments[].words[]` contract. A word gains `moved_ms` (aligned minus Whisper) when the aligner split its segment into the same words Whisper did. A word the aligner cannot time (a numeral, a symbol) sits between its timed neighbours with `"aligned": false`. A segment it cannot time at all keeps Whisper's words. The top-level `wordalign` block counts segments, words, placed words and kept segments.
+
+On a 14-minute seated interview, scored against pause edges read by eye on the waveform and spectrogram (a reading error near 20 ms): Whisper's own edges and wordsnap's both had a median error of 85 ms, with two words run across a pause; wordalign had 21 to 32 ms over two Whisper runs, the worst edge 155 ms against 285 ms, and no word across a pause. The 14 minutes aligned in about 30 s. Seven of the 22 pause edges were speech Whisper never wrote (mostly short fillers); no aligner times a word that is not in the text.
+
+What it does not do: cut, or check a cut (endcheck still does); time words Whisper left out; run on the stdlib-only Python (it needs numpy).
 
 ## shots
 

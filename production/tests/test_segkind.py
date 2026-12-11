@@ -358,6 +358,9 @@ class TestEveryReaderIsGuarded(unittest.TestCase):
         "production/rpresolve/wordsnap.py": "moves word times and writes the JSON back as "
                                             "given, text untouched; every consumer of its "
                                             "output reads it through cutlist.load_words",
+        "production/rpresolve/wordalign.py": "re-times words with a local aligner and writes the "
+                                             "JSON back with the same text; every consumer of "
+                                             "its output reads it through cutlist.load_words",
         "production/rpresolve/motionlint.py": "a motion spec's segments, not a transcript",
         "production/rpresolve/mcp/tools_offline.py": "the measure tool's time segments argument, "
                                                      "not a transcript",
