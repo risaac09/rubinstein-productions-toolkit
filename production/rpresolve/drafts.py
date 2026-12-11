@@ -50,7 +50,7 @@ the proxy's shape is compared with the source's, and one that was made desqueeze
 it is. A plan that draws from a copied card with no answer is refused: nobody should pick a cut
 from a squeezed picture.
 
-The look is the method's lutlab look for one camera: `<look name> [<camera>].cube`
+The look is the plan method's lutlab look (null unless the caller set one) for one camera: `<look name> [<camera>].cube`
 under --lut-root (Resolve's LUT/lutlab folder). Without --camera, or with no such cube,
 the draft is ungraded and its notes say so. --lut FILE (an absolute .cube path, not with
 --camera) draws every span through that one cube instead, skips the lookup, and the notes

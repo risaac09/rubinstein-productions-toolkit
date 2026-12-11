@@ -8,7 +8,7 @@
   "fps": 24,
   "length_s": 13.463,
   "bpm": [140, 145],
-  "look": "print-teal",
+  "look": null,
   "rules": {"reuse": false, "min_shot_s": 0.12, "snap_to_beat": true, "end": "black:0.7"},
   "slots": [
     {"role": "establishing", "seconds": 1.71, "query": "wide of an entrance, gate or main building with people below, daylight, slow push", "move": "push-in", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "zoom-push", "scale": null, "text": null},

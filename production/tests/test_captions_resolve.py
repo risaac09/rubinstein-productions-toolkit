@@ -135,6 +135,53 @@ class TestCreateCaptions(Base):
         self.assertEqual((r["items"], r["exit_status"], r["first_item"]), (0, 1, None))
         self.assertEqual(self.project.current, self.here)
 
+    def background_job(self, statuses, items=3):
+        """Resolve 21.1.1 and later: the call returns True as the job starts and
+        Project.GetCreateSubtitlesFromAudioStatus reports it. The first status is the
+        one read before the call (stale, the last job's); the items land on Complete."""
+        self.tall.auto_captions = 0
+        seen = []
+        def status():
+            st = statuses[min(len(seen), len(statuses) - 1)]
+            seen.append(st)
+            track = self.tall.tracks["subtitle"][0]
+            if st.get("JobStatus") == "Complete" and not track and \
+                    "Analyzing" in [x.get("JobStatus") for x in seen]:
+                track.extend(rf.Item(f"Caption {n}", 86400 + 12 * n, 86410 + 12 * n, None,
+                                     nodes=None) for n in range(items))
+            return st
+        self.project.GetCreateSubtitlesFromAudioStatus = status
+        for patch in (mock.patch.object(workflows.time, "sleep"),
+                      mock.patch.object(workflows, "CAPTION_SETTLE_S", 5)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_job_that_runs_in_the_background_is_waited_on(self):
+        self.background_job([{"JobStatus": "Complete"}, {"JobStatus": "Inactive"},
+                             {"JobStatus": "Initializing"}, {"JobStatus": "Analyzing"},
+                             {"JobStatus": "Complete"}])
+        dry, r = self.twice()
+        self.assertEqual((r["returned"], r["items"], r["exit_status"]), (True, 3, 0))
+        self.assertEqual(r["previous_job"], {"JobStatus": "Complete"})
+        self.assertEqual(r["job_status"], ["Inactive", "Initializing", "Analyzing", "Complete"])
+        self.assertEqual(r["first_item"], {"track": 1, "start": 86400, "end": 86410})
+        self.assertEqual((self.project.current, self.resolve.page), (self.here, "deliver"))
+
+    def test_a_job_that_fails_names_the_error(self):
+        self.background_job([{"JobStatus": "Inactive"}, {"JobStatus": "Initializing"},
+                             {"JobStatus": "Failed", "Error": "no audio to analyze"}])
+        dry, r = self.twice()
+        self.assertEqual((r["returned"], r["items"], r["exit_status"]), (True, 0, 1))
+        self.assertEqual((r["job_status"], r["error"]),
+                         (["Initializing", "Failed"], "no audio to analyze"))
+
+    def test_a_job_that_never_ends_stops_at_the_budget(self):
+        self.background_job([{"JobStatus": "Inactive"}, {"JobStatus": "Analyzing"}])
+        with mock.patch.object(workflows, "CAPTION_WAIT_MIN_S", 0), \
+                mock.patch.object(workflows, "CAPTION_WAIT_PER_MINUTE_S", 0):
+            dry, r = self.twice()
+        self.assertEqual((r["items"], r["exit_status"], r["job_status"]), (0, 1, ["Analyzing"]))
+
     def test_an_overlay_changes_the_portrait_settings(self):
         overlay = os.path.join(self.dir, "overlay.json")
         with open(overlay, "w", encoding="utf-8") as f:

@@ -23,6 +23,31 @@ about 10 s per minute of audio. `whisper.cpp` takes `--model FILE` or
 `RPRESOLVE_WHISPER_CPP_MODEL`, and wants audio it can read (a 16 kHz wav is
 safest).
 
+## A prompt for filler words
+
+`--prompt TEXT` hands the engine opening text to continue from (`mlx-whisper`'s
+`initial_prompt`, `whisper-cli`'s `--prompt`); the `transcribe` block records it.
+Whisper leaves most filler words out of a transcript, so `trim-review` finds
+none. A prompt that holds some makes it write them:
+
+```sh
+python3 -m rpresolve.transcribe MEDIA --backend mlx-whisper \
+    --prompt "Um, uh, er, so, okay, like, you know, I mean, hmm." --out fillers.json
+```
+
+Measured with large-v3-turbo (2026-12-07) on two unscripted pieces to camera,
+150 s and 24 s: the plain pass wrote no um or uh in either, the prompted pass
+11 and 3. Thirteen of the 14 sat on sound at least 10 dB over the file's
+floor; the other was a zero-length "um" at 0.0 s with nothing under it, the
+prompt echoed. Six of the 14 came back under 0.2 probability, so that number
+does not sort the real ones from the echo. On a scripted read with no fillers
+it wrote none. The other words agreed with the plain pass at 0.99 and 0.95
+(sequence ratio). Whisper does not repeat itself exactly from run to run, and
+those are single runs.
+
+Use the prompted file to find fillers (`trim-review --words fillers.json`) and
+check each on the waveform. Keep captions and the paper edit on the plain pass.
+
 ## Output
 
 `--out T.json` (default: stdout), `--srt T.srt`, `--txt T.txt`.

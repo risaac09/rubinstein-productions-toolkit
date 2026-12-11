@@ -165,6 +165,30 @@ class MissingBackends(unittest.TestCase):
                          (self.tmp.name, True, "en"))
         self.assertEqual(json.loads(out)["segments"][0]["words"][0]["word"], "hi")
 
+    def test_prompt_reaches_mlx_and_is_recorded(self):
+        fake = mock.Mock()
+        fake.transcribe.return_value = {"segments": [{"start": 0, "end": 1, "text": " um hi"}]}
+        with mock.patch.dict(sys.modules, {"mlx_whisper": fake}):
+            code, out, _ = cli(self.media, "--backend", "mlx-whisper", "--model", self.tmp.name,
+                               "--prompt", "Um, uh.")
+            cli(self.media, "--backend", "mlx-whisper", "--model", self.tmp.name)
+        self.assertEqual(code, 0)
+        with_prompt, without = fake.transcribe.call_args_list
+        self.assertEqual(with_prompt[1]["initial_prompt"], "Um, uh.")
+        self.assertNotIn("initial_prompt", without[1])
+        self.assertEqual(json.loads(out)["transcribe"], {"backend": "mlx-whisper", "prompt": "Um, uh."})
+
+    def test_prompt_reaches_whisper_cpp(self):
+        done = mock.Mock(returncode=1, stderr="stop here")
+        with mock.patch.object(tr.shutil, "which", return_value="/bin/whisper-cli"), \
+                mock.patch.object(tr.subprocess, "run", return_value=done) as run:
+            cli(self.media, "--backend", "whisper.cpp", "--model", self.media, "--prompt", "Um, uh.")
+            cli(self.media, "--backend", "whisper.cpp", "--model", self.media)
+        with_prompt, without = (c[0][0] for c in run.call_args_list  # the length probe runs too
+                                if c[0][0][0] == "/bin/whisper-cli")
+        self.assertEqual(with_prompt[-2:], ["--prompt", "Um, uh."])
+        self.assertNotIn("--prompt", without)
+
     def test_whisper_cpp_absent(self):
         with mock.patch.object(tr.shutil, "which", return_value=None):
             code, _, err = cli(self.media, "--backend", "whisper.cpp")
