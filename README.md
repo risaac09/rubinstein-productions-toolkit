@@ -38,7 +38,7 @@ Tools that work on anyone's footage, each with tests.
 - **[Delivery manifest](production/delivery-manifest.md)**, **[platform specs](production/platform-specs.md)**, **[credits and AI disclosure](production/credits-and-disclosure.md)**, **[consent evidence](production/consent-evidence.md)** and the **[return package](production/return-package.md)**: what ships, where to, what is said about how it was made, and what goes back to the people in it.
 - **[`lutlab/`](production/lutlab/README.md)**: turns a look into a few numbers you can shift on purpose, and back into a LUT (`.cube` for Resolve, Hald CLUT PNG for stills). Six reference looks ship in `production/lutlab-looks/`.
 - **[`rpstills/`](production/rpstills/README.md)**: index, cluster and cull a shoot's camera JPEGs, then build a review sheet. Faces come from macOS Vision when `swiftc` is present. Optional back half without Resolve: RAW develop with a per-frame skin solve, crops and opt-in retouch, a report-only audit, an A/B/C decision sheet and a byte-range file server for review on a phone or iPad.
-- **[Media lane](production/media-lane.md)**: one page over colour, edit and sound: what each tool does, how a review with Claude Code runs, and what is still a hand step.
+- **[Media lane](production/media-lane-quickstart.md)**: copy-paste checklists for each lane, then one page over colour, edit and sound: what each tool does, how a review with Claude Code runs, and what is still a hand step.
 
 ### `tools/`
 - **[`vertcut/`](tools/vertcut/README.md)**: turns a long recording into 9:16 captioned pull-clips with two commands, `transcribe` and `cut`; a third, `manifest`, writes the cuts manifest for the Resolve route.
@@ -56,7 +56,7 @@ Tools that work on anyone's footage, each with tests.
 - **[iPad lane](docs/ipad-lane.md)** (draft): what an iPad can do with no Mac at each stage from ingest to QC, what is verified, and the one-hour on-device probe that settles the rest.
 
 ### `scripts/`
-The doc-link checker, the methodology status check, the site builder, `burst-gate` (mechanical gates for a worker branch) and `changelog-fragments` (one release-note fragment per pull request in [`changelog.d/`](changelog.d/README.md), compiled into [`CHANGELOG.md`](CHANGELOG.md) at tag time). All but the doc-link checker and the site builder have a test script.
+The doc-link checker, the methodology status check, the site builder and `burst-gate` (mechanical gates for a worker branch). All but the doc-link checker and the site builder have a test script. `git log` is the changelog; [`CHANGELOG.md`](CHANGELOG.md) is frozen.
 
 ### `phase-zero/` and `public-kit/`
 Two deployment kits, exported here from a private source. `phase-zero/` is session infrastructure for AI agents (hooks, an operating brief, model routing, a retrospective) that installs into a repository's `.claude/`. `public-kit/` is public-repository hygiene: license templates, a README shape, `CONTRIBUTING` and `SECURITY` templates, and public voice rules. Fork them freely; fixes sent here are not merged back by hand.

@@ -1,1 +1,0 @@
-Resolve MCP: the .drp snapshot folder keeps the newest 20 snapshots. After a project snapshot is written and verified, older .drp files the snapshot module wrote are removed; other files in the folder are left alone. The snapshot record lists what was pruned, and a prune that fails is reported in it without stopping the write.

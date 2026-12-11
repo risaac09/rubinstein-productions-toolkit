@@ -11,10 +11,8 @@ ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
 
-R="$TMP/repo"; mkdir -p "$R/scripts" "$R/changelog.d" "$R/docs" "$R/phase-zero"
-cp "$SRC/scripts/burst-gate" "$SRC/scripts/changelog-fragments" "$R/scripts/"
-cp "$SRC/changelog.d/README.md" "$R/changelog.d/"
-printf '# Changelog\n\n## Unreleased\n\n- Old.\n' > "$R/CHANGELOG.md"
+R="$TMP/repo"; mkdir -p "$R/scripts" "$R/docs" "$R/phase-zero"
+cp "$SRC/scripts/burst-gate" "$R/scripts/"
 echo base > "$R/docs/a.md"; echo base > "$R/phase-zero/k.sh"
 git -C "$R" init -q -b main && git -C "$R" add -A && git -C "$R" commit -qm base
 G="$R/scripts/burst-gate"
@@ -23,11 +21,10 @@ EMD=$'\xe2\x80\x94'
 HOMEPATH="/Us""ers/someone""else/notes"
 TOKEN="gh""p_$(printf 'a%.0s' $(seq 1 30))"
 
-# branch NAME FILE CONTENT [fragment?]: new branch off main with one commit.
+# branch NAME FILE CONTENT: new branch off main with one commit.
 branch() {
   git -C "$R" checkout -q main; git -C "$R" checkout -q -b "$1"
   mkdir -p "$R/$(dirname "$2")"; printf '%s\n' "$3" > "$R/$2"
-  [ "${4:-frag}" = nofrag ] || printf 'Changed %s.\n' "$1" > "$R/changelog.d/2026-10-16-$1.md"
   git -C "$R" add -A; git -C "$R" commit -qm "change $1"
 }
 gate() { (cd "$R" && "$G" --base main --tests true "$@" 2>&1); }
@@ -117,16 +114,7 @@ run "G2 scans a file whose name git would quote" 1 "G2 privacy: private-looking 
 branch tabname "docs/a$(printf '\t')b.md" "plain"
 run "G1 fails on a name git still quotes" 1 "file name git quotes"
 
-branch nofrag docs/a.md "plain" nofrag
-run "G5 fails with no fragment" 1 "G5 changelog: no changelog.d/ fragment"
-out="$(cd "$R" && "$G" --base main --tests true --fix 2>&1)"; rc=$?
-ls "$R"/changelog.d/*nofrag*.md >/dev/null 2>&1 && [ "$rc" -eq 0 ] && ok "G5 --fix writes a fragment and passes" || bad "G5 --fix (rc=$rc): $out"
-git -C "$R" checkout -q -f main; git -C "$R" clean -qfd
-
-branch badfrag docs/a.md "plain" nofrag; printf '%s\n' '- bullet marker' > "$R/changelog.d/2026-10-16-badfrag.md"; git -C "$R" add -A; git -C "$R" commit -qm bf
-run "G5 fails on a malformed fragment" 1 "a fragment is malformed"
-
-branch export phase-zero/k.sh "e" nofrag
+branch export phase-zero/k.sh "e"
 run "an export branch still fails G1 (no exception for workers)" 1 "touches the kit exports"
 
 branch testsfail docs/a.md "plain"
@@ -139,18 +127,17 @@ git -C "$R" checkout -q main; git -C "$R" checkout -q -b g3exec
 for t in check-doc-links check-methodology-status check-voice check-licence-scope test-instrument-score; do
   printf '#!/bin/sh\nexit 0\n' > "$R/scripts/$t.sh"; chmod +x "$R/scripts/$t.sh"
 done
-for t in test-check-voice test-check-licence-scope test-methodology-status test-changelog-fragments test-burst-gate; do
+for t in test-check-voice test-check-licence-scope test-methodology-status test-burst-gate; do
   printf '#!/bin/sh\nexit 0\n' > "$R/scripts/$t.sh"; chmod +x "$R/scripts/$t.sh"
 done
 cp "$SRC/scripts/run-production-tests" "$R/scripts/"
 mkdir -p "$R/production/tests"; printf '#!/bin/sh\nexit 0\n' > "$R/production/tests/test-offload.sh"; chmod +x "$R/production/tests/test-offload.sh"
 printf 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n' > "$R/production/tests/test_stub.py"
-printf 'Changed g3exec.\n' > "$R/changelog.d/2026-10-16-g3exec.md"
 git -C "$R" add -A; git -C "$R" commit -qm g3exec
-out="$(cd "$R" && HOME="$TMP" PYTHONDONTWRITEBYTECODE=1 "$G" --base main --skip G1,G2,G4,G5 2>&1)"; rc=$?
+out="$(cd "$R" && HOME="$TMP" PYTHONDONTWRITEBYTECODE=1 "$G" --base main --skip G1,G2,G4 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'PASS G3 tests' && ok "G3 default set passes when every listed script is executable" || bad "G3 default (rc=$rc): $out"
 chmod -x "$R/scripts/test-methodology-status.sh"; git -C "$R" commit -qam noexec
-out="$(cd "$R" && HOME="$TMP" PYTHONDONTWRITEBYTECODE=1 "$G" --base main --skip G1,G2,G4,G5 2>&1)"; rc=$?
+out="$(cd "$R" && HOME="$TMP" PYTHONDONTWRITEBYTECODE=1 "$G" --base main --skip G1,G2,G4 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'not executable: scripts/test-methodology-status.sh' && ok "G3 fails and names a non-executable test script" || bad "G3 noexec (rc=$rc): $out"
 
 # A JSON declaration, when jq is present.
@@ -160,9 +147,9 @@ if command -v jq >/dev/null; then
 fi
 
 # All failures are listed, not just the first.
-branch many docs/a.md "a $EMD b $HOMEPATH" nofrag
+branch many docs/a.md "a $EMD b $HOMEPATH"
 out="$(gate)"; rc=$?
-[ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'FAILED: G2 G4 G5' && ok "the summary lists every failed gate" || bad "summary: $out"
+[ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'FAILED: G2 G4' && ok "the summary lists every failed gate" || bad "summary: $out"
 
 # A base with no merge base (a shallow clone) gives an empty diff: an error, never a pass.
 git -C "$R" checkout -q --orphan unrelated; git -C "$R" commit -qm unrelated

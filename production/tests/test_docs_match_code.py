@@ -1,7 +1,7 @@
 """
 Doc claims that the code can contradict:
 - requirements.txt says its table names every variable the tools read;
-- media-lane.md names the commands that write without the git-tree check;
+- media-lane-quickstart.md names the commands that write without the git-tree check;
 - resolve-template-spec.md says how apply_grade puts the look on node 8;
 - resolve-traps.md T6 and T17, and fusion-macros.md's dip row, say what the code and config hold;
 - no shipped method asks one item for two comps; production/ docs and code name no author.
@@ -74,9 +74,9 @@ class DocsMatchCode(unittest.TestCase):
         self.assertEqual(missing, {})
 
     def test_media_lane_unchecked_list_is_current(self):
-        text = " ".join((PROD / "media-lane.md").read_text(encoding="utf-8").split())
+        text = " ".join((PROD / "media-lane-quickstart.md").read_text(encoding="utf-8").split())
         m = re.search(r"These refuse to write inside a git tree:(.*?)without checking", text)
-        self.assertTrue(m, "media-lane.md lost its git-tree sentence")
+        self.assertTrue(m, "media-lane-quickstart.md lost its git-tree sentence")
         guarded, unchecked = m.group(1).rsplit(". ", 1)
         # rpstills/__main__.py guards these with out_problem before writing.
         for cmd in ("index", "run", "cluster", "cull", "review", "crops"):

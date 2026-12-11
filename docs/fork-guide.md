@@ -16,11 +16,11 @@ Keep what you will use and delete the rest in your first commit. A smaller fork 
 | `production/`, `tools/` | you edit footage | The Resolve tools need DaVinci Resolve and, mostly, a Mac (see [below](#what-assumes-macos-or-resolve)). `tools/vertcut` and `lutlab` need neither Resolve nor a Mac for most commands. |
 | `prompts/` | you use Claude Code skills | Copy single skills into your own `.claude/skills/`. |
 | `phase-zero/`, `public-kit/` | you run AI agents across several repos | Optional. Skip them and delete both directories, plus the `README.md` section that describes them. |
-| `scripts/`, `.github/workflows/` | always | The doc-link checker, the status check, the site build and the changelog fragments are what keep the docs honest. Keep their tests. |
-| `changelog.d/`, `CHANGELOG.md` | you want release notes | Delete the maintainer's history from `CHANGELOG.md` and keep the fragment mechanism. |
+| `scripts/`, `.github/workflows/` | always | The doc-link checker, the status check and the site build are what keep the docs honest. Keep their tests. |
+| `CHANGELOG.md` | never as it stands | The maintainer's frozen history. Delete it; `git log` is the changelog. |
 | `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | never as they stand | They name the maintainer and the maintainer's contact routes. Rewrite them for you. |
 
-Every document under `methodology/`, `docs/` and the top level of `production/` carries a `**Status:**` line, and `scripts/check-methodology-status.sh` fails CI when one is missing. The check skips `production/skills/` and the tool subfolders, and it does not cover the other top-level folders, so a document you add there needs the line by habit. Keep that habit for your own documents. A forecast that reads like a fact is the expensive mistake.
+Every document under `methodology/` and `docs/` carries a `**Status:**` line, and `scripts/check-methodology-status.sh` fails CI when one is missing. The check does not cover `production/` or the other top-level folders, so a document you add there needs the line by habit. Keep that habit for your own documents. A forecast that reads like a fact is the expensive mistake.
 
 Before you publish, search your fork for the maintainer's name, domain and e-mail address, and replace each with your own.
 

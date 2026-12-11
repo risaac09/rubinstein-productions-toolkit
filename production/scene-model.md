@@ -1,6 +1,6 @@
 # Scene model
 
-> **Status:** draft. A reference and design note, 2026-11-24. The framing axis is built (`rpresolve/framing_rules.py`, written onto every crop `reframe-plan` plans). Light, colour, contrast and saturation are measured today in separate commands and are not yet joined into one per-shot record. That join is the follow-up.
+> **Status:** draft. A reference and design note, 2026-11-24. The framing axis is built (`rpresolve/framing_rules.py`, written onto every crop `reframe-plan` plans), and so are light (`scene-light`) and colour (`scene-colour`), each in its own block below. Contrast and saturation are measured today in separate commands and are not yet joined into one per-shot record. That join is the follow-up. The three drafts that described light, colour and the scene reads on their own pages are folded into the "Scene model" section here.
 
 This page does two jobs. It collects the working rules of cinematography, videography, composition, light, colour and editing, with what each rule can be measured as, what the toolkit already measures, and where it acts in Resolve. And it is the design note for a per-shot **scene model**: one record per shot, with named fields and units, that the shot-choice and story-order tools can read.
 
@@ -147,28 +147,102 @@ Names copied from `framing_rules.record` and `reframe.FRAMING_COLUMNS`:
 
 The record also holds `face_x` (face centre as a share of width) and a `native` flag; the table in the report leaves them out.
 
-### Light (proposed)
+### Light (built: `scene-light`)
 
-| Field | Unit | Source |
+*operational, 2026-11-24. Code: `rpresolve/scene_light.py`; command: `scene-light`.*
+
+The light block turns one shot's `measure` report into named numbers a shot-choice or story-order tool can read. It measures nothing new: every number comes from a function in `rpresolve/measure.py`, and this module only renames and bands them.
+
+#### Run it
+
+```bash
+python3 resolve_workflow.py scene-light SHOT.mov OTHER.mov --json light.json
+```
+
+Each shot is a video or still (measured as `measure` does, faces included) or a report saved earlier with `measure --json`. One line prints per shot; `--json` writes a list of `{file, light, taste, review}`.
+
+#### Fields
+
+| Field | Unit | From |
 |---|---|---|
-| `light.ratio_stops` | stops, log2 of lit over shadow cheek | `measure.pooled_lighting` `stops` |
-| `light.ratio` | (key + fill) : fill | `pooled_lighting` `ratio` |
-| `light.lit_side` | `left` or `right` | `pooled_lighting` |
-| `light.key` | `high`, `mid`, `low` from `luma.p50` | derived; thresholds are house defaults, a person's to set |
-| `light.skin_l_srgb` | L* | `skin_stats` `L_srgb` |
-| `light.shadow_readable_pct`, `light.shadow_lost_pct` | percent of tiles | `shadow_classes` |
-| `light.withheld` | text or null | `measure.transfer_of` |
+| `ratio_stops` | stops, log2 of the lit over the shadow cheek | `measure.pooled_lighting` `stops` |
+| `ratio` | (key + fill) : fill | `pooled_lighting` `ratio` |
+| `lit_side` | `left` or `right` | `pooled_lighting` `lit_side` |
+| `key` | `high`, `mid` or `low` | `luma_stats` `p50`, banded on the house thresholds below |
+| `skin_l_srgb` | L* on the sRGB curve | `skin_stats` `L_srgb`, median over frames |
+| `shadow_readable_pct`, `shadow_lost_pct` | percent of 8x8 tiles | `shadow_classes`, mean over frames |
+| `withheld` | text or null | why any field above is null |
 
-### Colour (proposed)
+A missing number is null with a reason in `withheld`, never zero. A clipped cheek nulls `skin_l_srgb`: its L* is a limit, not a reading. Other skin warnings (no landmarks, a cheek off the tone box) leave the number in place; they are in the `measure --json` report. A file whose transfer tag is log, PQ, HLG or linear (`measure.transfer_of`) withholds every field: its luma is not a display reading, so neither key, ratio, shadow nor skin L* means what the field says.
 
-| Field | Unit | Source |
+#### Key thresholds (house defaults)
+
+| Constant | Value | Band |
 |---|---|---|
-| `colour.cast_a`, `colour.cast_b` | Lab a*, b* of near-neutrals | `perceive.colour_numbers` `neutral_cast` |
-| `colour.skin_hue_deg`, `colour.skin_off_line_deg` | degrees on the vectorscope | `skin_stats` `hue_deg`, `hue_off_skin_line_deg` |
-| `colour.skin_lab` | Lab | `skin_stats` `lab` |
-| `colour.palette` | up to 8 of `{lab, hue_deg, share_pct}` | `perceive.palette` |
-| `colour.tint_shift_deg` | degrees, shadows minus highlights | `perceive.band_colour` |
-| `colour.input_space` | text | `detect` |
+| `KEY_HIGH_P50_IRE` | 60.0 | `high` at or over |
+| `KEY_LOW_P50_IRE` | 30.0 | `low` at or under; `mid` between |
+
+These are a starting point, not a standard. The p50 counts letterbox and pillarbox bars, so a boxed shot reads darker than its picture. A person sets them, in `scene_light.py`, after looking at shots they call high key and low key.
+
+#### What is taste
+
+Each record carries `taste`, naming the fields that are a person's call:
+
+- `key`: the thresholds are house defaults.
+- `ratio`: the number is measured; whether flat or dramatic suits the scene is not.
+- `lit_side`: measured; whether the light is motivated is not.
+
+And `review`, the question put to a person through the media-review loop: is this shot's key and ratio the look the scene wants. The skin L* and shadow shares are measurements; the floors that reject a take on them belong to shot choice, not here.
+
+### Colour (built: `scene-colour`)
+
+*draft. Built 2026-11-24. Code: `rpresolve/scene_colour.py`; command: `scene-colour`; tests: `tests/test_scene_colour.py`.*
+
+The colour block is a join of numbers the toolkit already measures. It reads them from files and measures nothing new: no frame is decoded again.
+
+#### Run it
+
+```
+python3 resolve_workflow.py perceive SHOT.mov --out /outside/any/repo/shot1 --targets
+python3 resolve_workflow.py detect SHOT.mov --json --out /outside/any/repo/detect.json
+python3 resolve_workflow.py scene-colour /outside/any/repo/shot1 /outside/any/repo/shot2 \
+    --detect /outside/any/repo/detect.json --out /outside/any/repo/colour.json
+```
+
+Packets are given in story order. Without `--targets`, `tint_shift_deg` is withheld; without `--detect`, `input_space` is.
+
+#### Fields
+
+| Field | Unit | From | Mark |
+|---|---|---|---|
+| `cast_a`, `cast_b` | Lab a*, b* of the near-neutral midtones | `perceive.colour_numbers` `neutral_cast` | MEASURABLE + TASTE |
+| `skin_hue_deg` | degrees on the vectorscope (Cb, Cr) | the largest face's `measure.skin_stats` `hue_deg` | TASTE |
+| `skin_off_line_deg` | degrees from the 123 degree skin line | `skin_stats` `hue_off_skin_line_deg` | TASTE |
+| `skin_lab` | Lab on the 2.4 gamma | `skin_stats` `lab` | MEASURABLE |
+| `palette` | up to 8 of `{lab, hue_deg, share_pct}`; `hue_deg` is the Lab hue angle h_ab | `perceive.palette` | TASTE |
+| `tint_shift_deg` | degrees, shadows minus highlights, wrapped to (-180, 180] | `perceive.band_colour` via `targets.json` | TASTE |
+| `input_space` | the Resolve colour-space name | `detect` `input_color_space` | MEASURABLE |
+
+Each block also carries `withheld` (field: reason), `taste` (the fields a person reads), `review` (the harmony question) and, where the skin read had them, `skin_warnings`. A number that could not be read is null with a reason, never zero. A source perceive tagged log, PQ, HLG or linear gets every picture number withheld, because perceive read it as display Rec.709.
+
+Two hue wheels appear here. The skin hue is a vectorscope angle; the palette hue is the Lab hue angle. They are not comparable with each other.
+
+#### Between shots
+
+Every shot after the first carries `from_previous`:
+
+- `palette.de2000`: each palette entry against its nearest entry in the previous shot's palette, by CIEDE2000, weighted by share. CIEDE2000 is `color.delta_e_2000`, which follows Sharma, Wu and Dalal, "The CIEDE2000 color-difference formula", *Color Research and Application* 30(1), 2005, with kL = kC = kH = 1, and is tested against pairs from their table.
+- `palette.hue_arc_deg`: the share-weighted shortest arc, 0 to 180 degrees, between the same nearest pairs, counting only pairs where both entries have Lab C* of 8 or more (perceive's near-neutral floor). A grey has no hue to compare.
+- `skin_hue_arc_deg`: the shortest arc between the two skin hues.
+- `cast_delta`: this shot's cast minus the previous one's.
+
+No tolerance is applied to any of them. Whether a difference is a mismatch is a person's call, put through `media-review-loop`.
+
+#### What stays with the person
+
+- **The skin hue.** Reported, never pushed to a target number.
+- **Harmony and split toning.** No sourced tolerance was found. The one candidate is the hue-template model of harmony (Matsuda's templates, as used in Cohen-Or, Sorkine, Gal, Leyvand and Xu, "Color harmonization", *ACM Transactions on Graphics* 25(3), 2006). It is a model, not a measured tolerance, and its sector widths were seen only secondhand: **UNVERIFIED**. So harmony is the `review` question in every block, not a number.
+- **How much cast a scene carries.** The cast is measured; the limit is a choice.
 
 ### Contrast (proposed)
 
@@ -188,6 +262,38 @@ The record also holds `face_x` (face centre as a share of width) and a `native` 
 | `saturation.gamut_out_pct` | percent of pixels outside 0 to 1 | not measured yet |
 
 Every block carries `withheld` when its source withheld a number (a log or HDR transfer, a clipped cheek, no face). A missing number is null with a reason, never zero.
+
+### Scene reads (`rpresolve.scene`)
+
+*draft, 2026-10-31.*
+
+Per-frame reads from macOS Vision through a small Swift helper
+(`production/rpresolve/scene_cli.swift`), compiled once into
+`~/Library/Caches/rpresolve` the same way as the face helper. macOS and
+`swiftc` only; elsewhere every call returns `None`.
+
+| Subcommand | Returns |
+|---|---|
+| `saliency IMAGE` | Attention and objectness boxes, normalized, origin top left |
+| `sharpness IMAGE` | Variance of the Laplacian over the attention region (`region`), the whole frame (`frame`) and their `ratio` |
+| `motion A B` | Mean absolute difference of two frames at 160x90, 0 to 1 (`mad`). Not optical flow: the simpler of the two, and it needs no OS version check |
+| `depth IMAGE [--depth-model PATH.mlmodelc]` | `{"depth": null, "reason": "no model"}` without a model path |
+
+From Python: `rpresolve.scene.read(image, previous=None, depth_model=None)`
+gathers these into one dict for a packet slot. `perceive` does not call it
+yet, so its output is unchanged.
+
+#### Depth model
+
+Depth uses Depth Anything V2 Small as a compiled Core ML model. The checkpoint
+is Apache-2.0 and the only one allowed here. Model download pending the
+maintainer's approval: nothing in this repo fetches weights, and a model path
+today returns "model run not implemented" until the run is wired in.
+
+#### Not measured
+
+The target of a 2-minute clip at 1 fps in 30 seconds or less needs real
+footage and has not been timed. Tests use synthetic images made at test time.
 
 ## How the axes feed shot choice and story order
 
@@ -215,7 +321,7 @@ One line per axis: what to build, where, and what stays a person's.
 
 | Axis | Build | Where | Stays with the person |
 |---|---|---|---|
-| Framing | Write `framing` blocks into one `scene.json` per timeline, not only the reframe report; confirm the yaw sign on a frame; a joints check if a pose model is added. | `reframe.py`, `scene-cli.md` | Thirds tolerance, balance, negative space, whether a flagged edge matters. |
+| Framing | Write `framing` blocks into one `scene.json` per timeline, not only the reframe report; confirm the yaw sign on a frame; a joints check if a pose model is added. | `reframe.py`, the scene reads above | Thirds tolerance, balance, negative space, whether a flagged edge matters. |
 | Light | Join `measure` lighting and shadow numbers into the record; add a `light.key` band with a proposed threshold and a review question. | `measure.py`, a new `scenemodel.py` | The look: high-key or low-key, the ratio, motivated light. |
 | Colour | Join `perceive` cast, palette and band tint; add a hue-distance function for the palette; look up a source for any harmony tolerance before coding one. | `perceive.py` | Harmony, split toning, the skin hue (never pushed to a number). |
 | Contrast | Join `luma_shares` and `luma_numbers`; add a per-shot match delta between neighbours. | `measure.py`, `qc.py` | Black and white points that set the look. |

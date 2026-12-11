@@ -1,6 +1,6 @@
 """
 rpresolve.scene_colour: the colour axis of the per-shot scene model
-(production/scene-model.md, "Colour (proposed)"). Pure: it reads what
+(production/scene-model.md, "Colour"). Pure: it reads what
 perceive and detect already wrote and measures nothing new.
 
 One block per shot, from a perceive packet (packet.json, plus targets.json

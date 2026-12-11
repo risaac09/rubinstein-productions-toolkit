@@ -9,6 +9,3 @@
 
 # Code, tests and the Markdown pages under production/ (the site builds none of them).
 production/**
-
-# One changelog fragment per pull request.
-changelog.d/*.md

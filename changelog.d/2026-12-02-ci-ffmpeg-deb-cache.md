@@ -1,1 +1,0 @@
-CI keeps the ffmpeg packages apt downloaded in the Actions cache, keyed by runner image, and a later run installs them with dpkg and no download. Runners in one region took over four minutes to fetch the 100 packages, so the 240 second install limit killed them just short of done.

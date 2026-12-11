@@ -1,5 +1,7 @@
 # Changelog
 
+**Frozen on 2026-12-11.** This file gets no new entries. `git log` is the changelog from here on. The release-note fragments that were never compiled into it were removed from `changelog.d/` in the same change; they stay readable in the tree at commit 72bc730.
+
 What changed in this repo, newest first. Each entry carries the pull request when there is one.
 
 ## Versions
@@ -8,7 +10,7 @@ Versions are `vMAJOR.MINOR.PATCH`. MINOR goes up for a new document or tool. PAT
 
 The first tag will be `v0.1.0`. Until that tag exists, consumers who need a fixed state pin a commit. The maintainer creates each tag after merge; a pull request never does.
 
-Each pull request adds its entry as a file in `changelog.d/` (see its README) and does not edit this file under `## Unreleased`, so parallel pull requests never conflict here. At tag time the maintainer runs `scripts/changelog-fragments compile`, which moves the fragments to the top of `## Unreleased`, then renames that heading to the version and date, and a new empty `## Unreleased` starts above it. The phase-zero and public-kit exports are listed once by their `Export kit from stack-data <sha>` commits and not itemized here. History before 2026-08 is in `git log`.
+Until the freeze, each pull request added its entry as a file in `changelog.d/`, compiled here at tag time. The phase-zero and public-kit exports are listed once by their `Export kit from stack-data <sha>` commits and not itemized here. History before 2026-08 is in `git log`.
 
 The Resolve spec keeps its own document revision in its footer. It is not the repository's version.
 

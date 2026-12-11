@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from rpresolve import cli, reelspans  # noqa: E402
+from rpresolve import cli, reel  # noqa: E402
 
 LIB = HERE.parents[1] / "tools" / "vertcut" / "lib"
 try:
@@ -57,7 +57,7 @@ class ReelSpansTests(unittest.TestCase):
 
     def one(self, start, end, **extra):
         row = dict({"title": "T", "start": start, "end": end}, **extra)
-        return reelspans.locate(self.words, [row])[0]
+        return reel.locate(self.words, [row])[0]
 
     def test_exact_match_snaps_to_word_edges(self):
         # words 20..29 are w21..w30. (0-based index 20 starts at 10.0 s; index 29 ends at 15.0 s)
@@ -92,7 +92,7 @@ class ReelSpansTests(unittest.TestCase):
 
     def test_overlapping_repeat_counts_once(self):
         words = [{"word": "no", "start": i, "end": i + 0.5} for i in range(3)]
-        _, hits = reelspans.find(reelspans.flatten(words), "no no")
+        _, hits = reel.find(reel.flatten(words), "no no")
         self.assertEqual(len(hits), 1)
 
     def test_reversed_span_fails(self):
@@ -106,7 +106,7 @@ class ReelSpansTests(unittest.TestCase):
         self.assertTrue(any("over 90 s" in m for m in long_["warns"]))
         short = self.one("w21 w22", "w23 w24")
         self.assertTrue(any("under 5 s" in m for m in short["warns"]))
-        loose = reelspans.locate(self.words, [{"title": "T", "start": "w21 w22", "end": "w23 w24"}],
+        loose = reel.locate(self.words, [{"title": "T", "start": "w21 w22", "end": "w23 w24"}],
                                  min_s=1.0)[0]
         self.assertFalse(any("under" in m for m in loose["warns"]))
 
@@ -118,14 +118,14 @@ class ReelSpansTests(unittest.TestCase):
     def test_tsv_rows_and_header(self):
         tsv = self.dir / "p.tsv"
         tsv.write_text("title\tstart\tend\n# note\nA\tw21 w22\tw29 w30.\nB\tw5 w6\tw19 w20.\t2\n")
-        rows = reelspans.read_rows(tsv)
+        rows = reel.read_rows(tsv)
         self.assertEqual([r["title"] for r in rows], ["A", "B"])
         self.assertEqual(rows[1]["start_occurrence"], 2)
         tsv.write_text('#3 pivot\t"w21 w22"\t"w29 w30."\n', encoding="utf-8")
-        self.assertEqual(reelspans.read_rows(tsv)[0]["start"], '"w21 w22"')
+        self.assertEqual(reel.read_rows(tsv)[0]["start"], '"w21 w22"')
         tsv.write_text("A\tonly start\n")
         with self.assertRaises(ValueError):
-            reelspans.read_rows(tsv)
+            reel.read_rows(tsv)
 
     def _run(self, *argv):
         out, err = io.StringIO(), io.StringIO()

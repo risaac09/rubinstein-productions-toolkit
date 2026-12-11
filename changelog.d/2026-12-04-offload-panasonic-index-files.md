@@ -1,1 +1,0 @@
-offload lite and safe --lite no longer fail closed on Lumix cards with a PRIVATE/PANA_GRP index or on Action 5 cards: the Panasonic index files and DJI sidecars (.LRF, .SCR, .db) are treated as card housekeeping.

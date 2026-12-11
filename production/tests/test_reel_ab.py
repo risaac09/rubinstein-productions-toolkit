@@ -2,7 +2,7 @@
 reel-ab on lavfi 1080x1920 fixtures at different loudness (synthetic; no client media).
 Skips without ffmpeg. No numpy.
 
-Run: /usr/bin/python3 -m unittest -v production.tests.test_reelab
+Run: /usr/bin/python3 -m unittest -v production.tests.test_reel_ab
 """
 
 import contextlib
@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from rpresolve import cli, delivercheck as dc, reelab, reviewlog, tastedistill  # noqa: E402
+from rpresolve import cli, delivercheck as dc, reel, reviewlog, tastedistill  # noqa: E402
 
 try:
     dc.check_tools(ffmpeg=True)
@@ -61,7 +61,7 @@ class ReelAbTests(unittest.TestCase):
         cls.wide = os.path.join(cls.root, "SW999_Test_wide.mp4")
         make(cls.wide, -20, 1920, 1080)
         cls.out = os.path.join(cls.root, "packet")
-        cls.packet = reelab.build(cls.srcs, cls.out, 0.5, 2.0, seed=11)
+        cls.packet = reel.ab_packet(cls.srcs, cls.out, 0.5, 2.0, seed=11)
 
     @classmethod
     def tearDownClass(cls):
@@ -88,7 +88,7 @@ class ReelAbTests(unittest.TestCase):
         self.assertLessEqual(self.packet["spread_lu"], 0.5)
 
     def test_key_maps_every_letter_and_stays_out_of_the_folder(self):
-        key_path = os.path.join(reelab.key_dir(self.out), "key.json")
+        key_path = os.path.join(reel.key_dir(self.out), "key.json")
         key = json.loads(Path(key_path).read_text())
         self.assertEqual(sorted(key["labels"]), ["A", "B", "C"])
         self.assertEqual({v["source"] for v in key["labels"].values()}, set(self.srcs))
@@ -97,8 +97,8 @@ class ReelAbTests(unittest.TestCase):
 
     def test_order_is_not_the_identity_across_seeds(self):
         for seed in range(50):
-            self.assertNotEqual(reelab.order(3, seed), [0, 1, 2])
-            self.assertNotEqual(reelab.order(2, seed), [0, 1])
+            self.assertNotEqual(reel.ab_order(3, seed), [0, 1, 2])
+            self.assertNotEqual(reel.ab_order(2, seed), [0, 1])
 
     def test_order_equals_absheet_order(self):
         try:
@@ -107,7 +107,7 @@ class ReelAbTests(unittest.TestCase):
             self.skipTest("rpstills needs Pillow (the rp-tools venv)")
         for n in (2, 3, 4):
             for seed in range(20):
-                self.assertEqual(reelab.order(n, seed), absheet.order(n, seed))
+                self.assertEqual(reel.ab_order(n, seed), absheet.order(n, seed))
 
     def test_review_log_decodes_the_key(self):
         proj = os.path.join(self.root, "proj")
@@ -119,30 +119,30 @@ class ReelAbTests(unittest.TestCase):
         events, bad = tastedistill.read_events(os.path.join(proj, "review", "events.jsonl"))
         self.assertEqual((len(events), bad), (1, 0))
         line = events[0][1]
-        key = json.loads(Path(reelab.key_dir(self.out), "key.json").read_text())
+        key = json.loads(Path(reel.key_dir(self.out), "key.json").read_text())
         self.assertEqual(line["options"], {k: os.path.basename(v["source"]) for k, v in key["labels"].items()})
         self.assertEqual(line["stimulus"], reviewlog._sha256(os.path.join(self.out, "packet.json")))
 
     def test_refusals(self):
-        with self.assertRaisesRegex(reelab.ReelAbError, "exists"):
-            reelab.build(self.srcs, self.out, 0.5, 2.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "exists"):
+            reel.ab_packet(self.srcs, self.out, 0.5, 2.0)
         with tempfile.TemporaryDirectory() as g:
             subprocess.run(["git", "init", "-q", g], check=True)
-            with self.assertRaisesRegex(reelab.ReelAbError, "git working tree"):
-                reelab.build(self.srcs, os.path.join(g, "p"), 0.5, 2.0)
+            with self.assertRaisesRegex(reel.ReelAbError, "git working tree"):
+                reel.ab_packet(self.srcs, os.path.join(g, "p"), 0.5, 2.0)
         new = os.path.join(self.root, "refused")
-        with self.assertRaisesRegex(reelab.ReelAbError, "9:16"):
-            reelab.build([self.srcs[0], self.wide], new, 0, 1.0)
-        with self.assertRaisesRegex(reelab.ReelAbError, "past the shortest"):
-            reelab.build(self.srcs, new, 3.5, 2.0)
-        with self.assertRaisesRegex(reelab.ReelAbError, "named twice"):
-            reelab.build([self.srcs[0], self.srcs[0]], new, 0, 1.0)
-        with self.assertRaisesRegex(reelab.ReelAbError, "at most 30"):
-            reelab.build(self.srcs, new, float("nan"), 1.0)
-        with self.assertRaisesRegex(reelab.ReelAbError, "2 to 4"):
-            reelab.build(self.srcs[:1], new, 0, 1.0)
-        with self.assertRaisesRegex(reelab.ReelAbError, "at most 30"):
-            reelab.build(self.srcs, new, 0, 31.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "9:16"):
+            reel.ab_packet([self.srcs[0], self.wide], new, 0, 1.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "past the shortest"):
+            reel.ab_packet(self.srcs, new, 3.5, 2.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "named twice"):
+            reel.ab_packet([self.srcs[0], self.srcs[0]], new, 0, 1.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "at most 30"):
+            reel.ab_packet(self.srcs, new, float("nan"), 1.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "2 to 4"):
+            reel.ab_packet(self.srcs[:1], new, 0, 1.0)
+        with self.assertRaisesRegex(reel.ReelAbError, "at most 30"):
+            reel.ab_packet(self.srcs, new, 0, 31.0)
         self.assertFalse(os.path.exists(new) or os.path.exists(new + ".key"))
 
     def test_cli_refusal_exits_2(self):
@@ -158,7 +158,7 @@ class ReelAbTests(unittest.TestCase):
         except ImportError:
             self.skipTest("rpstills needs Pillow (the rp-tools venv)")
         out = os.path.join(self.root, "with-opening")
-        reelab.build(self.srcs[:2], out, 0, 1.0, seed=3, opening=True)
+        reel.ab_packet(self.srcs[:2], out, 0, 1.0, seed=3, opening=True)
         self.assertTrue(os.path.getsize(os.path.join(out, "frame0.jpg")) > 0)
 
 

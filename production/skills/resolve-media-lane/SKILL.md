@@ -23,7 +23,7 @@ Per title:
 6. Should it stick to a surface (Tracker or Planar Tracker)?
 7. Does it have a motion spec that passes `python3 -m rpresolve.motionlint SPEC.json`?
 
-A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-mcp.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade or comp built once on screen is saved as a `.drx`, `.comp` or `.setting` and reapplied by API (`resolve-traps.md`, T19, T45, T46): a `.drx` with a tracked window goes in mode 1 or 2, and a Magic Mask never travels, so draw it again per clip.
+A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-traps.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade or comp built once on screen is saved as a `.drx`, `.comp` or `.setting` and reapplied by API (`resolve-traps.md`, T19, T45, T46): a `.drx` with a tracked window goes in mode 1 or 2, and a Magic Mask never travels, so draw it again per clip.
 
 ## Route the task
 
@@ -38,7 +38,7 @@ A "no" with a reason is a full answer; a missing answer fails the check. The scr
 | Anything inside DaVinci Resolve | the Resolve MCP tools below | `resolve-mcp.md` |
 | A colour, cut or mix choice that needs a person's eye or ear | stop and use the review loop | `media-review-loop.md` |
 
-The whole lane in order, and what stays a hand step: `media-lane.md`. A copy-paste first run: `media-lane-quickstart.md`.
+A copy-paste first run, then the whole lane in order and what stays a hand step: `media-lane-quickstart.md` ("The lane in one page" at its end).
 
 Read-only checks also run as `resolve_workflow.py` commands, one module each in `production/rpresolve/`: `cmd_detect`, `cmd_measure`, `cmd_endcheck`, `cmd_selects`, `cmd_deliver_check`, `cmd_qc`, `cmd_pacing`, `cmd_besttake`, `cmd_captionlint`, `cmd_interchange`. List them with `resolve_workflow.py --help`.
 
@@ -70,7 +70,7 @@ Which to reach for:
 2. **Name the project.** `project` must match the open project exactly, so switching projects mid-run stops the write.
 3. **Warn, snapshot, then write.** A write that reaches past what these tools made (a timeline not ending ` [auto]`, a project that is not fresh, a clip's other description or pixel aspect ratio, an online clip with `relink`'s `online`) is not refused for that alone: its dry run starts the summary with `WARNING`, so show those lines to the person before the real run. The real run duplicates the timeline as `<name> [snapshot <date time>]`, or exports the project as a `.drp`, before it writes, and writes nothing when the snapshot fails. `resolve-mcp.md` has the details.
 4. **Renders are queued, never started.** A person starts them. A timeline that is not `[auto]` is queued with a warning.
-5. **Outputs never go inside a git repository.** Most tools here refuse such a folder (`media-lane.md` lists which); give every one an output path outside any clone.
+5. **Outputs never go inside a git repository.** Most tools here refuse such a folder (`media-lane-quickstart.md`, "The lane in one page", lists which); give every one an output path outside any clone.
 6. **Tool results stay private.** They name media, people and transcripts. Never paste them into a commit, a pull request, an issue or anything public.
 7. **Numbers are not taste.** No tool here is an ear or eye check; hand those decisions to `media-review-loop.md`.
 

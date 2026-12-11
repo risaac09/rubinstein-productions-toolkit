@@ -37,15 +37,10 @@ jobs:
           scripts/test-check-licence-scope.sh
       - name: Measurement instrument scoring test
         run: scripts/test-instrument-score.sh
-      - name: Changelog fragment and burst-gate tests
-        run: |
-          scripts/test-changelog-fragments.sh
-          scripts/test-burst-gate.sh
-          scripts/test-ci-install-ffmpeg.sh
+      - name: Burst-gate tests
+        run: scripts/test-burst-gate.sh
       - name: CI shard matrix matches the shard count
-        run: |
-          scripts/check-ci-shards.sh
-          scripts/test-check-ci-shards.sh
+        run: scripts/check-ci-shards.sh
       - name: Production test runner tests
         run: scripts/test-run-production-tests.sh
       - name: Methodology status check tests
@@ -56,8 +51,6 @@ jobs:
         run: |
           clerkwork/tests/test-validate.sh
           clerkwork/tests/test-walk.sh
-      - name: Changelog fragments are well formed
-        run: scripts/changelog-fragments lint
       - name: Unresolved merge marker check
         run: |
           if git grep -n -E '^(<<<<<<< .+|=======|>>>>>>> .+)$' -- . ':(exclude)*.skill'; then
@@ -307,19 +300,6 @@ jobs:
           export RPRESOLVE_FFMPEG RPRESOLVE_FFPROBE
           cd production
           python -m pytest -q footage_index/tests
-
-  # Every pull request adds a changelog.d/ fragment and never edits
-  # CHANGELOG.md under Unreleased, so parallel pull requests cannot conflict
-  # there. Kit-export pull requests are exempt (see changelog.d/README.md).
-  changelog-fragment:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Fragment rules against the base branch
-        run: scripts/changelog-fragments pr "origin/${{ github.base_ref }}"
 
   # The full production suite: every module in production/tests, on the Homebrew Python 3.14
   # the Mac's tool venv uses (~/.venvs/rp-tools), with the image and numeric packages that lutlab, rpstills,

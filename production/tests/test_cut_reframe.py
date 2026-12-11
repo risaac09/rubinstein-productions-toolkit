@@ -388,7 +388,8 @@ class TestLoud(Base):
         self.assertEqual((tall["ok"], tall["unreframed"]), (False, True))
         self.assertTrue(tall["reason"].startswith("UNREFRAMED: "))
         self.assertNotIn("T_hi_9x16 [auto]", cut.timeline_names(self.project))
-        self.assertEqual(r["exit_status"], 1)
+        # The 16:9 was built: needs review, not failed.
+        self.assertEqual(r["exit_status"], 2)
 
     def test_every_aspect_with_no_reframe_is_named(self):
         # Both versions unreframed: each is named, in the dry run and the real run.
@@ -460,6 +461,9 @@ class TestLoud(Base):
         r = call({**base, "dry_run": False, "plan_sha": dry["plan_sha"]})
         self.assertIn("UNREFRAMED (not built): V_hi_9x16 [auto]", r["summary"])
         self.assertNotIn("FAILED", r["summary"])
+        with open(os.path.join(self.dir, "writes.jsonl"), encoding="utf-8") as f:
+            last = [json.loads(x) for x in f][-1]
+        self.assertEqual((last["event"], last["status"]), ("finished", "needs_review"))
 
 
 class TestItemPlans(unittest.TestCase):

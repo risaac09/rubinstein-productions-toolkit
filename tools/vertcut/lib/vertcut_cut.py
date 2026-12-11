@@ -30,7 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 # The file-name rule and the destination live in rpresolve (production/), not here.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "production"))
-from rpresolve import cutlist, deliver, delivercheck, hooklint, paths, reelab, reviewlog, safezone, vision  # noqa: E402
+from rpresolve import cutlist, deliver, delivercheck, hooklint, paths, reel, reviewlog, safezone, vision  # noqa: E402
 from rpresolve.config import ConfigError, load_config  # noqa: E402
 from rpresolve.paths import in_any_git_tree  # noqa: E402
 from rpresolve.tastedistill import read_events  # noqa: E402
@@ -764,7 +764,7 @@ def child_args(argv, opts):
 
 
 def review(args, argv):
-    """Render 2 to 4 variants of one worksheet row and hand them to rpresolve.reelab: a lettered,
+    """Render 2 to 4 variants of one worksheet row and hand them to rpresolve.reel.ab_packet: a lettered,
     loudness-matched packet in -o DIR, its sealed key in DIR.key. Log the answer with review-log."""
     variants = [parse_variant(v) for v in args.variant]
     if not 2 <= len(variants) <= 4:
@@ -792,16 +792,16 @@ def review(args, argv):
             named = os.path.join(tmp, "variant%d-%s.mp4" % (k + 1, re.sub(r"[^A-Za-z0-9.-]+", "_", spec.replace("=", "-"))))
             os.rename(os.path.join(d, made[0]), named)   # review-log records these names beside each letter
             files.append(named)
-        seconds = min(reelab.MAX_SECONDS, min(reelab._inspect(f)[2] for f in files) - 0.05)
+        seconds = min(reel.AB_MAX_SECONDS, min(reel._inspect(f)[2] for f in files) - 0.05)
         if seconds <= 0:
             die("clip %s is too short for a review packet" % row["id"])
-        packet = reelab.build(files, args.outdir, 0.0, seconds, args.review_seed)
-    except (reelab.ReelAbError, delivercheck.ToolMissing, delivercheck.CheckError, OSError) as e:
+        packet = reel.ab_packet(files, args.outdir, 0.0, seconds, args.review_seed)
+    except (reel.ReelAbError, delivercheck.ToolMissing, delivercheck.CheckError, OSError) as e:
         die(str(e))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("vertcut: packet %s (%d variants, spread %s LU); key in %s"
-          % (args.outdir, len(variants), packet["spread_lu"], reelab.key_dir(args.outdir)))
+          % (args.outdir, len(variants), packet["spread_lu"], reel.key_dir(args.outdir)))
     print("vertcut: log the answer: python3 production/resolve_workflow.py review-log --dir PROJECT_DIR "
           "--project P-0000 --step edit --device phone --choice LETTER --key %s --question reel_option" % args.outdir)
 

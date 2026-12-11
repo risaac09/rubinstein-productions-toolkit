@@ -2,7 +2,7 @@
 
 **Status:** operational.
 
-Copy-paste checklists for the six lanes, from a fresh shell. The first two are the ones to run yourself; the other four are shorter. What each tool does is in [media-lane.md](media-lane.md).
+Copy-paste checklists for the six lanes, from a fresh shell. The first two are the ones to run yourself; the other four are shorter. What each tool does, in the order a job uses them, and what stays a hand step is in [the lane in one page](#the-lane-in-one-page) at the end.
 
 Every command in sections 1 to 5 was run in a clean shell (`env -i` with only `HOME` and `PATH`) against real media. The times and numbers under "A pass looks like" are from those runs on an M-series Mac. Section 6 is a hand checklist: a test checks its commands and flags against the tools' `--help`, and it has not been run end to end on real media.
 
@@ -355,3 +355,81 @@ $PY resolve_workflow.py review-log --dir "$W" --project P-0001 --step gate --dev
 | `reel-spans`: a FAIL row | A quoted phrase is not in the transcript, or the span is reversed | Read the hint, fix the quote, run again; the row is left out of the worksheet |
 | `vertcut cut`: exit 2 on the hook | The hook text fails `hooklint` (nine words, two lines of 16 characters, no em-dash or emoji) | Shorten it in the person's own words, or pass `--no-hook` |
 | `lutlab shot-match`: "frames do not show the same content" (exit 2, nothing written) | The two stills are not the same scene, framed alike (rank correlation under 0.8) | Crop both to the same chart or subject |
+
+## The lane in one page
+
+What each tool in `production/` does for stills and video, in the order a job
+uses them, and what is still a hand step. Every tool here runs offline on a
+Mac; most of the offline half also runs on Linux CI. Nothing here sends media
+anywhere. These refuse to write inside a git tree: every `rpstills` command
+that takes an output folder (`index`, `run`, `cluster`, `cull`, `crops`,
+`review`, `develop`, `finish`, `audit`, `absheet`), `lutlab`, and
+`rpresolve.interchange`, `wordsnap`, `shots`, `beats`, `roomtone`, `dxmetrics`
+and `duckplan`. Only `rpstills look`
+writes where it is told without checking, so give it an output path outside
+any repository; the iPad recipes refuse a path inside a git work tree.
+
+### The order of a job
+
+| Stage | Stills | Video | Sound |
+|---|---|---|---|
+| Ingest and check | `rpstills index`, `cluster`, `cull`, `review` | detect, shoot-table, [`tools/ipad-probe`](../tools/ipad-probe/README.md) on an iPad | audio-report |
+| Develop and balance | `rpstills develop`: RAW with a per-frame skin solve ([rpstills-develop.md](rpstills-develop.md)) | [`lutlab cst`](lutlab-cst.md): camera log to DaVinci Intermediate or Rec.709; [`lutlab balance`](lutlab-balance.md): per-shot exposure and white balance as a CDL; [`lutlab shot-match`](lutlab/README.md#shot-match) for a paired second camera | [`rpresolve.roomtone`](sound-assist.md): find room tone, loop a bed |
+| Look | `rpstills look` (a LUT for Resolve) | [`lutlab`](lutlab/README.md) looks, `lutlab pack` for an iPad | [`mixbuild`](#2-sound-a-dialogue-clip-mixed-and-checked): a mix spec, stems and a mix |
+| Cut | `rpstills crops`, `rpstills finish` ([rpstills-finish.md](rpstills-finish.md)) | cut manifest ([versions 1 and 2](manifest.md)), [`rpresolve.interchange`](interchange.md) to EDL, FCPXML or OTIO, [`wordsnap`, `shots`, `beats`](edit-assist.md), [`rpresolve.reel`](reel.md): a 9:16 reel cut on the beats | [`rpresolve.duckplan`](sound-assist.md): music ducked under speech |
+| Measure | [`rpstills audit`](rpstills-audit.md), report only | measure, perceive, [scene reads](scene-model.md#scene-reads-rpresolvescene), `lutlab lutstats` | [`rpresolve.dxmetrics`](sound-assist.md): before and after, with lag |
+| Review | `rpstills absheet`, `rpstills serve` | proxies through `rpstills serve` | loudness-matched excerpts |
+| Deliver | sRGB JPEGs with an embedded profile | deliver_check, qc | loudness fix in deliver_check |
+
+Two edit checks read a cut and write nothing. `python3 -m rpresolve.captionlint
+CAPTIONS` lints an .srt or TTML against 42 characters a line, two lines a cue,
+20 characters a second, gaps under two frames, overlaps and, where the file
+carries positions, 90% title safe; it prints qc's table with FAIL and WARN
+rows and exits 1 on a FAIL (`--set max_chars=16` for portrait). `python3 -m
+rpresolve.pacing --words W.json` (or `--manifest M`, the cut's spans laid in
+record time) reports words per minute, words per minute while speaking, the
+pause ratio and, with `--captions`, caption reading speed. Shot lengths are
+not repeated there: the rhythm report (VP-132) gives the average shot length
+with its median and spread, and `interchange --format edl` turns a manifest
+into the EDL it reads.
+
+`python3 -m rpresolve.besttake FOLDER` ranks the takes of one answer as a
+proposal: speech share, pauses, noise floor, clipping, loudness, and for
+video the in-camera cuts and the face share, with a one-line reason that only
+quotes the numbers. The formula is one table the user edits; it never picks.
+See [besttake.md](besttake.md).
+
+`python3 -m rpresolve.transcribe MEDIA --backend NAME` writes the Whisper JSON, SubRip and
+text these read, from mlx-whisper, whisper.cpp or a transcript made elsewhere; see
+[transcribe.md](transcribe.md).
+
+The review step is a loop between Claude Code and the person whose taste
+decides. It is written up in [media-review-loop.md](media-review-loop.md):
+one decision per message, a lettered sheet or a short excerpt per decision,
+an answer that is one letter or one line, and a log of answers outside the
+repository. The iPad route, with no Mac, is in [../docs/ipad-lane.md](../docs/ipad-lane.md).
+
+### What stays a hand step
+
+- The grade of record and the final render: DaVinci Resolve, with the Resolve
+  MCP server's additive writes and its final-approval gate.
+- Listening. Every sound tool reports numbers; none of them is an ear check.
+  The person decides on loudness-matched excerpts.
+- Taste targets. Stills skin is per person: `rpstills develop` neutralises on a white or grey reference below the face and sets exposure on the cheek, and leaves hue to the complexion (`stills-looks/portrait-neutral-v1.json`). `rpstills audit` checks a set's consistency and its neutrals against working defaults, not a fixed hue.
+- Retouch scope. `finish` retouches only the frames it is told to, and logs
+  what it changed.
+- Imports on another device. EDL, FCPXML and OTIO files and the iPad LUT pack
+  are written and checked here; whether a given Resolve build imports them is
+  an acceptance step on that device ([interchange.md](interchange.md),
+  [lutlab-cst.md](lutlab-cst.md)).
+
+### Known gaps
+
+- `lutlab balance` needs a face (Vision, macOS) or a `--face` box, and a neutral; a clip with
+  neither is refused. `lutlab shot-match` takes two stills of the same content at the same framing,
+  not two clips, and refuses an unpaired pair.
+- Beats are validated on synthetic loops only; shots' dissolve pass is new and
+  untested on real footage.
+- `mixbuild` is the home for the dialogue chain; `duckplan` and `dxmetrics` feed it.
+- A third-party RAW engine (LightCraft) is an opt-in backend behind an
+  environment variable; Apple's engine stays the default.

@@ -20,9 +20,9 @@ Usage:
 
 Commands: each is one module, rpresolve/cmd_<name>.py, whose docstring says what
 it does; from production/ it also runs alone as python3 -m rpresolve.cmd_<name>.
-rpresolve/cli.py holds the parser and says how to add a command. Four commands
-read Resolve (Resolve Studio must be running; nothing is changed): list-projects,
-list-timelines, list-render-formats and info. Every other one never connects.
+rpresolve/cli.py holds the parser and says how to add a command. Two commands
+read Resolve (Resolve Studio must be running; nothing is changed): list-timelines
+and info. Every other one never connects.
 
 Retired: the commands that wrote to Resolve. Running one exits 2 and says what
 to use instead: the MCP tool, or what to do by hand in Resolve when no tool does

@@ -1,1 +1,0 @@
-footage_index gate: only exclusions, copies, another colour state and the frame rules (dark, blown, mostly black) reject a shot. The four rules judged against the shoot's own spread (soft, motion, keeper, sideways) now flag a shot and lower its rank; they passed about a third of every shoot before. narrate find judges each camera against its own shots.

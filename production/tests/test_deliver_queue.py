@@ -391,6 +391,15 @@ class TestClientPrefixWarning(Base):
 
 
 class TestRefusals(Base):
+    def test_a_codec_or_format_resolve_does_not_offer_names_what_it_does(self):
+        # The refusal names the choices, so no separate listing command is needed.
+        dest = {"name": "x", "format": "mp4", "codec": "DNxHR"}
+        r = render.queue_destination_job(self.project, dest, [])
+        self.assertIn("Resolve offers H264, H265. Nothing was queued.", r["error"])
+        r = render.queue_destination_job(self.project, {**dest, "format": "avi"}, [])
+        self.assertIn("Resolve offers mov (QuickTime), mp4 (MP4). Nothing was queued.", r["error"])
+        self.assertEqual((r["job_id"], self.project.jobs, rf.mutating_calls()), (None, [], []))
+
     def test_a_timeline_of_another_shape_is_refused(self):
         cases = (("linkedin_9x16", "Clip [auto]", "portrait"),    # 3840x2160, the project's
                  ("linkedin_1x1", "Clip [auto]", "square"),

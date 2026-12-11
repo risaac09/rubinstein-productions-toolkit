@@ -53,7 +53,10 @@ def queue_destination_job(project, dest, steps):
     out["codec"] = {"requested": dest["codec"], "used": codec_name, "description": desc,
                     "matched": matched}
     if not codec_name:
-        out["error"] = f"No codecs available for format '{dest['format']}'."
+        formats = sorted((ext, name) for name, ext in (project.GetRenderFormats() or {}).items())
+        offered = ", ".join(f"{ext} ({name})" for ext, name in formats) or "none"
+        out["error"] = (f"No codecs available for format '{dest['format']}'; Resolve offers "
+                        f"{offered}. Nothing was queued.")
         return out
     if not matched:
         out["error"] = (f"codec '{dest['codec']}' (or a fallback: "

@@ -316,6 +316,8 @@ re-targets the input encoding, for a stills Hald fed a flat sRGB render;
 
 ## How decompose fits
 
+**Frozen since 2026-12-10.** Fitting (`decompose` and `fit-pairs`) gets no new work until a real project uses it. It keeps working as written and keeps its tests.
+
 The tone curve is fitted on the LUT's neutral axis (R = G = B), against output
 luminance, so a tint stays out of the curve and shows up in `split_tone`.
 The colour numbers are fitted where real scenes have colours: an even OKLab
@@ -333,6 +335,8 @@ Density is how much darker a colour lands than a grey of the same input
 luminance, against the same gap before the look.
 
 ## fit-pairs
+
+**Frozen since 2026-12-10**, with `decompose` (see above).
 
 RAW + JPEG: darktable-cli develops the RAW with `workflow=none` (no filmic or
 sigmoid), legacy chromatic adaptation, camera white balance, out as 16-bit
