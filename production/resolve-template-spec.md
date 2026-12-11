@@ -43,11 +43,53 @@ Capture settings for each camera are in the [capture standard](capture-standard.
 
 `detect` marks the GH5's V-Log L gamut as unverified and gives that row medium confidence; a clip it cannot pin goes to the Review bin with an empty tag, and a person sets it. Of these names, only `Panasonic V-Gamut/V-Log` has been written through the API and read back; the others are Resolve's own auto-tag strings (see `rpresolve/detect.py`).
 
+A clip from an external recorder carries the recorder's own colour tags. An Atomos Ninja V writes `AtomosHdrGamma` and `AtomosHdrGamut` from its input setting, not from the camera, so a V-Log signal recorded with the Ninja set to Rec.709 reads as Rec.709. `detect` trusts that tag and pins the clip as Rec.709 Gamma 2.4 with high confidence (open in the toolkit, 2026-12-11). Look at the picture before trusting the tag: V-Log has no black below about 0.13 and no white above about 0.8. Set the right space with `retag_input_space`, or by hand in the Media page (Input Color Space, Panasonic, V-Gamut/V-Log).
+
 ### The look
 
-The shared look is one of lutlab's six, from its `[RCM]` set, baked at 65 points (`lutlab looks BASE/params.json --camera rcm --size 65`). An `[RCM]` look reads DaVinci Intermediate and writes the finished picture back in DaVinci Intermediate, and Resolve's output transform turns that into Rec.709 Gamma 2.4. One file serves every camera in the table. Measured on an S5II V-Log clip, the Rec.709 render lands 0.79 (Neutral) and 0.82 (Print Teal) median Delta E from the camera look, and on a Pyxis BRAW clip 0.95; the numbers and their method are in [lutlab's README](lutlab/README.md).
+Since 2026-12-11 the PowerGrades below are the grade of record, and an `[RCM]` look is an option, not the default. The shared look is one of lutlab's six, from its `[RCM]` set, baked at 65 points (`lutlab looks BASE/params.json --camera rcm --size 65`). An `[RCM]` look reads DaVinci Intermediate and writes the finished picture back in DaVinci Intermediate, and Resolve's output transform turns that into Rec.709 Gamma 2.4. One file serves every camera in the table. Measured on an S5II V-Log clip, the Rec.709 render lands 0.79 (Neutral) and 0.82 (Print Teal) median Delta E from the camera look, and on a Pyxis BRAW clip 0.95; the numbers and their method are in [lutlab's README](lutlab/README.md).
 
 `apply_grade` puts the look on a node of an `[auto]` timeline's items. The scripting API cannot make nodes, so the node has to exist on each clip before the apply.
+
+### PowerGrades: the grade of record
+
+*Decided 2026-12-11.* Grade a piece in three steps. Find what each clip came in as. Apply the PowerGrade for that footage type. Correct each shot with the tools inside the PowerGrade, on its own nodes, and add no default look on top.
+
+| Footage | PowerGrade | Nodes |
+|---|---|---|
+| V-Log (S5II, GH7, GH5) | Low Contrast Accurate RCM 1.4.1 | 15 |
+| Everything else | Universal DWG Correction 1.2.1 | 10 |
+
+`apply_grade` writes the PowerGrade's `.drx` onto each item of an `[auto]` timeline and reads back the node count and labels. The Universal grade has not yet been run on a real piece through this route.
+
+**The wrap.** The Low Contrast grade was built in a project that was not colour managed, so its nodes expect V-Log at the input and give Rec.709 at the output. Version 1.4.1 puts its 13 nodes between two Color Space Transform nodes, so it runs unchanged on a DaVinci Wide Gamut timeline:
+
+| # | Label | Job |
+|---|---|---|
+| 1 | `RCM back to V-Log` | CST, timeline space to V-Gamut/V-Log |
+| 2 | `709 w/ Neutral LUT` | The camera LUT to Rec.709, with a small lift, gamma, gain and offset |
+| 3 | `CST IN` | Into the grading space |
+| 4 | `EXP` | Exposure |
+| 5 | `WB` | White balance |
+| 6 | `CON` | Contrast |
+| 7 | `HSV SAT` | Saturation |
+| 8 to 12 | (unlabelled), mixer | Parallel nodes and their Parallel Mixer |
+| 13 | `CST OUT` | Out of the grading space |
+| 14 | `LUT` | The film look LUT, keyed |
+| 15 | `709 back to RCM` | CST, Rec.709 back to the timeline space |
+
+Every OOTF box on both wrap nodes stays off. Measured 2026-12-11: with Apply Inverse OOTF on at the end node, the picture came out about 8% lighter than the same grade in its original project; with it off, the wrap returned the original grade exactly.
+
+**Where the correction nodes work.** Nodes 4 to 7 grade the camera LUT's Rec.709 picture after `CST IN`, not scene light. An offset on the `WB` node acts as a gain in scene light, the same at every level. Measured on a V-Log shot by matching pixels between two exported frames: +0.03 on all three channels moved the picture by 0.50 to 0.53 of a stop at every V-Log code from 0.32 to 0.59. In scene DaVinci Intermediate the same offset would move it 0.41 of a stop. So about 0.059 of offset is one stop on these nodes, and a blue offset of 0.20 is more than three stops of blue.
+
+**White balance by script.** `cdl_apply` writes node 5's offset and reads it back. Measure the shot first on an exported frame, never by eye on the viewer:
+
+1. Export a frame of each shot with `export_frame` after `apply_grade`.
+2. Find a neutral in it: bright whites (Y above 0.55, below clip, chroma under 0.08), with blue sky and dry grass left out. A shot with fewer than 40 such pixels, or whose only white sits near clip, keeps an offset of zero.
+3. Solve red and blue offsets that bring those pixels onto green, green held at zero. Cap each at ±0.02 (about a third of a stop).
+4. Export again and measure the same pixels.
+
+On these nodes an offset on one channel moves that channel's output about 2.9 times the offset (at output level 0.6). An equal offset on all three channels moves it only about 2.0 times, because the look after the node adds saturation to any colour change. Solving with the all-channel figure overshot by about half on the first pass and turned warm whites blue. Fitting the one-channel response from that first pass, then solving again, brought every white within 0.006 of neutral (median 0.002), from as much as 0.044 before. Plan two passes.
 
 ### Node structure (per clip)
 
@@ -76,7 +118,7 @@ Everything works in DaVinci Intermediate on every camera, which is what makes ma
 **What a script may write.** Two things only. `apply_grade` puts a LUT on one node you name; pass `lut.node` 8 for the look, because its default is node 1, which is `NR`, and it does not check the label. The clip needs the node before the apply, and the apply needs `overwrite` true: a clip that carries the template is never a default graph, so without it every item is refused. A match step may also write `WB` through `SetCDL`, but that write does not exist yet and waits on the first spike below. Never `CON`, the other corrective nodes or the tail.
 
 **Open spikes.** None of these four is confirmed. Each needs a run against a sandbox project before a template relies on it, and until then the hand route above is the only one.
-- **SetCDL: unconfirmed.** `TimelineItem.SetCDL` (slope, offset, power, saturation on one node) is in the Resolve API but has not been exercised here. Whether it writes to `WB` of a template applied by `.drx`, reads back, and survives `DuplicateTimeline` is not known.
+- **SetCDL: confirmed 2026-12-11, except duplication.** `cdl_apply` set node 5 (`WB`) on 45 items of a timeline graded by `.drx`, read each back exactly, and found no other item's grade changed. Whether a CDL survives `DuplicateTimeline` is still not known. `cdl_apply` treats a value within 0.001 of the node's current one as already set and skips it.
 - **A compound node in a .drx: unconfirmed.** A `.drx` read-back has covered node labels and LUTs, not compound structure, Key Output Gain or a node's composite mode (Luminosity, Screen, Hardlight). Until it passes, the strength control and the `CON` composite mode are hand-built only.
 - **Tetrahedral read-back: unconfirmed.** Tetrahedral 3D LUT interpolation is the intended project setting (less banding than trilinear). Whether the API can read it back, and so whether `resolve_status` could report it, is not known.
 - **Mid-grey hold: unconfirmed.** Export a still of a gray ramp with `CON` enabled and again disabled (`ExportCurrentFrameAsStill`, no render). The 18% band must not move by more than 0.005 in code value. Not yet measured with a built `CON` node.
@@ -91,7 +133,7 @@ A project left at DaVinci YRGB, not colour managed, uses the old node-1 design: 
 
 ### Dated open points
 
-- **The Low Contrast PowerGrade (open, 2026-10-16).** It was built for the old chain, where it saw Rec.709 after the node-1 LUT. In the managed pipeline its node sees DaVinci Intermediate, so it is not part of the pipeline of record until someone rebuilds it in the timeline space or checks it there. Until then the `[RCM]` looks are the shared look.
+- **The Low Contrast PowerGrade (closed, 2026-12-11).** It was built for the old chain, where it saw Rec.709 after the node-1 LUT. Version 1.4.1 wraps it in two Color Space Transform nodes and is now the grade of record for V-Log (see [PowerGrades](#powergrades-the-grade-of-record)).
 - **The bins list in `resolve-config.json` (closed, 2026-10-17).** Its Source bin lists iPhone, GH7, GH5, S5II, Pyxis and Audio, mirrored in `rpresolve/config.py`. Ingest names each camera bin from the camera column `detect` reports, so the list is a default and not a limit.
 - **GH5 against GH7 (open, 2026-10-16).** No base correction for the GH5 until a side-by-side of both cameras on one scene, through this pipeline, shows a need. That test closes it either way.
 
@@ -1260,4 +1302,4 @@ a one-line note here saying when.
 
 ---
 
-*Document revision 1.10, 2026-10-16: the final-approval gate's open points settled. Document revision 1.9, 2026-10-16: the Colour Pipeline of Record replaces Camera Sources & Color Pipeline (Resolve Color Management v2 with a DaVinci Wide Gamut timeline and lutlab's `[RCM]` looks; node-1 camera LUTs kept as the alternative for a project that is not colour managed), and two Open Questions closed. Document revision 1.8, 2026-10-16: the final-approval gate before the loop and two workflow steps, approval and manifest. Document revision 1.7, 2026-10-07: the Export Presets table and the four legacy render presets removed, so `queue_render` queues for a delivery destination and nothing else. Document revision 1.6, 2026-10-07: the write commands of `resolve_workflow.py` retired, so the MCP server is the only code that writes to Resolve (Phase C section, the loop, sync and trim review now name the MCP tools; the script keeps its read-only and offline commands). Document revision 1.5, 2026-09-29: sync (dual-system sound measured by FFT cross-correlation with drift and confidence, stacked on an `[auto]` timeline with every placement read back; AutoSyncAudio only on clips the run imported, checked against the measurement) and trim review (a proposals TSV and markers, nothing deleted; its kill criterion). Document revision 1.4, 2026-09-29: captions (auto captions by frame shape, Resolve's TTML sidecar to a zero-based .srt, the check's cue-time rule), the loop with the loudness fix as its standard last step, the Gamma 2.4 transfer tag read from a real render. Document revision 1.3, 2026-09-29: the Deliver section (destinations, names, queue, check, loudness fix). Document revision 1.2, 2026-08-17: Phase C automation shipped and audited; coverage table above reflects what's actually implemented vs. not scriptable. This is the revision of this document. The repository's own version is in `CHANGELOG.md`.*
+*Document revision 1.11, 2026-12-11: PowerGrades per footage type become the grade of record (the Low Contrast grade in its colour-managed wrap, its OOTF setting, where its correction nodes work, white balance by script in two passes), SetCDL confirmed, and a note on recorder tags. Document revision 1.10, 2026-10-16: the final-approval gate's open points settled. Document revision 1.9, 2026-10-16: the Colour Pipeline of Record replaces Camera Sources & Color Pipeline (Resolve Color Management v2 with a DaVinci Wide Gamut timeline and lutlab's `[RCM]` looks; node-1 camera LUTs kept as the alternative for a project that is not colour managed), and two Open Questions closed. Document revision 1.8, 2026-10-16: the final-approval gate before the loop and two workflow steps, approval and manifest. Document revision 1.7, 2026-10-07: the Export Presets table and the four legacy render presets removed, so `queue_render` queues for a delivery destination and nothing else. Document revision 1.6, 2026-10-07: the write commands of `resolve_workflow.py` retired, so the MCP server is the only code that writes to Resolve (Phase C section, the loop, sync and trim review now name the MCP tools; the script keeps its read-only and offline commands). Document revision 1.5, 2026-09-29: sync (dual-system sound measured by FFT cross-correlation with drift and confidence, stacked on an `[auto]` timeline with every placement read back; AutoSyncAudio only on clips the run imported, checked against the measurement) and trim review (a proposals TSV and markers, nothing deleted; its kill criterion). Document revision 1.4, 2026-09-29: captions (auto captions by frame shape, Resolve's TTML sidecar to a zero-based .srt, the check's cue-time rule), the loop with the loudness fix as its standard last step, the Gamma 2.4 transfer tag read from a real render. Document revision 1.3, 2026-09-29: the Deliver section (destinations, names, queue, check, loudness fix). Document revision 1.2, 2026-08-17: Phase C automation shipped and audited; coverage table above reflects what's actually implemented vs. not scriptable. This is the revision of this document. The repository's own version is in `CHANGELOG.md`.*
