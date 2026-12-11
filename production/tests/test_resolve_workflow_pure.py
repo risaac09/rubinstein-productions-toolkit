@@ -180,7 +180,7 @@ class TestSurveyCommand(unittest.TestCase):
 # The commands are the modules rpresolve/cmd_*.py; a new one is picked up with no edit here.
 KEPT = [m.NAME for m in cli.commands()]
 # The commands at VP-152. A lost module fails this floor; a new command does not touch it.
-FLOOR = {"list-projects", "list-timelines", "list-render-formats", "info", "survey", "detect",
+FLOOR = {"list-timelines", "info", "survey", "detect",
          "shoot-table", "measure", "perceive", "pipeline-proof", "manifest", "endcheck", "selects",
          "reframe-plan", "tilt-fixture", "tilt-check", "deliver-check", "qc", "overlay-check",
          "deliver-captions", "deliver-fix-loudness", "deliver-manifest", "sync-measure",
@@ -188,7 +188,7 @@ FLOOR = {"list-projects", "list-timelines", "list-render-formats", "info", "surv
 RETIRED_COMMANDS = ["new-project", "import-media", "build-timeline", "add-subtitles",
                     "auto-subtitle", "render", "render-all", "clear-queue", "apply-lut",
                     "apply-drx", "open-page", "export-project", "ingest", "cut", "deliver-queue",
-                    "captions", "sync"]
+                    "captions", "sync", "list-projects", "list-render-formats"]
 
 
 def run_main(*argv, module=None):
@@ -344,8 +344,8 @@ class TestCommandModules(unittest.TestCase):
         reach = {m.NAME for m in cli.commands()
                  if re.search(r"get_resolve|rpapi\.connect|\.connect\(",
                               Path(m.__file__).read_text(encoding="utf-8"))}
-        self.assertEqual(reach, {"list-projects", "list-timelines", "list-render-formats", "info",
-                                 "audio-state", "contract-probe", "fusion-dump"})
+        self.assertEqual(reach, {"list-timelines", "info", "audio-state", "contract-probe",
+                                 "fusion-dump"})
 
     def test_a_module_runs_alone_with_python_m(self):
         # The __main__ block is the same in every module (checked above); one run proves it.

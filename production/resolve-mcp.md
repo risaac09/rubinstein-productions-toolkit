@@ -394,8 +394,7 @@ at import, so a new command adds its module and its tests and edits no shared
 file, this one included (`rpresolve/cli.py` says how).
 
 - Read Resolve and change nothing (Resolve Studio must be running):
-  `list-projects`, `list-timelines`, `list-render-formats`, `info`, `audio-state` and
-  `fusion-dump export`.
+  `list-timelines`, `info`, `audio-state` and `fusion-dump export`.
 - Every other command never connects to Resolve, except `fusion-dump export` below.
 
 `fusion-dump` checks a Fusion node tree by a second route. `export` calls

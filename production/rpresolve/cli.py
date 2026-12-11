@@ -60,6 +60,9 @@ RETIRED = {
     "deliver-queue": "use the MCP queue_render tool with a destination",
     "captions": "use the MCP create_captions tool",
     "sync": "use the MCP sync tool",
+    "list-projects": "use the MCP resolve_status tool; it names the open project",
+    "list-render-formats": "use the MCP queue_render tool; a format or codec Resolve does not "
+                           "offer is refused with the list of those it does",
 }
 BY_HAND = frozenset({"new-project", "build-timeline", "clear-queue", "open-page",
                      "export-project"})
@@ -73,9 +76,6 @@ DESCRIPTION = ("Read-only and offline commands for DaVinci Resolve work. This sc
                "the only write path, and a retired command says what to use instead.")
 EPILOG = """
 Examples:
-  # List available render codecs (use this to fix a destination's codec in resolve-config.json)
-  python3 resolve_workflow.py list-render-formats
-
   # Show project info
   python3 resolve_workflow.py info
 
