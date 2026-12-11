@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -650,6 +650,31 @@ def export_frame(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("export_frame", args, run, ctx)
+
+
+def save_powergrade(args, ctx):
+    _require_sha(args)
+    out_dir = _abs(args["out_dir"], "out_dir")
+
+    def run():
+        r = powergrade.save_powergrade(
+            ctx.session.get(), args["project"], args["timeline"], args["item"], args["name"],
+            args["album"], out_dir, track=args["track"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), expect_sha=args.get("plan_sha"))
+        r["policy_warnings"] = r.pop("warnings")
+        where = f"#{r['item']['index']} {r['item']['name']} as PowerGrade '{r['name']}'"
+        if r["dry_run"]:
+            r["summary"] = (f"would save {where} in '{r['album']}' "
+                            f"({r['manifest']['num_nodes']} node(s)) and export its .drx to "
+                            f"{out_dir}" + _how(r))
+        elif r["ok"]:
+            r["summary"] = f"saved {where}: {r['detail']}" + _ui(r)
+        else:
+            r["summary"] = f"FAILED to save {where}: {r['detail']}" + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("save_powergrade", args, run, ctx)
 
 
 def stabilize(args, ctx):
@@ -2095,6 +2120,40 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))
+    registry.add(Tool(
+        "save_powergrade",
+        "Save the grade of one video item as a PowerGrade: make the timeline current, open "
+        "the Color page, put the playhead on the item, and, only when the item is the one "
+        "clip selected on its timeline (GrabStill takes the selected clip and the API cannot "
+        "select one, T49: a person clicks it on screen; the dry run warns), grab a still into the PowerGrade album named album (made when missing), "
+        "label it name, export it to out_dir as <name>_<still number>.drx, and write "
+        "<name>_<still number>.json beside it, the {num_nodes, labels, enabled} manifest "
+        "apply_grade reads the .drx back against. Refused: an item with a default graph, a "
+        "still with that label already in the album, a file in out_dir starting <name>_, an "
+        "out_dir in a git tree or iCloud. ExportStills writes only while the Gallery panel is "
+        "open on the Color page, which no call can open: when it fails, the still stays in the "
+        "album and the result says so (no tool here deletes). A PowerGrade album is shared by every project, so no "
+        "snapshot is taken; the write only adds, and the dry run warns. The page, current "
+        "timeline, current album and the timeline's playhead are put back. The API cannot "
+        "add a node or set a Color Space Transform: build the grade first. Dry run first; "
+        "the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1},
+            "item": {"type": "integer", "minimum": 1,
+                     "description": "Raw track position (timeline_items index)."},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The PowerGrade's label, also the file prefix."},
+            "album": {"type": "string", "minLength": 1,
+                      "description": "The PowerGrade album, by exact name."},
+            "out_dir": {"type": "string", "minLength": 1,
+                        "description": "An existing absolute folder for the .drx and manifest."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "item", "name", "album", "out_dir"],
+         "additionalProperties": False},
+        save_powergrade, title="Save a grade as a PowerGrade", annotations=WRITE))
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "

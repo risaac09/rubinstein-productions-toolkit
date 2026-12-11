@@ -58,9 +58,9 @@ they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 60 tools: 5 reads, 27 offline tools
+tool must name that project. There are 61 tools: 5 reads, 27 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, and `sheets` writes contact sheets to a local folder) and 28
+record, and `sheets` writes contact sheets to a local folder) and 29
 writes.
 
 | Tool | Kind | What it does |
@@ -124,6 +124,7 @@ writes.
 | `copy_grade` | write, changes an item | Copy one item's grade (`source`) onto other items of its track (`targets`) with `TimelineItem.CopyGrades`, which copies the current node stack layer and replaces each target's graph; each target is read back against the source (graph and every node's CDL). More: [tool notes](resolve-traps.md#copy_grade). |
 | `color_versions` | write, changes an item | One `action` on named items of one track, each read back: `add_version` (a local grade version `name`), `load_version` (make the local version `name` current), `select_take` (take `take`, from 1, of a take selector) or `assign_group` (the project's existing colour group `group`; make a group in Resolve). More: [tool notes](resolve-traps.md#color_versions). |
 | `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. More: [tool notes](resolve-traps.md#export_frame). |
+| `save_powergrade` | write | The grade of one video item saved as a PowerGrade. More: [tool notes](resolve-traps.md#save_powergrade). |
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
 
 **Frozen since 2026-12-10:** `vertical_apply`, `apply_effect` and `perceive` here, lutlab's fitting (`decompose` and `fit-pairs`, [lutlab/README.md](lutlab/README.md#how-decompose-fits)) and `decon` ([edit-assist.md](edit-assist.md#decon)). No new work on them until a real project uses them; they keep working as written and keep their tests.
