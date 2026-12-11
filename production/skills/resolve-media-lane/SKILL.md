@@ -23,7 +23,7 @@ Per title:
 6. Should it stick to a surface (Tracker or Planar Tracker)?
 7. Does it have a motion spec that passes `python3 -m rpresolve.motionlint SPEC.json`?
 
-A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-mcp.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade or comp built once on screen is saved as a `.drx`, `.comp` or `.setting` and reapplied by API (`resolve-traps.md`, T19, T45, T46): a `.drx` with a tracked window goes in mode 1 or 2, and a Magic Mask never travels, so draw it again per clip.
+A "no" with a reason is a full answer; a missing answer fails the check. The scripting API creates no colour-page node, window or qualifier (`resolve-traps.md`, "Things that cost time to find"), and Magic Mask needs strokes drawn on screen (`resolve-traps.md`, T21 and T35), so every "yes" is a screen step: write it as a `ui_steps` entry in the manifest (`edit-methods.md`) and do it by computer use, one batch at a time, with a read-back (`describe_grade`, or a frame at full size). A grade or comp built once on screen is saved as a `.drx`, `.comp` or `.setting` and reapplied by API (`resolve-traps.md`, T19, T45, T46): a `.drx` with a tracked window goes in mode 1 or 2, and a Magic Mask never travels, so draw it again per clip.
 
 ## Route the task
 
