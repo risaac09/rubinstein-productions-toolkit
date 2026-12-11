@@ -702,7 +702,7 @@ version, keeps the subject's whole head. The rules, in `rpresolve/reframe.py`:
   another shape is refused, and stills are never removed.
 - **Zoom never goes below fill** unless `allow_bars` is set.
 - **Scene reads, off by default.** With `scene` (CLI `--scene`) each sampled
-  frame also gets the scene reads of [scene-cli.md](scene-cli.md): saliency,
+  frame also gets [the scene reads](scene-model.md#scene-reads-rpresolvescene): saliency,
   sharpness and frame-to-frame motion. Depth is not used (no model is
   compiled; it stays `null`). Where a face is found its rule stands; the
   saliency centre only breaks a tie between faces of like size (the review

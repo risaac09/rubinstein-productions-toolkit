@@ -2,7 +2,7 @@
 scene-light: the light block of the per-shot scene model, one per shot. Each
 shot is a video or still (measured here, as `measure` does) or a measure
 report saved with `measure --json`. Prints one line per shot; --json writes
-[{file, light, taste, review}] for the scene model. See production/scene-light.md.
+[{file, light, taste, review}] for the scene model. See production/scene-model.md, "Light".
 """
 
 import json
