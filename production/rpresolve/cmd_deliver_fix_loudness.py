@@ -28,7 +28,7 @@ def run(args):
     <stem>.loudfix<ext>, then check it. --replace swaps it in only after
     the check passes, moving the original to ~/.Trash. Exit 0 the fixed
     file passes, 1 it does not (or the fix failed), 2 ffmpeg missing."""
-    from rpresolve import deliver, delivercheck as dc, peakfix
+    from rpresolve import deliver, delivercheck as dc
     try:
         dest = deliver.destination(cli.deliver_config(args), args.dest)
         size = cli.size(args.size) if args.size else None
@@ -38,7 +38,7 @@ def run(args):
             if args.replace:
                 raise dc.CheckError("--replace is for a loudness fix; the peak-only fix "
                                     "never replaces the original.")
-            return _peak(peakfix.fix_peak(args.file, dest, fps=args.fps, size=size), args, dc)
+            return _peak(dc.fix_peak(args.file, dest, fps=args.fps, size=size), args, dc)
         r = dc.fix_loudness(args.file, dest, replace=args.replace, fps=args.fps, size=size)
     except dc.ToolMissing as e:
         print(f"ERROR: {e}", file=sys.stderr)

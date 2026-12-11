@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rpresolve import delivercheck as dc, peakfix  # noqa: E402
+from rpresolve import delivercheck as dc  # noqa: E402
 from test_delivercheck import needs_ffmpeg, statuses, tiny  # noqa: E402
 from test_deliver_check_peak_clipping import SR  # noqa: E402
 from test_delivercheck import TAGS  # noqa: E402
@@ -70,7 +70,7 @@ class TestPeakFix(unittest.TestCase):
     def test_a_master_over_the_ceiling_gets_a_passing_copy(self):
         self.assertEqual(self.peak_row(self.hot)["status"], dc.FAIL)
         before, v = sha(self.hot), self.vhash(self.hot)
-        r = peakfix.fix_peak(self.hot, self.dest)
+        r = dc.fix_peak(self.hot, self.dest)
         self.assertEqual(r["status"], "pass", dc.format_report(r["check"]))
         self.assertEqual(r["fixed"], os.path.join(self.dir, NAME[:-4] + ".loudfix.mov"))
         self.assertLess(r["gain_db"], 0)
@@ -79,17 +79,17 @@ class TestPeakFix(unittest.TestCase):
         self.assertEqual(self.vhash(r["fixed"]), v)
         self.assertEqual(sha(self.hot), before)
         with self.assertRaisesRegex(dc.CheckError, "already exists"):
-            peakfix.fix_peak(self.hot, self.dest)
+            dc.fix_peak(self.hot, self.dest)
 
     def test_a_master_under_the_ceiling_writes_nothing(self):
         quiet = make_master(os.path.join(self.dir, "q.mov"), "0.5*sin(2*PI*997*t)")
-        r = peakfix.fix_peak(quiet, self.dest)
+        r = dc.fix_peak(quiet, self.dest)
         self.assertTrue(r["nothing_to_fix"])
         self.assertIsNone(r["fixed"])
         self.assertEqual(sorted(os.listdir(self.dir)), sorted([NAME, "q.mov"]))
 
     def test_dry_run_measures_and_writes_nothing(self):
-        r = peakfix.fix_peak(self.hot, self.dest, dry_run=True)
+        r = dc.fix_peak(self.hot, self.dest, dry_run=True)
         self.assertTrue(r["dry_run"])
         self.assertLess(r["gain_db"], 0)
         self.assertFalse(os.path.exists(r["fixed"]))
@@ -104,19 +104,19 @@ class TestPeakFix(unittest.TestCase):
 
     def test_a_second_audio_stream_is_named_as_left_alone(self):
         two = self.two_audio("0.1*sin(2*PI*440*t)")
-        r = peakfix.fix_peak(two, self.dest, dry_run=True)
+        r = dc.fix_peak(two, self.dest, dry_run=True)
         self.assertTrue(any("2 audio streams" in w for w in r["warnings"]))
 
     def test_a_second_audio_stream_over_the_ceiling_fails_closed_and_writes_nothing(self):
         two = self.two_audio("0.99*sin(2*PI*440*t)")
         with self.assertRaisesRegex(dc.CheckError, "audio stream 2"):
-            peakfix.fix_peak(two, self.dest)
+            dc.fix_peak(two, self.dest)
         self.assertFalse(os.path.exists(dc.fixed_path(two)))
 
     def test_a_peak_equal_to_the_ceiling_at_the_meters_rounding_is_still_lowered(self):
         near = make_master(os.path.join(self.dir, "Client_near_master.mov"),
                            "0.84528*sin(2*PI*997*t)")  # true peak -1.459, printed -1.5
-        r = peakfix.fix_peak(near, self.dest)
+        r = dc.fix_peak(near, self.dest)
         self.assertFalse(r.get("nothing_to_fix"))
         self.assertLess(dc.measure_loudness(r["fixed"])["true_peak_dbtp"], -1.5)
         self.assertEqual(r["status"], "pass")
@@ -130,7 +130,7 @@ class TestPeakFix(unittest.TestCase):
         subprocess.run([dc.FFMPEG, "-v", "error", "-y", "-i", self.hot, "-f", "ffmetadata", "-i", meta,
                         "-map", "0", "-map_chapters", "1", "-c", "copy", chap],
                        stdin=subprocess.DEVNULL, check=True)
-        r = peakfix.fix_peak(chap, self.dest)
+        r = dc.fix_peak(chap, self.dest)
         self.assertEqual(r["status"], "pass")
         self.assertTrue(any("data streams" in w for w in r["warnings"]))
         chapters = json.loads(subprocess.run(
@@ -141,7 +141,7 @@ class TestPeakFix(unittest.TestCase):
     def test_a_null_ceiling_is_a_clear_error(self):
         dest = dict(self.dest, loudness={"integrated_lufs": None, "true_peak_max_dbtp": None})
         with self.assertRaisesRegex(dc.CheckError, "true_peak_max_dbtp must be a number"):
-            peakfix.fix_peak(self.hot, dest)
+            dc.fix_peak(self.hot, dest)
 
     def over_once(self, times):
         """measure_loudness, except the first `times` reads of the written copy say -0.7 dBTP:
@@ -160,7 +160,7 @@ class TestPeakFix(unittest.TestCase):
     def test_a_copy_that_lands_over_the_ceiling_gets_one_second_pass_from_the_original(self):
         before = sha(self.hot)
         with self.over_once(1):
-            r = peakfix.fix_peak(self.hot, self.dest)
+            r = dc.fix_peak(self.hot, self.dest)
         self.assertEqual(r["status"], "pass")
         self.assertLessEqual(r["gain_db"], -1.7)  # the first -0.75 plus the 0.85 overshoot and the margin
         self.assertTrue(any("second pass" in w for w in r["warnings"]))
@@ -170,15 +170,15 @@ class TestPeakFix(unittest.TestCase):
         before = sha(self.hot)
         with self.over_once(2):
             with self.assertRaisesRegex(dc.CheckError, "copy was removed"):
-                peakfix.fix_peak(self.hot, self.dest)
+                dc.fix_peak(self.hot, self.dest)
         self.assertFalse(os.path.exists(dc.fixed_path(self.hot)))
         self.assertEqual(sha(self.hot), before)  # and a rerun is not refused
-        self.assertEqual(peakfix.fix_peak(self.hot, self.dest)["status"], "pass")
+        self.assertEqual(dc.fix_peak(self.hot, self.dest)["status"], "pass")
 
     def test_an_error_after_the_copy_is_written_removes_the_copy(self):
         with mock.patch.object(dc, "video_hash", side_effect=dc.CheckError("boom")):
             with self.assertRaisesRegex(dc.CheckError, "boom.*removed"):
-                peakfix.fix_peak(self.hot, self.dest)
+                dc.fix_peak(self.hot, self.dest)
         self.assertFalse(os.path.exists(dc.fixed_path(self.hot)))
 
     def test_a_resampled_rate_is_named(self):
@@ -187,12 +187,12 @@ class TestPeakFix(unittest.TestCase):
                         "-f", "lavfi", "-i", "aevalsrc=0.9*sin(2*PI*997*t):c=stereo:s=44100:d=3",
                         "-c:v", "prores_ks", "-vf", TAGS["bt709"], "-c:a", "pcm_s24le", "-shortest", odd],
                        stdin=subprocess.DEVNULL, check=True)
-        r = peakfix.fix_peak(odd, self.dest)
+        r = dc.fix_peak(odd, self.dest)
         self.assertTrue(any("resampled from 44100" in w for w in r["warnings"]))
 
     def test_a_destination_with_a_target_is_not_this_fix(self):
         with self.assertRaisesRegex(dc.CheckError, "has a loudness target"):
-            peakfix.fix_peak(self.hot, tiny("youtube_16x9"))
+            dc.fix_peak(self.hot, tiny("youtube_16x9"))
 
     def test_the_cli_routes_a_destination_with_no_target_here(self):
         from rpresolve import cmd_deliver_fix_loudness as cmd

@@ -1098,8 +1098,8 @@ def deliver_fix_loudness(args, ctx):
 def _fix_peak(args, ctx, dest, path, size):
     """deliver_fix_loudness for a destination with no loudness target: a peak-only
     copy (audio gain lowered under the ceiling, video copied), or nothing."""
-    from .. import peakfix
-    plan = peakfix.fix_peak(path, dest, fps=args.get("fps"), size=size, dry_run=True)
+    from .. import delivercheck as dc
+    plan = dc.fix_peak(path, dest, fps=args.get("fps"), size=size, dry_run=True)
     if plan.get("nothing_to_fix"):
         return {**plan, "exit_status": 0, "summary": (
             f"true peak {plan['true_peak_dbtp']} dBTP is at or under {plan['ceiling_dbtp']:g}; "
@@ -1119,7 +1119,7 @@ def _fix_peak(args, ctx, dest, path, size):
         if args["plan_sha"] != sha:
             raise workflows.Refused("plan_sha does not match this file, destination and size "
                                     "as they are now; run a dry run again.")
-        r = peakfix.fix_peak(path, dest, fps=args.get("fps"), size=size)
+        r = dc.fix_peak(path, dest, fps=args.get("fps"), size=size)
         r["plan_sha"], r["exit_status"] = sha, 0 if r["status"] == "pass" else 2
         r["summary"] = (f"wrote {r['fixed']}: audio gain {r['gain_db']:g} dB; its deliver_check "
                         f"is {r['check']['status'].upper()}, video stream "
