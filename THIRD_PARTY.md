@@ -10,6 +10,13 @@ Parts of these files are adapted from https://github.com/samuelgursky/davinci-re
   before SetCDL, CopyGrades, grade versions, takes and colour groups
 - `production/rpresolve/framewrite.py`: putting the playhead and current timeline back
   after a frame capture, and checking the file on disk
+- `production/rpresolve/traps.py`: the method of `src/utils/api_truth.py`, a ledger of
+  verified traps whose notice goes onto the result of the tool that calls the symbol, and
+  the timeline pin re-check of `src/server.py` (`TIMELINE_PIN_LOST`, its issues 382 and
+  408), which refuses a write when a different timeline became current
+- `production/rpresolve/grade.py`: reading the colour group's pre-clip and post-clip graphs
+  back around a grade apply, after the ledger entry "Graph.ApplyGradeFromDRX (grade lands
+  in another graph)" (its issue 319) and `tests/test_drx_apply_readback.py`
 
 The Resolve calls and the quirks were lifted. The framework was not. The plan, guard,
 journal and read-back are this toolkit's own.

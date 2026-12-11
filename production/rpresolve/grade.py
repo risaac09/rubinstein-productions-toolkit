@@ -67,12 +67,16 @@ def apply_lut_to_item(item, node_index, lut_path, lut_roots=()):
     if node_index > num_nodes:
         return (False, f"only has {num_nodes} node(s); the scripting API cannot create node {node_index}. "
                        "Add the node in the Color page first, then re-run.")
+    before, group_before = graph_fingerprint(graph), group_fingerprints(item)
     if not graph.SetLUT(node_index, lut_path):
         return (False, "SetLUT returned False (is the LUT in a folder Resolve has scanned?)")
+    moved = changed_graphs(item, group_before)
+    if moved:
+        return (False, _landed_elsewhere(moved, graph_fingerprint(graph) != before))
     reported = graph.GetLUT(node_index)
     if not lut_paths_match(lut_path, reported, lut_roots):
         return (False, f"read back LUT {reported!r} on node {node_index}, not the requested file")
-    return (True, f"node {node_index} LUT = {reported}")
+    return (True, f"node {node_index} LUT = {reported}" + _graphs_note(group_before))
 
 
 def graph_fingerprint(graph):
@@ -99,18 +103,55 @@ def apply_drx_to_item(item, drx_path, grade_mode):
     graph = item.GetNodeGraph()
     if not graph:
         return (False, "no node graph (is this a video clip?)")
-    before = graph_fingerprint(graph)
+    before, group_before = graph_fingerprint(graph), group_fingerprints(item)
     if not graph.ApplyGradeFromDRX(drx_path, grade_mode):
         return (False, "ApplyGradeFromDRX returned False")
     after_graph = item.GetNodeGraph() or graph
     after = graph_fingerprint(after_graph)
+    moved = changed_graphs(item, group_before)
+    if moved:
+        return (False, _landed_elsewhere(moved, after != before))
     if not after:
         return (False, "grade reported applied but the node graph reads back empty")
     if after == before:
         return (False, f"node graph unchanged after apply ({len(after)} node(s), same labels/LUTs); "
                        "a modal dialog may have swallowed the write, or the clip already carried "
                        "this grade. Check it in the Color page.")
-    return (True, f"{len(after)} node(s) after grade (was {len(before)})")
+    return (True, f"{len(after)} node(s) after grade (was {len(before)})" + _graphs_note(group_before))
+
+
+def group_fingerprints(item):
+    """{name: fingerprint} of the colour group graphs an item's grade can land in instead of
+    its own, 'group pre-clip' and 'group post-clip' (T67); empty when the item is in no
+    group or the build lacks the calls."""
+    get = getattr(item, "GetColorGroup", None)
+    group = get() if get else None
+    out = {}
+    for name, call in (("group pre-clip", "GetPreClipNodeGraph"),
+                       ("group post-clip", "GetPostClipNodeGraph")):
+        read = getattr(group, call, None) if group else None
+        graph = read() if read else None
+        if graph:
+            out[name] = graph_fingerprint(graph)
+    return out
+
+
+def changed_graphs(item, before):
+    """The group graphs whose fingerprint differs from `before` (group_fingerprints)."""
+    after = group_fingerprints(item)
+    return [n for n in sorted(set(before) | set(after)) if before.get(n) != after.get(n)]
+
+
+def _landed_elsewhere(moved, clip_changed=False):
+    return (f"the grade changed the colour group's {' and '.join(moved)} graph"
+            + ("" if len(moved) == 1 else "s")
+            + (" as well as the clip's" if clip_changed else " and not the clip's")
+            + " (T67): nothing here targets a group graph. Take the clip out of the group, or "
+            "grade the group on screen; check the group's grade in the Color page.")
+
+
+def _graphs_note(group_before):
+    return "; group graphs unchanged" if group_before else ""
 
 
 def apply_drx_to_items(items, drx_path, grade_mode):
