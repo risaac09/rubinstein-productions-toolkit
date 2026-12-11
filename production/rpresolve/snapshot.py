@@ -12,7 +12,11 @@ snapshot that fails stops the write (SnapshotFailed, nothing written):
   the timeline that was current before is made current again and read back.
 - project(pm, project): ProjectManager.SaveProject, then ExportProject of
   the open project to '<project> YYYY-MM-DD HHMMSS.drp' in folder().
-  ExportProject writes the saved state, hence the save first.
+  ExportProject writes the saved state, hence the save first. Once the new
+  .drp is verified, the folder is pruned to the newest KEEP files this module
+  wrote (its own '<name> <stamp>[ N].drp' pattern; anything else in the folder
+  is left alone). The record lists them in 'pruned'; a prune that fails never
+  fails the write and is reported in 'prune_error'.
 
 Every snapshot taken inside recording() is handed to its callback (the MCP
 server journals it before the write goes on).
@@ -26,6 +30,8 @@ import time
 from . import api
 
 AUTO = " [auto]"
+KEEP = 20  # .drp snapshots kept in folder(); older ones this module wrote are pruned
+_OURS = re.compile(r"^.+ (\d{4}-\d\d-\d\d \d{6})(?: (\d+))?\.drp$")
 _RECORDERS = []
 # Folders a snapshot never goes in: iCloud syncs them.
 _ICLOUD = ("~/Desktop", "~/Documents", "~/Library/Mobile Documents")
@@ -126,6 +132,24 @@ def _folder_problem(d):
     return None
 
 
+def _prune(d, keep_path):
+    """Remove this module's .drp files in d beyond the newest KEEP, never keep_path.
+    Returns (pruned paths, error or None); raises nothing."""
+    pruned, error = [], None
+    try:
+        ours = sorted(((m.group(1), int(m.group(2) or 1)), f)
+                      for f in os.listdir(d) for m in [_OURS.match(f)] if m)
+        for _, f in ours[:max(0, len(ours) - KEEP)]:
+            path = os.path.join(d, f)
+            if path == keep_path:
+                continue
+            os.remove(path)
+            pruned.append(path)
+    except OSError as e:
+        error = f"pruning {d} stopped: {e}"
+    return pruned, error
+
+
 def project(pm, project):
     """Save the open project and export it to a .drp in folder(). Returns the record."""
     d = folder()
@@ -149,4 +173,8 @@ def project(pm, project):
     if not pm.ExportProject(name, path) or not os.path.isfile(path) or not os.path.getsize(path):
         raise SnapshotFailed(f"ExportProject of '{name}' to {path} failed; nothing was written")
     os.chmod(path, 0o600)
-    return _taken({"kind": "project", "of": name, "path": path})
+    record = {"kind": "project", "of": name, "path": path}
+    record["pruned"], error = _prune(d, path)
+    if error:
+        record["prune_error"] = error
+    return _taken(record)
