@@ -514,7 +514,9 @@ its versions.
 - **UNREFRAMED.** A version with a span that has neither, or an entry
   that `reframe-plan` left without a crop, is not built. The dry run lists
   it under `unreframed` and leaves it out of `would_create`; the real run
-  names it UNREFRAMED with the span and the reason, and its `exit_status` is 1. A 9:16 is
+  names it UNREFRAMED with the span and the reason. Its `exit_status` is 2
+  (needs review) unless a version was refused or failed to build, which
+  gives 1. A 9:16 is
   never built quietly at Zoom 1.
 - **REFUSED.** An input scaling other than scaleToFit or scaleToCrop, or
   a V1 item of the 16:9 with its own `Scaling` (the Inspector's per-clip
