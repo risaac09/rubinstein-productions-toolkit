@@ -466,6 +466,14 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
             f"the project's timelines run at '{rate}'; a scripted timeline takes the project's "
             "rate (pass fps to give the new one its own)")
         raise Refused(f"the manifest runs at {p['fps']:g} fps and {who}.")
+    if fps is not None and not float(tl_fps).is_integer() and not _project_rate(project, tl_fps):
+        # Live 2026-12-10 on 21.2.1: on a timeline of a 24 fps project SetSetting took every
+        # whole rate (24, 25, 30, 48, 120) and refused every NTSC one (23.976, 29.97, 47.952,
+        # 59.94, 119.88), however spelled, before any clip was placed (resolve-traps.md, T2).
+        raise Refused(f"Resolve's scripting refuses a timeline frame rate of {rate} in a project "
+                      f"that runs at {project.GetSetting('timelineFrameRate')}: only a whole rate "
+                      "is taken. Build at 30 (or 24, 60), or make a 29.97 project by hand and "
+                      "build there without fps.")
     colour = colour_plan(project, root, p)
     desqueeze = desqueeze_plan(root, p)
     shape = shape_plan(p, width, height)
@@ -523,6 +531,13 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     return out
 
 
+def _project_rate(project, tl_fps):
+    """True when tl_fps is the project's own timeline rate (nothing to set)."""
+    from rpresolve import deliver
+    have = deliver.exact_fps(project.GetSetting("timelineFrameRate"))
+    return have is not None and abs(have - tl_fps) < 0.01
+
+
 def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check, fps=None):
     folder = _bin(media_pool, root, make=True)
     if not folder or not media_pool.SetCurrentFolder(folder):
@@ -575,7 +590,8 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
         # copied across; a project that reads none of them has nothing to copy
         colour = [(k, v) for k, v in out["timeline_colour"].items() if v]
         from rpresolve import deliver
-        if fps is not None:  # fixed once the timeline holds a clip (T2), so first, read back as a number
+        if fps is not None and not _project_rate(project, tl_fps):
+            # fixed once the timeline holds a clip (T2), so first, read back as a number
             tl.SetSetting("useCustomSettings", "1")
             tl.SetSetting("timelineFrameRate", str(fps))
             got = tl.GetSetting("timelineFrameRate")
