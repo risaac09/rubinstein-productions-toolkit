@@ -563,7 +563,7 @@ def cut_gate(manifest_path, only=None, audio=True, force=False, exclude=None):
 
 # Manifest fields cut is given and never reads; its result names each one present.
 CUT_IGNORED_TOP = ("music", "music_gain_db", "camera_sound_lufs", "camera_sound_fade_s",
-                   "effects", "squeeze")
+                   "effects", "squeeze", "overlays", "sfx")
 CUT_IGNORED_SPAN = ("audio_lead", "audio_tail", "transition", "scale", "layer", "cutout")
 
 

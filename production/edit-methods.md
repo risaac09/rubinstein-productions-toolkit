@@ -254,6 +254,15 @@ The pick is built at 16:9 first and finished at 9:16 as a second step, on ` [aut
 
 **What holds attention differs by shape.** At 16:9 the wide carries the edit and a title has room beside or above the subject (`B10 L16`). At 9:16 the crop keeps 31.6 percent of the width of a 16:9 source (9/16 divided by 16/9) and less of a wider one: 28.1 percent of a 2:1 picture, 25.0 percent of 2.25:1 ([shapes table](#delivery-shapes-for-15x-anamorphic-footage)). So the subject must sit inside that column for the whole slot, a title shrinks to about a third of its size (`T15`), and a shot whose subject crosses the frame needs the pan or a different clip.
 
+## Overlays and effect sounds
+
+Short dense edits put a white flash frame on many cuts, build their title a piece at a time on the beat, and put a sound under nearly every transition. Two manifest keys carry those, both placed in timeline frames (0 is the first frame of the first span):
+
+- `overlays`: a list of `{path, frame, frames}`, an absolute PNG made at the frame's shape and how long it shows. `python3 -m rpresolve.overlays flash OUT.png --size 1080x1920` makes the white frame; `python3 -m rpresolve.overlays title OUT_DIR --pieces "2|20|202|2026" --size 1080x1920 [--sub ...] [--font FILE] [--height 0.2] [--flip]` makes one card per piece, each the whole title so far, opaque and alternating white and black with `--flip`. The planner gives each card the frame of its beat.
+- `sfx`: a list of `{path, frame}`, an absolute audio file that plays from that frame at its own level. `python3 -m rpresolve.sfx make OUT_DIR` writes a generated `whoosh`, `hit`, `click` and `riser` and prints each one's `peak_s`: to land a sound on a cut at frame C, start it at C - round(peak_s * fps).
+
+The draft farm draws both on the finished draft, overlays over the picture and sounds mixed over the music or camera sound, then a limiter, and its notes count them. `assemble_timeline` and `cut` list both under not_built: placing stills and sounds on V2 and A2 waits for a live run in Resolve.
+
 ## The methods
 
 | id | Aspect, length | Shape | From |

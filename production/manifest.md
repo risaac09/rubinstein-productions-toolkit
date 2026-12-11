@@ -29,6 +29,7 @@ Spans must run forward and not overlap.
 | `sources` | non-empty list of `{id, path, sha256, words, approved_text?}`. `id` is unique and `[a-z0-9_-]+`. `sha256` and `words` are required unless `speech` is `false`, which needs only `path` |
 | `fps`, `speech`, `squeeze`, `reframe_plan`, `clips` | as in version 1 (`squeeze` is for the whole manifest) |
 | `clips[].spans[].source` | the id of the source the span plays from. Optional when there is one source |
+| `overlays`, `sfx` | optional: PNGs over the edit and sounds under it, in timeline frames ([edit-methods.md](edit-methods.md#overlays-and-effect-sounds)) |
 | `clips[].spans[].reuse` | `true` allows a span to overlap an earlier span of the same clip and source |
 
 `source_path`, `source_sha256`, `words` and `approved_text` do not appear at the top of a version 2 file; the loader refuses them. Spans play in list order, so they can run back and forth through a source. Two spans of one clip that overlap in one source are refused unless the later one says `reuse`: that is nearly always a slip. A source with no `approved_text` has no claim gate: `endcheck` still checks the end word and the clean cut, and reports the text verdict `none` (ok, and never counted as a pass).
