@@ -66,8 +66,11 @@ class FTool:
     def GetAttrs(self, key):
         return self.attrs.get(key)
 
-    def SetInput(self, key, value):
-        self.values[key] = value
+    def SetInput(self, key, value, frame=None):
+        if frame is None:
+            self.values[key] = value
+        else:  # one key on the input's spline, the others kept
+            self.links[key].keys[frame] = {1: value}
 
     def ConnectInput(self, key, other):
         self.links[key] = other
@@ -382,6 +385,24 @@ class TestApplyEffect(Base):
         self.assertAlmostEqual(keys[89]["LH"][1], 89 - 1.25, places=6)
         _, zoom = cmd_effect.load_macro("zoom-push")
         self.assertIs(cmd_effect.scaled(zoom, 1), zoom)
+
+    def test_a_frame_0_key_lost_by_set_key_frames_is_added_back(self):
+        """T68: an XY Path's splines lose the key SetKeyFrames writes at frame 0."""
+        _, parsed = cmd_effect.load_macro("scale-window")
+        real = FTool.SetKeyFrames
+
+        def drops_zero(tool, keys, replace):
+            real(tool, keys, replace)
+            if tool.Name.startswith("XYPath1"):
+                tool.keys.pop(0, None)
+
+        FTool.SetKeyFrames = drops_zero
+        self.addCleanup(setattr, FTool, "SetKeyFrames", real)
+        comp = FComp()
+        _, animated = cmd_effect._build(comp, parsed)
+        cmd_effect._wire(comp, "scale-window")
+        self.assertEqual(cmd_effect._read_back(comp, "scale-window", parsed, animated), [])
+        self.assertEqual(comp.FindTool("XYPath1X").keys[0][1], 0.5)
 
     def test_read_back_catches_absolute_handles(self):
         _, parsed = cmd_effect.load_macro("zoom-push")
