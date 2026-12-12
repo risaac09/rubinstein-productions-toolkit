@@ -17,6 +17,10 @@ watch: make the operator look at the picture before a draft or render goes to a 
         Prints acked or "not acked: <reason>"; exit 0 only if acked and the video is
         unchanged. A review step calls this before sending anything.
 
+ack and status also take a folder of footage sheets (the `sheets` command): one
+note line per clip, in sheet order. ack writes watch.json beside them; redrawn
+sheets or a changed clip undo it.
+
 Needs ffmpeg and Pillow (sheets only). The video fingerprint is the sha256 of its
 first 1 MiB plus its size, so a re-render is caught without reading a whole file.
 Exit 2 on a refusal.
@@ -176,14 +180,27 @@ def _save(d, doc):
         f.write("\n")
 
 
+def _footage(d):
+    """A `sheets` folder as a doc: one unit a clip, in sheet order."""
+    with open(os.path.join(d, "sheets.json"), "rb") as f:
+        raw = f.read()
+    cells = json.loads(raw)
+    return {"clips": list(dict.fromkeys(c["path"] for c in cells)),
+            "sheets": [f"sheet-{n:02d}.jpg" for n in sorted({c["sheet"] for c in cells})],
+            "index_sha256": hashlib.sha256(raw).hexdigest(), "acked": False}
+
+
 def _load(d):
     try:
+        if not os.path.exists(os.path.join(d, "watch.json")):
+            return _footage(d)
         with open(os.path.join(d, "watch.json"), encoding="utf-8") as f:
             doc = json.load(f)
-        doc["video"], doc["video_sha256_first1mib_and_size"], doc["sheets"], len(doc["shots"])
+        if "clips" not in doc:
+            doc["video"], doc["video_sha256_first1mib_and_size"], doc["sheets"], len(doc["shots"])
         return doc
     except (OSError, ValueError, KeyError, TypeError):
-        raise WatchError(f"{d} has no readable watch.json")
+        raise WatchError(f"{d} has no readable watch.json or sheets.json")
 
 
 def _problem(d, doc):
@@ -191,6 +208,16 @@ def _problem(d, doc):
     for s in doc["sheets"]:
         if not os.path.isfile(os.path.join(d, s)):
             return f"sheet {s} is missing"
+    if "clips" in doc:
+        try:
+            if _footage(d)["index_sha256"] != doc["index_sha256"]:
+                return "the sheets were redrawn since the ack"
+            prints = doc.get("fingerprints")
+            if prints and [fingerprint(c) for c in doc["clips"]] != prints:
+                return "a clip changed since the ack"
+        except (OSError, ValueError, KeyError, TypeError):
+            return "a clip or sheets.json is missing"
+        return None
     try:
         if fingerprint(doc["video"]) != doc["video_sha256_first1mib_and_size"]:
             return "the video changed since the sheets were drawn"
@@ -206,14 +233,21 @@ def ack(args):
             notes = [ln.strip() for ln in f if ln.strip()]
     except OSError as e:
         raise WatchError(f"--notes: {e}")
-    if len(notes) != len(doc["shots"]):
-        raise WatchError(f"{len(notes)} note lines for {len(doc['shots'])} shots; one line per shot")
+    footage = "clips" in doc
+    units, unit = (doc["clips"], "clip") if footage else (doc["shots"], "shot")
+    if len(notes) != len(units):
+        raise WatchError(f"{len(notes)} note lines for {len(units)} {unit}s; one line per {unit}")
     problem = _problem(args.dir, doc)
     if problem:
         raise WatchError(problem)
     doc.update(notes=notes, acked=True, acked_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    if footage:
+        try:
+            doc["fingerprints"] = [fingerprint(c) for c in doc["clips"]]
+        except OSError as e:
+            raise WatchError(f"a clip on the sheets cannot be read: {e}")
     _save(args.dir, doc)
-    print(f"watch: acked {len(notes)} shots")
+    print(f"watch: acked {len(notes)} {unit}s")
     return 0
 
 

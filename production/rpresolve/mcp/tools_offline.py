@@ -1527,7 +1527,8 @@ def register(registry):
         "Look at a draft or render before it goes to a reviewer. action sheets: the first, "
         "middle and last frame of every shot on contact sheets plus watch.json, in out. ack: "
         "record that the sheets were read, with one non-empty line per shot in a notes file; "
-        "refuses if the video changed. status: acked, or why not (exit 1 when not acked). "
+        "refuses if the video changed. ack and status also take a folder of footage sheets "
+        "(the sheets tool), one line per clip. status: acked, or why not (exit 1 when not acked). "
         "Returns the command's printed result and exit status. Needs ffmpeg, and Pillow for "
         "sheets. Never connects to Resolve. Writes files, so it is not read-only.",
         _obj({"action": {"type": "string", "enum": ["sheets", "ack", "status"]},
