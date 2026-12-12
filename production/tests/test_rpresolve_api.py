@@ -306,6 +306,15 @@ class TestGraphHelpers(unittest.TestCase):
         g.GetNodeEnabled = lambda i: i == 1
         self.assertEqual(api.assert_graph_matches(g, man), [])
 
+    def test_unread_enabled_state_is_not_a_mismatch(self):
+        # saved on a build without GetNodeEnabled, applied on 21.2: nulls are skipped
+        g = FakeGraph(["CST", "Look"])
+        g.GetNodeEnabled = lambda i: True
+        man = {"num_nodes": 2, "enabled": [None, None]}
+        self.assertEqual(api.assert_graph_matches(g, man), [])
+        g.GetNodeEnabled = lambda i: None
+        self.assertEqual(api.assert_graph_matches(g, {"enabled": [True, False]}), [])
+
 
 class TestExitClean(unittest.TestCase):
     def test_flushes_then_exits_with_code(self):

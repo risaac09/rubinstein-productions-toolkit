@@ -537,8 +537,11 @@ def assert_graph_matches(graph, manifest):
     if expected_on is not None and read_on:
         for i, want in enumerate(expected_on[:count], 1):
             got = read_on(i)
-            if bool(want) != got:
-                mismatches.append(f"node {i} enabled: expected {bool(want)}, got {got!r}")
+            # a manifest saved on a build without GetNodeEnabled holds null: nothing to check
+            if not isinstance(want, bool) or not isinstance(got, bool):
+                continue
+            if want != got:
+                mismatches.append(f"node {i} enabled: expected {want}, got {got!r}")
     return mismatches
 
 
