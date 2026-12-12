@@ -74,6 +74,29 @@ class Balance(unittest.TestCase):
     def rows(self, name="o"):
         return json.loads((Path(self.tmp) / name / "balance.json").read_text())
 
+    def test_the_mcp_tool_returns_cdls_in_the_asked_code_space(self):
+        from rpresolve.mcp import schema, server
+        from rpresolve.mcp.registry import ToolContext
+
+        tool = server.build_registry().get("balance")
+        shot = write_shot(self.tmp, "a", "vlog", cast=(1.15, 1.0, 0.85), ev=-0.7)
+        base = {"shots": [shot], "space": "vlog", "face": [0.35, 0.08, 0.30, 0.40], "neutral_box": [0.3, 0.65, 0.7, 0.95]}
+        got = {}
+        for name, extra in (("own", {}), ("di", {"cdl_space": "di"})):
+            args = schema.with_defaults(tool.input_schema, dict(base, out=self.out(name), **extra))
+            self.assertEqual(schema.validate(tool.input_schema, args), [])
+            with redirect_stdout(io.StringIO()):
+                r = tool.handler(args, ToolContext())
+            row = r["rows"][0]
+            self.assertEqual((r["verdict"], row["status"], row["cdl_space"]),
+                             ("pass", "converged", extra.get("cdl_space", "vlog")))
+            self.assertEqual((len(row["cdl"]["slope"]), row["cdl"]["saturation"]), (3, 1.0))
+            got[name] = row["cdl"]
+        self.assertNotEqual(got["own"]["offset"], got["di"]["offset"])
+        with self.assertRaisesRegex(ValueError, "balance: "):  # an existing balance.json is not overwritten
+            with redirect_stdout(io.StringIO()):
+                tool.handler(schema.with_defaults(tool.input_schema, dict(base, out=self.out("own"))), ToolContext())
+
     def test_recovers_cast_and_exposure(self):
         for space in ("vlog", "bmdfilm5"):
             with self.subTest(space=space):

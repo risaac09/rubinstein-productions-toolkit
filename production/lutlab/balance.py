@@ -304,7 +304,7 @@ def skin_sector(used, x, space, width):
 
 
 def balance_shot(name, frames, space, *, face=None, neutral_box=None, target_lab=None, target_L=TARGET_L,
-                 wb=None, faces=detect_faces, matter=None, matte_name=None, skin_width=SKIN_WIDTH):
+                 wb=None, faces=detect_faces, matter=None, matte_name=None, skin_width=SKIN_WIDTH, cdl_space=None):
     """The row for one shot (frames from read_frames). Raises Refused for a shot that cannot be balanced."""
     from rpstills import develop
     mode = "target" if target_lab is not None else "neutral"
@@ -334,10 +334,10 @@ def balance_shot(name, frames, space, *, face=None, neutral_box=None, target_lab
     out = vec(s1, n1)
     st = develop.status(out, target, free, res["free"], res["pinned"])
     g = gains(*x)
-    cdl, err = fit_cdl(g, space)
+    cdl, err = fit_cdl(g, cdl_space or space)
     lab = lambda v: [round(float(c), 2) for c in v]
     side = lambda s, n: {"skin": lab(s), "neutral_ab": lab(n[1:]) if n is not None else None}
-    return {"shot": name, "mode": mode, "space": space, "status": st, "converged": st == "converged",
+    return {"shot": name, "mode": mode, "space": space, "cdl_space": cdl_space or space, "status": st, "converged": st == "converged",
             "ev": round(float(x[0]), 3), "mired": round(float(x[1]), 2), "temp_k": round(1e6 / (MIRED_REF + x[1])),
             "tint": round(float(x[2]), 2), "gains": [round(float(v), 5) for v in g],
             "before": dict(side(s0, n0), delta_e=round(float(np.linalg.norm(vec(s0, n0) - target)), 3)),
@@ -424,6 +424,9 @@ def add_arguments(p):
     p.add_argument("shots", nargs="+", help="video files or folders of frames")
     p.add_argument("--camera")
     p.add_argument("--space")
+    p.add_argument("--cdl-space", metavar="SPACE",
+                   help="write the CDL and cube in another code space than the footage's, e.g. di for a node under "
+                        "DaVinci Wide Gamut Intermediate (EV is exact there, white balance and tint approximate)")
     p.add_argument("--frames", type=int, default=8)
     p.add_argument("--neutral-box", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"))
     p.add_argument("--face", nargs=4, type=float, metavar=("X", "Y", "W", "H"))
@@ -446,6 +449,7 @@ def run(a, ap):
     space = spaces.target(a.camera)[0] if a.camera else spaces.check_space(a.space)
     if a.target_lab and a.targets:
         ap.error("give --target-lab or --targets, not both")
+    cdl_space = spaces.check_space(a.cdl_space) if a.cdl_space else None
     targets = load_targets(a.targets) if a.targets else {}
     names = [Path(s).stem if Path(s).is_file() else Path(s).name for s in a.shots]
     if len({stem(n) for n in names}) != len(names):
@@ -478,7 +482,7 @@ def run(a, ap):
                 raise Refused(f"{a.targets}: no entry for {name} and no default", "no_target")
             rows[name] = balance_shot(name, read_frames(shot, a.frames), space, face=face, neutral_box=a.neutral_box,
                                       target_lab=tl, target_L=a.target_L, wb=None if wb_file is None and name == wb_name else wb,
-                                      matter=matter, matte_name=a.matte, skin_width=a.skin_width)
+                                      matter=matter, matte_name=a.matte, skin_width=a.skin_width, cdl_space=cdl_space)
         except Refused as e:
             rows[name] = refused_row(name, space, e)
         except matte.MatteError as e:
