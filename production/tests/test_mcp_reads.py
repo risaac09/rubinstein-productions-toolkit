@@ -132,6 +132,17 @@ class TestTimelineItems(Base):
         self.assertIsNone(r["rows"][2]["media"])  # the title on V2
         self.assertIs(self.project.current, self.project.timelines[1])
 
+    def test_pan_and_tilt_are_in_the_items_own_timeline_pixels(self):
+        """Resolve answers them in the current timeline's pixels (T27)."""
+        own, current = self.project.timelines[0], self.project.current
+        own.settings.update(timelineResolutionWidth="1080", timelineResolutionHeight="1920")
+        current.settings.update(timelineResolutionWidth="3840", timelineResolutionHeight="2160")
+        own.tracks["video"][0][0].props.update(Pan=-863.7, Tilt=90.0)
+        row = call("timeline_items", {"timeline": "tl-1"}, self.project)["rows"][0]
+        self.assertAlmostEqual(row["transform"]["Pan"], -242.9156, places=3)
+        self.assertEqual(row["transform"]["Tilt"], 80.0)
+        self.assertIs(self.project.current, current)
+
     def test_clip_numbers_skip_an_item_with_no_media_pool_clip(self):
         clip = rf.Clip("c", "id-c")
         dissolve = rf.Item("Cross Dissolve", 5, 9, None, nodes=None)

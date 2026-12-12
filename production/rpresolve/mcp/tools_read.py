@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, grade, render
+from .. import api, grade, render, workflows
 from . import __version__, journal
 from .registry import READ, Tool
 
@@ -294,7 +294,17 @@ def _media(mpi):
     return out
 
 
-def _item_row(item, track_type, track, index, grades, clip=None):
+def _own_pixels(project, tl):
+    """(x, y) that turn Pan and Tilt, which Resolve answers in the current timeline's pixels
+    (T27), into this timeline's own; (1, 1) when either size cannot be read."""
+    current = _call(project, "GetCurrentTimeline")
+    own, now = (workflows._timeline_size(project, t) for t in (tl, current))
+    if current is None or not all(own) or not all(now):
+        return 1, 1
+    return own[0] / now[0], own[1] / now[1]
+
+
+def _item_row(item, track_type, track, index, grades, clip=None, pixels=(1, 1)):
     row = {"track": track, "index": index, "name": _call(item, "GetName"),
            "start": _call(item, "GetStart"), "end": _call(item, "GetEnd"),
            "duration": _call(item, "GetDuration"),
@@ -306,6 +316,10 @@ def _item_row(item, track_type, track, index, grades, clip=None):
     if track_type == "video":
         row["clip"] = clip  # apply_effect and vertical_apply number this way; None for a transition
         row["transform"] = {k: _call(item, "GetProperty", k) for k in TRANSFORM}
+        for key, factor in zip(("Pan", "Tilt"), pixels):
+            v = row["transform"].get(key)
+            if factor != 1 and isinstance(v, (int, float)):
+                row["transform"][key] = round(v * factor, 4)
         if grades:
             g = grade.read_grade(item)
             row["grade"] = {k: v for k, v in g.items() if k != "fingerprint"} if g else None
@@ -331,9 +345,12 @@ def timeline_items(args, ctx):
                 else:
                     entries.append((t, n, item, None))
 
+        pixels = _own_pixels(project, tl)
+
         def build(e):
             ctx.check_cancel()
-            return _item_row(e[2], kind, e[0], e[1], args["grades"] and kind == "video", e[3])
+            return _item_row(e[2], kind, e[0], e[1], args["grades"] and kind == "video", e[3],
+                             pixels)
         page = _page_lazy(entries, args, build)
         result = {"project": _project_info(project),
                   "timeline": {"index": index, "name": tl.GetName(),
@@ -348,7 +365,8 @@ def timeline_items(args, ctx):
     result["note"] = ("start/end are timeline frames; source_start/source_end count in the "
                       "source clip's own frame rate. index is the raw track position, a dissolve "
                       "included; on a video track clip is the clip number apply_effect and "
-                      "vertical_apply use (null for an item with no media pool clip).")
+                      "vertical_apply use (null for an item with no media pool clip). transform Pan and "
+                      "Tilt are in this timeline's own pixels, as reframe_apply writes them.")
     return result
 
 
