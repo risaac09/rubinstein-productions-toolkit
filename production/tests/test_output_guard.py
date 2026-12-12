@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from rpresolve import cmd_detect, cmd_endcheck, cmd_selects, cmd_shoot_table, transcribe as tr  # noqa: E402
+from rpresolve import paths as rppaths  # noqa: E402
 from rpresolve.paths import OutputRefused  # noqa: E402
 
 SEGS = {"segments": [{"start": 0.0, "end": 1.0, "text": "hello"}]}
@@ -47,6 +48,14 @@ class OutputGuard(unittest.TestCase):
         self.loose.mkdir()
         self.src = root / "segs.json"
         self.src.write_text(json.dumps(SEGS))
+
+    def test_a_missing_output_folder_is_made_and_one_in_a_repo_is_not(self):
+        target = self.loose / "new" / "deeper" / "t.json"
+        rppaths.write_private(str(target), "x")
+        self.assertEqual(target.read_text(), "x")
+        with self.assertRaises(OutputRefused):
+            rppaths.write_private(str(self.repo / "new" / "t.json"), "x")
+        self.assertFalse((self.repo / "new").exists())
 
     def test_transcribe_refuses_all_three_before_the_backend(self):
         for flag in ("--out", "--srt", "--txt"):

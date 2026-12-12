@@ -77,13 +77,15 @@ def atomic_path(path, prefix=None, suffix=".part"):
 
 
 def write_private(path, text, any_git_tree=True):
-    """Write output that names private media. Raises OutputRefused."""
+    """Write output that names private media, making its folder if it is missing.
+    Raises OutputRefused."""
     problem = out_problem(path, any_git_tree)
     if problem:
         raise OutputRefused(problem)
     # Temp file and rename: a hard link to the target elsewhere keeps its old
-    # content, so a link into a repository cannot carry the output there. A
-    # missing folder still fails as it did.
+    # content, so a link into a repository cannot carry the output there. The
+    # guard above judged the nearest existing folder, so what is made here is under it.
+    os.makedirs(os.path.dirname(os.path.realpath(path)), exist_ok=True)
     with atomic_path(path, prefix=".rp-", suffix=".tmp") as tmp:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
