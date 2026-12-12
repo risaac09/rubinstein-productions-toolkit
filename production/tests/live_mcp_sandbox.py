@@ -20,7 +20,8 @@ hand with Resolve open on the sandbox; CI never runs it.
         [--silent-timeline <a timeline whose A1 is empty; camera_sound fills a copy's A1>] \\
         [--camera-bins <a bin whose clips are sorted into camera bins under a new parent>] \\
         [--relink-root <folder relink searches; default an empty temp folder>] \\
-        [--retag <a pool clip's unique id; retag_input_space sets its input tags from detect>]
+        [--retag <a pool clip's unique id; retag_input_space sets its input tags from detect>] \\
+        [--powergrade]
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -39,6 +40,11 @@ moves that bin's clips, which stay moved, and --retag sets that clip's Input
 Color Space and Data Level from detect, which stay set. With --captions it also runs
 create_captions on the copy (Resolve transcribes it, about as long as the
 timeline runs); the copy must have audio and no subtitle items.
+With --powergrade it also runs save_powergrade, which needs a person: the
+harness makes the copy current and waits for item 1 to be clicked on the
+Color page with the Gallery panel open (no call selects a clip or opens the
+panel, T49). It makes the PowerGrade album "MCP live harness" on the first
+run and deletes its own still from it at the end; the album stays, empty.
 
 A pass writes a stamp (date, commit, the write tools run for real, the ones
 not run, a hash of tools_write.py) to live-pass.json beside the write
@@ -67,6 +73,9 @@ SERVER = HERE.parent / "resolve_mcp.py"
 VOLATILE_CLIP_PROPS = {"Usage"}
 # What retag_input_space may change on the one clip --retag names.
 RETAG_PROPS = {"Input Color Space", "Data Level"}
+# The PowerGrade album save_powergrade writes to; made on the first run, emptied after each.
+PG_ALBUM = "MCP live harness"
+SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grabs
 FAILS = []
 
 
@@ -187,6 +196,53 @@ def filler_words(manifest, clip):
                           "compression_ratio": 1.1, "no_speech_prob": 0.01, "words": [word]}]}
 
 
+def selected_alone(resolve, timeline, index):
+    """True when item `index` of V1 on `timeline` is the one clip selected there."""
+    with api.ResolveLock():
+        _pm, project = api.current_project(resolve)
+        tl = next((t for t in (project.GetTimelineByIndex(i)
+                               for i in range(1, int(project.GetTimelineCount() or 0) + 1))
+                   if t.GetName() == timeline), None)
+        items = (tl.GetItemListInTrack("video", 1) or []) if tl else []
+        video = {x.GetUniqueId() for t in range(1, int(tl.GetTrackCount("video") or 0) + 1)
+                 for x in tl.GetItemListInTrack("video", t) or []} if tl else set()
+        # linked audio and transitions selected with the clip do not count, as in powergrade._selected
+        sel = [u for u in (x.GetUniqueId() for x in tl.GetSelectedClips() or []) if u in video] if tl else []
+        return len(items) >= index and sel == [items[index - 1].GetUniqueId()]
+
+
+def powergrade_case(c, P, resolve, dup_name, stamp, tmp, v1_items, ui0):
+    """Item 1 of the copy holds the LUT and the CDL by now. GrabStill takes the clip selected
+    on the Color page and no call selects one (T49), so a person clicks it: the copy is made
+    current and the harness waits. Then save it as a PowerGrade and apply the exported .drx
+    to item 2 through apply_grade, which reads it back against the manifest save_powergrade
+    wrote. The timeline and page are put back after."""
+    err, r = c.both("set_current_timeline", **P, timeline=dup_name)
+    previous = r.get("previous_unique_id")
+    print(f"  ACTION: open the Gallery panel on the Color page and click item 1 of "
+          f"'{dup_name}', alone. Waiting up to {SELECT_WAIT} s.", flush=True)
+    deadline = time.monotonic() + SELECT_WAIT
+    while not selected_alone(resolve, dup_name, 1) and time.monotonic() < deadline:
+        time.sleep(2)
+    picked = selected_alone(resolve, dup_name, 1)
+    check(picked, "item 1 of the copy was selected on screen for save_powergrade")
+    if picked:
+        err, r = c.both("save_powergrade", **P, timeline=dup_name, item=1,
+                        name=f"MCP live {stamp}", album=PG_ALBUM, out_dir=tmp)
+        check(not err and r.get("ok"), "save_powergrade grabbed, labelled and exported item 1's "
+              "grade with its manifest")
+        if not err and r.get("ok") and v1_items >= 2:
+            err, r = c.both("apply_grade", **P, timeline=dup_name, items=[2],
+                            drx={"path": r["drx"]}, overwrite=True)
+            check(not err and r["results"][0]["ok"] and r["leaks"] == [],
+                  "the saved PowerGrade's .drx applied to item 2 and read back against its manifest")
+    if previous:
+        c.both("set_current_timeline", **P, restore_to=previous)
+    with api.ResolveLock():
+        if resolve.GetCurrentPage() != ui0[0]:
+            resolve.OpenPage(ui0[0])
+
+
 def stamp_pass(path, passed, skipped):
     """Record the pass beside the write journal, for resolve_status."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -224,6 +280,9 @@ def main():
     ap.add_argument("--camera-bins", help="a bin whose clips camera_bins sorts under a new parent")
     ap.add_argument("--retag", help="a pool clip's unique id; retag_input_space sets its Input "
                     "Color Space and Data Level from detect (the only change to a clip that existed)")
+    ap.add_argument("--powergrade", action="store_true",
+                    help="Also run save_powergrade; the harness waits for a person to click item 1 "
+                    "of the copy on the Color page, with the Gallery panel open")
     ap.add_argument("--relink-root", help="a folder relink searches (default: an empty temp folder)")
     a = ap.parse_args()
     if "Sandbox" not in a.project:
@@ -323,6 +382,8 @@ def main():
         check(items_ok(err, r), "transform_apply set a zoom, read back, no leak")
         err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
         check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
+        if a.powergrade:
+            powergrade_case(c, P, resolve, dup_name, stamp, tmp, v1_items, ui0)
         if v1_items >= 2:
             err, r = c.both("copy_grade", **P, timeline=dup_name, source=1, targets=[2], overwrite=True)
             check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
@@ -450,6 +511,18 @@ def main():
                     os.rmdir(made_folder)
                 except OSError:
                     pass
+        # The harness's own stills come back out of its PowerGrade album, which every
+        # project shares; the album stays (the API cannot delete one), empty.
+        with api.ResolveLock():
+            pm, project = api.current_project(resolve)
+            gallery = project.GetGallery() if a.powergrade else None
+            for album in (gallery.GetGalleryPowerGradeAlbums() if gallery else None) or []:
+                if gallery.GetAlbumName(album) == PG_ALBUM:
+                    ours = [s for s in album.GetStills() or []
+                            if album.GetLabel(s) == f"MCP live {stamp}"]
+                    if ours:
+                        check(bool(album.DeleteStills(ours)),
+                              "the harness's PowerGrade still was deleted")
     check(code == 0, "the server exited cleanly")
 
     with api.ResolveLock():

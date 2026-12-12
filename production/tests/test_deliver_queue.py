@@ -747,7 +747,7 @@ class TestMCP(Base):
 
     def test_the_tool_list(self):
         names = [t.name for t in REG.list()]
-        self.assertEqual(len(names), 60)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame, plus camera_bins, plus retag_input_space
+        self.assertEqual(len(names), 61)  # card_show, card_check, card_set and sheets, plus link_proxies, camera_sound, 28, plus the seven offline tools of VP-18, plus ograf_template_check, import_timeline, apply_effect, edit_methods, vertical_apply, assemble_timeline, set_current_timeline, notes, shotlist, watch and transform_apply, plus clip_keywords, plus cdl_apply, copy_grade, color_versions and export_frame, plus camera_bins, plus retag_input_space, plus save_powergrade
         for name in ("deliver_check", "deliver_captions", "deliver_fix_loudness", "create_captions", "reframe_plan"):
             self.assertIn(name, names)
         for name in ("deliver_captions", "create_captions"):

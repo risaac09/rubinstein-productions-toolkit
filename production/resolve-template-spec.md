@@ -209,7 +209,7 @@ and re-read against the MCP tools on 2026-10-07:
 | Auto-queue renders | Done (`queue_render`, for a delivery `destination`; the older render presets are gone, and a call that passes one is refused). It queues the job and never starts it. |
 | Auto-apply source conversion nodes by camera tag | Changed, and only partly there. Nothing applies a node or LUT by camera tag now: the clip-colour camera tag and the `--camera` filter went with the retired commands. What exists is `ingest`, which tags each clip's Input Color Space from `detect`, and `apply_grade`, which puts a LUT on one node of the items of an `[auto]` timeline that you choose by item number (`timeline_items` lists them with their input colour space). Choosing the items that belong to one camera is a person's step. |
 | Auto-sort media into camera bins by metadata | Done (`ingest` bins by the camera `detect` reads from the file headers; a file it cannot classify goes to a Review bin). |
-| Auto-apply Low Contrast PowerGrade | Not done, though the scripting API has the calls (`GetGalleryPowerGradeAlbums`, `CreateGalleryPowerGradeAlbum`, `GalleryStillAlbum.ImportStills` and `ExportStills`, `Graph.ApplyGradeFromDRX`). `apply_grade` calls `ApplyGradeFromDRX` and applies a hand-exported `.drx`, checked against a label manifest beside it. |
+| Auto-apply Low Contrast PowerGrade | Saving and applying are done. `save_powergrade` grabs an item's grade into a named PowerGrade album and exports its `.drx` with the label manifest; `apply_grade` applies a `.drx` and reads it back against that manifest. Building the grade is not scriptable: the API cannot add a node or set a Color Space Transform. |
 | Subtitle import | Auto captions done (`create_captions`, 2026-09-29): Resolve transcribes an `[auto]` timeline and the subtitle track is read back. An .srt cannot be placed by script on Resolve 21: `MediaPool.AppendToTimeline` returns True and places nothing, so import an .srt by hand (File > Import > Subtitle). The retired `add-subtitles` command counted the items on every track before and after and exited 1 unless subtitle items alone grew. |
 | Subtitle style application | **Not scriptable.** The API has no entry point for subtitle font/color/position. This stays a manual Edit-page step, permanently; don't wait for it to get built. |
 | Select-pulling | Out of scope by design. Choosing the best take is editorial judgment; the tool automates the container around it, not the cut. |
@@ -252,7 +252,7 @@ paths, so `--out` is refused inside this repository.
 ### MCP server
 
 [`resolve_mcp.py`](resolve-mcp.md) serves the same library to Claude Code
-as 60 tools: reads of the open project, the offline checks (detect,
+as 61 tools: reads of the open project, the offline checks (detect,
 survey, measure, endcheck, selects, reframe_plan, deliver_check,
 sync_measure, trim_review, shoot_table, qc, pipeline_proof,
 deliver_manifest, perceive, audio_report, overlay_check, ograf_template_check, edit_methods, notes, shotlist, watch, sheets), the card record (card_show, card_check, card_set), the offline caption conversion and loudness fix (deliver_captions, deliver_fix_loudness), and
