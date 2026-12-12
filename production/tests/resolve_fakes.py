@@ -316,7 +316,7 @@ class Timeline(Fake):
 
     def DeleteClips(self, items, ripple=False):
         _log(self, "DeleteClips", [i.name for i in items], ripple)
-        for track in self.tracks.get("audio", []) + self.tracks.get("video", []):
+        for track in [t for kind in ("audio", "video", "subtitle") for t in self.tracks.get(kind, [])]:
             track[:] = [i for i in track if i not in items]
         return True
 

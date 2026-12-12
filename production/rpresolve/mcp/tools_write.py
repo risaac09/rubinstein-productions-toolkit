@@ -1038,7 +1038,9 @@ def create_captions(args, ctx):
             f = r["first_item"] or {}
             r["summary"] = (f"made {r['items']} caption item(s) on '{tl}' with {how}; the first "
                             f"on subtitle track {f.get('track')}, frames {f.get('start')} to "
-                            f"{f.get('end')}" + _ui(r))
+                            f"{f.get('end')}"
+                            + (f"; {r['blank_removed']} [BLANK_AUDIO] block(s) deleted"
+                               if r["blank_removed"] else "") + _ui(r))
         else:
             r["summary"] = (f"create_captions FAILED on '{tl}': no caption item is on the "
                             "timeline" + (" although Resolve's call returned True" if

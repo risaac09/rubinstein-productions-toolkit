@@ -112,6 +112,21 @@ class TestCreateCaptions(Base):
         self.assertEqual(r["ui_restore_problems"], [])
         self.assertNotIn("StartRendering", [c[1] for c in rf.CALLS])
 
+    def test_blank_audio_blocks_are_deleted_and_words_are_kept(self):
+        real = self.tall.CreateSubtitlesFromAudio
+
+        def with_blank(settings=None):
+            done = real(settings)
+            self.tall.tracks["subtitle"][0][1].name = "[BLANK_AUDIO]"
+            return done
+
+        self.tall.CreateSubtitlesFromAudio = with_blank
+        dry, r = self.twice()
+        self.assertEqual((r["blank_removed"], r["items"], r["subtitle_tracks_after"]), (1, 2, [2]))
+        self.assertEqual([i.GetName() for i in self.tall.tracks["subtitle"][0]],
+                         ["Caption 0", "Caption 2"])
+        self.assertNotIn("BLANK_AUDIO", " ".join(r["warnings"]))
+
     def test_the_deliver_page_returns_false(self):
         # What Resolve did live when the call was made from the Deliver page.
         self.project.current = self.tall

@@ -2336,6 +2336,23 @@ CAPTION_ACTIVE = ("Initializing", "Analyzing")
 # Edit page it returns True with the items made (22 in 36 s). Other pages are
 # untried.
 CAPTION_PAGE = "edit"
+# Whisper's tag for silence, which Resolve's captions place as a block of its own.
+BLANK_CAPTION = re.compile(r"\W*BLANK[_ ]AUDIO\W*", re.I)
+
+
+def _drop_blank_captions(tl):
+    """Delete the subtitle items that are only the blank-audio tag. (removed, left): how many
+    went, and how many Resolve would not delete."""
+    def blank():
+        return [it for i in range(1, int(api._safe_call(tl, "GetTrackCount", "subtitle") or 0) + 1)
+                for it in tl.GetItemListInTrack("subtitle", i) or []
+                if BLANK_CAPTION.fullmatch(str(api._safe_call(it, "GetName") or ""))]
+    found = blank()
+    if not found:
+        return 0, 0
+    api._safe_call(tl, "DeleteClips", found, False)
+    left = len(blank())
+    return len(found) - left, left
 
 
 def _caption_status(project):
@@ -2549,7 +2566,8 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
            "first_item": None, "returned": None, "previous_job": None, "job_status": [],
            "error": None, "plan_sha": sha, "dry_run": dry_run,
            "withheld_spans": withheld, "warnings": warnings,
-           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
+           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy,
+           "blank_removed": 0}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
@@ -2579,6 +2597,12 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
         out["returned"] = bool(tl.CreateSubtitlesFromAudio(settings))
         after, first, out["job_status"], out["error"] = _wait_for_captions(
             project, tl, out["returned"], budget, check_cancel)
+        out["blank_removed"], left = _drop_blank_captions(tl)
+        if out["blank_removed"]:
+            after, first = _subtitle_items(tl)
+        if left:
+            out["warnings"] = [*out["warnings"], f"{left} [BLANK_AUDIO] caption(s) could not be "
+                               "deleted; delete them in Resolve"]
         out["first_item"] = first
     out["subtitle_tracks_after"] = after
     out["items"] = sum(after)

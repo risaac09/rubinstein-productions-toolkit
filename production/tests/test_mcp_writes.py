@@ -351,7 +351,10 @@ ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "D
                    # The write guard's project snapshot (Isaac, 2026-12-10): a write that changes a
                    # pool clip or a project setting exports the open project to a .drp first.
                    # ExportProject writes the saved state, so it saves first. Inside project() only.
-                   "rpresolve/snapshot.py": (("project",), {"SaveProject", "ExportProject"})}
+                   "rpresolve/snapshot.py": (("project",), {"SaveProject", "ExportProject"}),
+                   # create_captions removes the [BLANK_AUDIO] blocks its own run made (Isaac,
+                   # 2026-12-12); it refuses a timeline that already has subtitle items.
+                   "rpresolve/workflows.py": (("_drop_blank_captions",), {"DeleteClips"})}
 
 
 def allowed_lines(path, funcs):
