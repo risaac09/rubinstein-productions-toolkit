@@ -53,6 +53,7 @@ cannot pin gets a note and no tag.
 import json
 import math
 import os
+import wave
 
 from rpresolve import api, cli, cutlist, ledgercheck
 from rpresolve import cut as rpcut
@@ -457,6 +458,48 @@ def tail_plan(p, bed_dir, tl_fps):
         raise Refused(str(e))
 
 
+def silence_plan(p, manifest, bed_dir, tl_fps):
+    """The silent file that holds the manifest's end black, or None. A timeline ends at its
+    last item, so without one the black is not rendered; a music bed already covers it.
+    None too with nowhere to put it: a manifest passed as a dict, with no bed_dir."""
+    if p["music"] or not p["black_frames"] or (bed_dir is None and not isinstance(manifest, str)):
+        return None
+    n = int(round(p["black_frames"] / tl_fps * 48000))
+    return {"frames": p["black_frames"], "samples": n,
+            "path": os.path.join(bed_folder(manifest, bed_dir), f"end-black-silence-{n}.wav")}
+
+
+def _write_silence(row):
+    if not os.path.isfile(row["path"]):
+        os.makedirs(os.path.dirname(row["path"]), exist_ok=True)
+        with rppaths.atomic_path(row["path"]) as tmp:
+            with wave.open(tmp, "wb") as w:
+                w.setnchannels(2)
+                w.setsampwidth(2)
+                w.setframerate(48000)
+                w.writeframes(bytes(4 * row["samples"]))
+
+
+def _end_black(tl, media_pool, clip, row, p, tl_fps, problems):
+    """The silence from the picture's last frame for the end black's length, on A1, or A2
+    under camera sound (the music's own track rule), read back."""
+    first, track = int(tl.GetStartFrame()), 2 if p["sound"] else 1
+    if track > 1 and not (tl.AddTrack("audio") and int(tl.GetTrackCount("audio") or 0) >= track):
+        problems.append(f"the end black: could not add A{track}; a render stops short of it")
+        return
+    af = _clip_fps(clip, tl_fps)
+    af = af if 20 < af < 70 else tl_fps
+    media_pool.AppendToTimeline([{"mediaPoolItem": clip, "startFrame": 0,
+                                  "endFrame": int(math.ceil(row["frames"] * af / tl_fps - 1e-6)),
+                                  "mediaType": 2, "trackIndex": track,
+                                  "recordFrame": first + p["frames"]}])
+    items = tl.GetItemListInTrack("audio", track) or []
+    end = first + p["frames"] + row["frames"]
+    if len(items) != 1 or abs(int(tl.GetEndFrame()) - end) > 1:
+        problems.append(f"the end black: the timeline ends at frame {int(tl.GetEndFrame()) - first}, "
+                        f"planned {p['frames'] + row['frames']}; a render stops short of the black")
+
+
 def _bake(bed, camera=False):
     """Make the bed file unless the same one (same name) is already there; 'baked' or
     'reused'. A failure is a refusal: nothing has gone into Resolve yet."""
@@ -551,11 +594,13 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
         p["music_gain_db"] = music_lvl["gain_db"]
     bed = bed_plan(p, manifest, bed_dir, tl_fps)
     tail = tail_plan(p, bed_folder(manifest, bed_dir), tl_fps) if p["sound_fade_s"] else None
+    silence = silence_plan(p, manifest, bed_dir, tl_fps)
     mix = (mix_peak(p, bed, level, tail) if bed and p["sound"]
            else bed_peak(bed) if bed and p["music_gain_db"] > 0 else None)
     plates = plate_handles(p)
     sha = plan_sha("assemble", pin.unique_id, name, rate, width, height, p, colour, bed, plates,
-                   report, tl_colour, desqueeze, level, tail, mix, music_lvl, fps is not None)
+                   report, tl_colour, desqueeze, level, tail, mix, music_lvl, silence,
+                   fps is not None)
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "timeline": name, "rate": rate,
            "rate_note": rate_note,
            "size": [width, height], "track": p["track"], "plan": p, "colour": colour,
@@ -565,7 +610,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                            else "would bake"},
            "plan_sha": sha, "ledger": report,
            "dry_run": dry_run,
-           "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
+           "end_black": silence, "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
            "ui_restore_problems": [], "exit_status": 0,
            "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]
            + rpsqueeze.open_lines(r["path"] for r in p["spans"])}
@@ -585,6 +630,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
             read_back_music(music_lvl, bed["path"])
     if tail:
         out["camera_tail"]["result"] = _bake(tail, camera=True)
+    if silence:
+        _write_silence(silence)
     snap = api.UISnapshot(resolve, project)
     with snap:
         project = pin.check(pm)
@@ -613,7 +660,8 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
     music = out["bed"]["path"] if p["music"] else None  # the baked bed, never the original
     tail = out["camera_tail"]["path"] if out["camera_tail"] else None
     want = sorted({r["path"] for r in p["spans"]} | ({music} if music else set())
-                  | ({tail} if tail else set()))
+                  | ({tail} if tail else set())
+                  | ({out["end_black"]["path"]} if out["end_black"] else set()))
     new = [x for x in want if x not in have]
     imported = set()
     before = {c.GetUniqueId() for c in _all_clips(root)} if new else set()
@@ -728,6 +776,10 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             check()
             out["audio"] = _music(tl, media_pool, have[music], p, tl_fps, problems,
                                   track=2 if p["sound"] else 1)
+        if out["end_black"]:
+            check()
+            _end_black(tl, media_pool, have[out["end_black"]["path"]], out["end_black"], p,
+                       tl_fps, problems)
     except api.ProjectChanged as e:
         problems.append(f"stopped, the open project changed: {e}")
     except api.ResolveAPIError as e:

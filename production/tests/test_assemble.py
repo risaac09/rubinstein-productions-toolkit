@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -349,6 +350,17 @@ class TestApply(Base):
         imported = [p for c in rf.CALLS[done:] if c[1] == "ImportMedia" for p in c[2][0]]
         self.assertNotIn(self.one, imported)
         self.assertIn(self.two, imported)
+
+    def test_an_end_black_with_no_music_is_held_by_silence_so_it_renders(self):
+        self.manifest["music"] = None  # end is black:0.5, 12 frames at 24 fps
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+        self.assertEqual(tl.GetEndFrame() - tl.GetStartFrame(), 42 + 12)
+        tail = tl.GetItemListInTrack("audio", 1)[-1]
+        self.assertEqual((tail.GetStart() - tl.GetStartFrame(), tail.GetDuration()), (42, 12))
+        with wave.open(r["end_black"]["path"], "rb") as w:
+            self.assertEqual(w.getnframes(), 24000)
 
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))
@@ -734,7 +746,8 @@ class TestColour(Base):
 
         with mock.patch.object(a, "colour_plan", stale):
             r = self.go(dry_run=False)
-        self.assertEqual([c for c in rf.CALLS if c[1] == "ImportMedia"], [])
+        imported = [x for c in rf.CALLS if c[1] == "ImportMedia" for x in c[2][0]]
+        self.assertEqual([os.path.basename(x) for x in imported], ["end-black-silence-24000.wav"])
         self.assertEqual(self.writes(), [])
         self.assertEqual([c.props["Input Color Space"] for c in pre], [UNTAGGED, UNTAGGED])
         self.assertEqual(len([x for x in r["problems"] if x.startswith("colour:")]), 2)

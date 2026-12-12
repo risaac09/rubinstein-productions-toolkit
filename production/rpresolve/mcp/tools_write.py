@@ -1835,6 +1835,8 @@ def register(registry):
         "ffmpeg cuts first (the in point and a one second fade out baked into a 24-bit 48 kHz "
         "WAV beside the manifest, or in bed_dir; refused inside a git tree). SetFades is not "
         "used: it reads back and does not render (T18). "
+        "An end black with no music gets a silent file of that length after the picture, so the "
+        "timeline, and a render, reaches the end of it. "
         "The new timeline uses its own settings, so the project's timeline and output colour "
         "spaces (colorSpaceTimeline, colorSpaceOutput) are copied onto it and read back. A "
         "manifest with camera_sound true also places each span's own camera audio on A1 under "
