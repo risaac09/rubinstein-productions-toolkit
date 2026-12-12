@@ -680,6 +680,7 @@ class TestOnAGeneratedClip(unittest.TestCase):
         self.assertEqual(reader.size, (320, 180))
         frames = reader.read([0.5, 1.5], self.tmp.name)
         self.assertTrue(all(os.path.getsize(png) > 0 for _, png, _ in frames))
+        self.assertTrue(all(png.endswith(".jpg") for _, png, _ in frames))  # a 5.9K PNG took 10 s
         self.assertEqual(reframe.picture_area([l for _, _, l in frames], reader.size),
                          (0, 45, 320, 135))
 

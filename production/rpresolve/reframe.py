@@ -1008,7 +1008,8 @@ def span_cuts(path, a, b):
     noisy dark shots. None when ffmpeg could not scan it."""
     from . import qc
     th = qc.THRESHOLDS["scdet_threshold"]
-    cmd = [FFMPEG, "-hide_banner", "-nostats", "-nostdin", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
+    cmd = [FFMPEG, "-hide_banner", "-nostats", "-nostdin", "-hwaccel", "auto",
+           "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
            "-i", "file:" + path, "-map", "0:v:0", "-vf",
            f"scdet=t={th},scale=160:-2,format=gray,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG",
            "-f", "null", "-"]
@@ -1027,8 +1028,9 @@ def span_cuts(path, a, b):
 
 
 class SourceReader:
-    """Frames of one source: read(times, folder) -> [(t, png path, luma)],
-    luma being width*height bytes of 8-bit grey, one ffmpeg call a frame."""
+    """Frames of one source: read(times, folder) -> [(t, image path, luma)],
+    luma being width*height bytes of 8-bit grey, one ffmpeg call a frame. The
+    image is a JPEG: a PNG of a 10-bit 5.9K frame is 16-bit and took 10 s."""
 
     def __init__(self, path):
         info = probe(path)
@@ -1038,9 +1040,9 @@ class SourceReader:
     def read(self, times, folder):
         out = []
         for t in times:
-            png = os.path.join(folder, f"t{t:012.3f}.png")
-            cmd = [FFMPEG, "-v", "error", "-ss", f"{t:.3f}", "-i", "file:" + self.path,
-                   "-an", "-frames:v", "1", "-y", png,
+            image = os.path.join(folder, f"t{t:012.3f}.jpg")
+            cmd = [FFMPEG, "-v", "error", "-hwaccel", "auto", "-ss", f"{t:.3f}", "-i", "file:" + self.path,
+                   "-an", "-frames:v", "1", "-q:v", "2", "-y", image,
                    "-an", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
             try:
                 proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1053,10 +1055,10 @@ class SourceReader:
                 # trust the decoded frame over a probe a pixel off
                 self.luma_size = fit_frame(len(proc.stdout), *self.luma_size) or self.luma_size
             want = self.luma_size[0] * self.luma_size[1]
-            if proc.returncode != 0 or len(proc.stdout) < want or not os.path.exists(png):
+            if proc.returncode != 0 or len(proc.stdout) < want or not os.path.exists(image):
                 raise ReframeError(f"ffmpeg could not read the frame at {t:.3f}s: "
                                    f"{proc.stderr.decode(errors='replace').strip()[-200:]}")
-            out.append((t, png, proc.stdout[:want]))
+            out.append((t, image, proc.stdout[:want]))
         return out
 
 
@@ -1587,13 +1589,14 @@ def _hand_aspect(hand, src, area, out, scaling):
 
 
 def plan_items(items, aspect=MASTER, master_size=None, scaling=SCALE_TO_FIT, reader_for=None,
-               hand=None, **kw):
+               hand=None, progress=None, **kw):
     """A framing plan for items of a timeline, each its own source: [{name,
     path, in, out, squeeze?, stills?, src?}] (in and out in source seconds;
     stills: images to judge in place of the file, for a source ffmpeg
     cannot read, with src the source's own size). Each item is planned as
     one span for `aspect` (MASTER needs master_size) with plan(); kw goes
-    to plan(). reader_for(item) may supply the reader (tests).
+    to plan(). reader_for(item) may supply the reader (tests). progress(done,
+    total) is called after each item.
     hand: {item number from 1: (x, y or None, zoom)} (load_hand): for an item with
     a picture area, whatever the face result, a crop centred there, status
     HAND, no head check; a face or scene crop it replaces is named in the
@@ -1667,6 +1670,8 @@ def plan_items(items, aspect=MASTER, master_size=None, scaling=SCALE_TO_FIT, rea
                                "source": p.get("source"), "review": sp["review"], "move": p.get("move"), "entry": e,
                                "row": row})
         plan_["rows"].append(row)
+        if progress:
+            progress(n, len(items))
     if kw.get("scene") and not plan_.get("scene"):
         plan_["scene"] = False
     plan_["counts"] = counts(plan_["rows"])

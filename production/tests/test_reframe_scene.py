@@ -211,6 +211,9 @@ class TestPlanWithScene(unittest.TestCase):
         self.assertIs(reframe.plan_items(item, scene=lambda i, p: None, **kw)["scene"], False)
         self.assertTrue(reframe.plan_items(item, scene=self.scene, **kw)["scene"])
         self.assertNotIn("scene", reframe.plan_items(item, **kw))
+        seen = []
+        reframe.plan_items(item * 2, progress=lambda d, n: seen.append((d, n)), **kw)
+        self.assertEqual(seen, [(1, 2), (2, 2)])
 
 
 if __name__ == "__main__":

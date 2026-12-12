@@ -300,7 +300,7 @@ def _framing_plan(args, ctx):
                                min_face_height=args.get("min_face_height"),
                                prefer=args["prefer"], allow_bars=args["allow_bars"],
                                scene=bool(args.get("scene")), check_cancel=ctx.check_cancel,
-                               hand=hand, framing=args.get("framing") or "centre",
+                               progress=ctx.progress, hand=hand, framing=args.get("framing") or "centre",
                                require_native=bool(args.get("require_native")))
     except BaseException:
         _drop_empty(None if args.get("out") else out)
