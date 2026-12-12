@@ -715,11 +715,19 @@ def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="
                 continue
         need = seconds + max(slot_seconds(method, method["slots"][n]) if nxt_same(n) else 0, handle)
         ctx = {"uses": uses, "picks": picks, "used_takes": set() if reuse else used_takes, "need": need, "theme": theme}
-        cand = candidates(c, method, s, prefix, used=() if reuse else used, limit=20 if others else 1, gate=g, ctx=ctx,
-                          seconds=need if g is None else seconds, handle=handle)
         mine = {x["relpath"] for x in slots if x.get("path")}
-        ok = [r for r in cand if all(r["relpath"] not in o or len((mine | {r["relpath"]}) & o) <= min(cap, k // 2)
-                                     for o, k in others)]
+        blocked = set() if reuse else set(used)
+        while True:
+            cand = candidates(c, method, s, prefix, used=blocked, limit=20 if others else 1, gate=g, ctx=ctx,
+                              seconds=need if g is None else seconds, handle=handle)
+            ok = [r for r in cand if all(r["relpath"] not in o or len((mine | {r["relpath"]}) & o) <= min(cap, k // 2)
+                                         for o, k in others)]
+            # every candidate is one an earlier variant holds: ask again without them, since the variety rule in
+            # _gated can leave one candidate while dozens of takes are free
+            rejected = {x for r in cand for x in (r["relpath"], r.get("low_res")) if x} - blocked
+            if ok or not others or not rejected:
+                break
+            blocked |= rejected
         if not ok and reuse:  # a reuse method returns to a take of its own (the same role first): no new overlap
             ok = [r for r, f in sorted(own, key=lambda p: p[1]["role"] != s["role"])
                   if (r["duration"] or 0) >= seconds + handle + LEN_MARGIN and r["t"] <= r["duration"] - handle][:1]

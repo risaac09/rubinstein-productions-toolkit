@@ -578,6 +578,19 @@ def test_plan_trim_and_beats(shoot, monkeypatch):
     assert s1["relpath"] == s0["relpath"] and s1["in_s"] == s0["out_s"] and "previous take" in s1["trim"]
 
 
+def test_fill_slots_asks_again_when_every_candidate_is_taken(monkeypatch):
+    from footage_index import edit
+
+    def one(c, method, slot, prefix, used=(), **kw):  # the variety rule left a single candidate
+        rel = "x/free.mov" if "x/held.mov" in used else "x/held.mov"
+        return [{"relpath": rel, "duration": 10.0, "t": 5.0, "t_in": 4.0, "t_out": 6.0, "id": 1, "sim": 0.1, "thumb": "", "fps": 24}]
+
+    monkeypatch.setattr(edit, "candidates", one)
+    m = {"id": "m", "slots": [{"role": "r", "query": "q", "seconds": 1.0}]}
+    f = edit.fill_slots(None, m, "x", others=[({"x/held.mov"}, 1)], trim_mode="centre")
+    assert f["slots"][0]["relpath"] == "x/free.mov"
+
+
 def test_variants_within_method(shoot, tmp_path=None):
     c, _ = shoot
     m = {**METHOD, "slots": METHOD["slots"][:3]}
