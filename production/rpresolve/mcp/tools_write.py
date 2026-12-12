@@ -863,7 +863,8 @@ def assemble_timeline(args, ctx):
                 + (", each shot's camera sound on A1" if p["sound"] else "")
                 + (f", music bed on A{2 if p['sound'] else 1} ({r['bed']['fade_s']:g} s fade baked in)"
                    if p["music"] else ""))
-        skipped = f"; not built: {'; '.join(p['not_built'])}" if p["not_built"] else ""
+        skipped = f"; {r['rate_note']}" if r["rate_note"] else ""
+        skipped += f"; not built: {'; '.join(p['not_built'])}" if p["not_built"] else ""
         skipped += (f"; {r['exclude_note']}" if r["exclude_note"] else "")
         skipped += ledgercheck.summary(r["ledger"]) + _colour_line(r) + _squeeze_line(r) + _level_line(r) + _music_line(r)
         if r["dry_run"]:
@@ -1820,7 +1821,9 @@ def register(registry):
         "clip at the clip's own frame rate, so 30 and 60 fps footage lands on a 24 fps "
         "timeline (import_timeline reads FCPXML, which holds one rate for both). The clips "
         "it needs are imported into a bin named 'methods [auto]', the new timeline gets its "
-        "own size and fill-and-crop scaling, a span's static scale becomes the item's zoom, "
+        "own size and fill-and-crop scaling (an item of another shape than it also gets Scaling "
+        "Fill, since the timeline setting does not reach the render), a span's static scale "
+        "becomes the item's zoom, "
         "a source a person recorded as squeezed in the height (a card record factor below 1: a "
         "lens turned 90 degrees) gets that factor as its items' Zoom X with Zoom Y left at the "
         "scale, read back (no Pixel Aspect Ratio is written for it; the shape rows say when "
@@ -1903,8 +1906,9 @@ def register(registry):
             "fps": {"type": "number", "exclusiveMinimum": 0,
                     "description": "The new timeline's own frame rate (24, 29.97), set while it "
                     "is empty and read back; the project's rate is left alone. Must equal the "
-                    "manifest's fps. Omitted, the timeline takes the project's rate and a "
-                    "manifest at another rate is refused."},
+                    "manifest's fps. Omitted, sources that all share one whole rate of 30 or "
+                    "less set it (the manifest is retimed to it); otherwise the timeline takes "
+                    "the project's rate and a manifest at another rate is refused."},
             **DRY_RUN},
          "required": ["project", "name", "manifest"], "additionalProperties": False},
         assemble_timeline, title="Assemble a method timeline", annotations=WRITE))

@@ -84,7 +84,22 @@ def _black_frames(manifest, fps):
         return 0
 
 
-def plan(manifest, exclude=None):
+def source_rate(paths):
+    """The one whole frame rate, 30 at most, that every source's video runs at; else None
+    (mixed, NTSC, slow-motion capture, or a file ffprobe cannot read)."""
+    rates = set()
+    for path in paths:
+        try:
+            dc.check_tools(ffmpeg=False)
+            v = dc._video_stream(dc.probe(path))
+        except (dc.ToolMissing, dc.CheckError):
+            return None
+        rates.add(dc.rate((v or {}).get("avg_frame_rate")))
+    r = rates.pop() if len(rates) == 1 else None
+    return int(r) if r and r.denominator == 1 and r <= 30 else None
+
+
+def plan(manifest, exclude=None, fps=None):
     """The plan a manifest (a path or the dict) assembles into: {fps, spans: [{index,
     path, in, frames, scale, continues, window?, plate?}], frames, black_frames, music,
     track, not_built}. A span with a scale-window or crop-window after the first has
@@ -114,7 +129,7 @@ def plan(manifest, exclude=None):
         + [f"music {os.path.basename(src)} ({take})"
            for src, take in cutlist.exclude_music_matches(manifest, takes)],
         "the manifest")
-    fps = float(manifest["fps"])
+    fps = float(fps or manifest["fps"])
     paths = {s["id"]: s["path"] for s in cutlist.sources(manifest)}
     spans, not_built, prev = [], [], None
     for i, span in enumerate(manifest["clips"][0]["spans"]):
@@ -429,7 +444,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     span whose outgoing source ends inside its plate (plate_handles). fps (a rate Resolve
     spells, 24 or 29.97) gives the new timeline its own frame rate, set while it is empty and
     read back, the project's left alone; it must be the manifest's rate. Omitted, the
-    timeline takes the project's (T2).
+    timeline takes the sources' rate when every source shares one whole rate of 30 or less
+    (rate_note says so), else the project's (T2).
     Returns {project, timeline, rate, size, track, plan, colour, bed, plates, plan_sha,
     dry_run, created, items, audio, problems, left_behind, ui_restore_problems,
     exit_status}; track is the video track the montage is on (2 when plates are on V1),
@@ -447,6 +463,13 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     if not name.endswith(AUTO):
         raise Refused(f"the timeline name must end with '{AUTO}' (got '{name}').")
     p = plan(manifest, exclude)
+    rate_note = None
+    if fps is None:
+        own = source_rate(sorted({r["path"] for r in p["spans"]}))
+        if own and abs(own - p["fps"]) > 0.01:
+            rate_note = (f"built at the sources' {own} fps; the manifest says {p['fps']:g} "
+                         f"(pass fps {p['fps']:g} to keep it)")
+            fps, p = own, plan(manifest, exclude, fps=own)
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
     missing = sorted({r["path"] for r in p["spans"] if not os.path.isfile(r["path"])}
@@ -495,6 +518,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     sha = plan_sha("assemble", pin.unique_id, name, rate, width, height, p, colour, bed, plates,
                    report, tl_colour, desqueeze, level, tail, mix, music_lvl, fps is not None)
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "timeline": name, "rate": rate,
+           "rate_note": rate_note,
            "size": [width, height], "track": p["track"], "plan": p, "colour": colour,
            "timeline_colour": tl_colour, "desqueeze": desqueeze, "shape": shape,
            "camera_level": level, "camera_streams": streams, "music_level": music_lvl, "camera_tail": tail, "mix": mix, "plates": plates, "exclude": p["exclude"], "exclude_note": p["exclude_note"],

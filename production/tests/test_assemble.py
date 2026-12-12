@@ -309,6 +309,30 @@ class TestApply(Base):
         self.assertEqual(r["problems"], [])
         self.assertEqual([row.get("Scaling") for row in r["items"]], [None, None, 3])
 
+    def test_the_sources_shared_rate_is_the_default(self):
+        with mock.patch.object(a, "source_rate", lambda paths: 25):
+            dry = self.go()
+            kept = self.go(fps=24)
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual((dry["rate"], kept["rate"]), ("25", "24"))
+        self.assertIn("sources' 25 fps", dry["rate_note"])
+        self.assertIsNone(kept["rate_note"])
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+        self.assertEqual(float(tl.GetSetting("timelineFrameRate")), 25.0)
+        self.assertEqual(tl.GetItemListInTrack("video", 1)[0].GetDuration(), 25)
+
+    def test_source_rate_wants_one_whole_rate_of_30_or_less(self):
+        def probe(rates):
+            return lambda path: {"streams": [{"codec_type": "video",
+                                              "avg_frame_rate": rates[path]}]}
+        cases = [({"a": "25/1", "b": "25/1"}, 25), ({"a": "25/1", "b": "50/1"}, None),
+                 ({"a": "30000/1001"}, None), ({"a": "60/1"}, None), ({"a": "0/0"}, None)]
+        for rates, want in cases:
+            with mock.patch.object(a.dc, "check_tools", lambda **kw: None), \
+                    mock.patch.object(a.dc, "probe", probe(rates)):
+                self.assertEqual(a.source_rate(sorted(rates)), want, rates)
+
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))
         with self.assertRaisesRegex(Refused, "already exists"):
