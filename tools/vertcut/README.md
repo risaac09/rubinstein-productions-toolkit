@@ -97,6 +97,12 @@ the first pass. A transcript made elsewhere (rpresolve's `transcribe`, or a
 raw Whisper JSON) is screened in memory when read, from the Whisper numbers
 and text counts alone, and the tools say that singing was not screened.
 
+To bring word times closer to the speech before picking cut points, run
+`python3 -m rpresolve.wordalign <name>.json SOURCE --out <name>.aligned.json`
+from `production/` ([edit-assist.md](../../production/edit-assist.md#wordalign)).
+It re-times the safe JSON's words and leaves withheld spans and the screening
+as they are.
+
 The DaVinci ASR export is fine for *finding* moments, but its timings are too
 coarse to drive captions. This JSON is what the caption burner reads.
 
