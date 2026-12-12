@@ -182,6 +182,35 @@ class TestSavePowergrade(Base):
         self.assertNotIn("GrabStill", [c[1] for c in rf.CALLS])
         self.assertEqual(self.album.stills, [])
 
+    def test_linked_audio_selected_with_the_clip_still_grabs(self):
+        # linked selection puts the clip's audio item in GetSelectedClips too
+        audio = rf.Item("A001", 86400, 86500, rf.Clip("A001", "clip-a"))
+        self.look.tracks["audio"][0].append(audio)
+        self.look.selected = [self.item, audio]
+        _, real = self.run_tool(self.args())
+        self.assertTrue(real["ok"], real["detail"])
+        self.assertEqual(len(self.album.stills), 1)
+
+    def test_a_new_album_that_becomes_current_is_still_put_back(self):
+        make = self.gallery.CreateGalleryPowerGradeAlbum
+
+        def make_and_select():
+            a = make()
+            self.gallery.current = a  # as Resolve may do with a new album
+            return a
+        self.gallery.CreateGalleryPowerGradeAlbum = make_and_select
+        _, real = self.run_tool(self.args(album="House grades"))
+        self.assertTrue(real["ok"], real["detail"])
+        self.assertIs(self.gallery.current, self.gallery.stills_album)
+
+    def test_no_enabled_list_when_the_build_cannot_read_it(self):
+        self.item.graph.GetNodeEnabled = lambda i: None
+        dry, real = self.run_tool(self.args())
+        self.assertNotIn("enabled", dry["manifest"])
+        self.assertTrue(real["ok"], real["detail"])
+        with open(os.path.splitext(real["drx"])[0] + ".json", encoding="utf-8") as f:
+            self.assertNotIn("enabled", json.load(f))
+
     def test_refusals(self):
         Path(self.out, "Taken_1.1.1.drx").write_bytes(b"x")
         self.album.stills.append("old")

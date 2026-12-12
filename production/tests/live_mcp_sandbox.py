@@ -204,7 +204,10 @@ def selected_alone(resolve, timeline, index):
                                for i in range(1, int(project.GetTimelineCount() or 0) + 1))
                    if t.GetName() == timeline), None)
         items = (tl.GetItemListInTrack("video", 1) or []) if tl else []
-        sel = [x.GetUniqueId() for x in tl.GetSelectedClips() or []] if tl else []
+        video = {x.GetUniqueId() for t in range(1, int(tl.GetTrackCount("video") or 0) + 1)
+                 for x in tl.GetItemListInTrack("video", t) or []} if tl else set()
+        # linked audio and transitions selected with the clip do not count, as in powergrade._selected
+        sel = [u for u in (x.GetUniqueId() for x in tl.GetSelectedClips() or []) if u in video] if tl else []
         return len(items) >= index and sel == [items[index - 1].GetUniqueId()]
 
 

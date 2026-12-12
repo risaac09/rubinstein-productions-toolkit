@@ -64,13 +64,21 @@ def _timecode(tl, frame):
 
 
 def _selected(tl):
-    return [api._safe_call(c, "GetUniqueId") for c in api._safe_call(tl, "GetSelectedClips") or []]
+    """Selected video items: a clip's linked audio and transitions selected with it do not count."""
+    video = {api._safe_call(x, "GetUniqueId")
+             for t in range(1, int(api._safe_call(tl, "GetTrackCount", "video") or 0) + 1)
+             for x in api._safe_call(tl, "GetItemListInTrack", "video", t) or []}
+    picked = (api._safe_call(c, "GetUniqueId") for c in api._safe_call(tl, "GetSelectedClips") or [])
+    return [u for u in picked if u in video]
 
 
 def manifest_of(g):
     """The apply_grade manifest of a read_grade result."""
-    return {"num_nodes": g["num_nodes"], "labels": [n["label"] for n in g["nodes"]],
-            "enabled": [n["enabled"] for n in g["nodes"]]}
+    man = {"num_nodes": g["num_nodes"], "labels": [n["label"] for n in g["nodes"]]}
+    enabled = [n["enabled"] for n in g["nodes"]]
+    if all(isinstance(e, bool) for e in enabled):  # a build without GetNodeEnabled reads None
+        man["enabled"] = enabled
+    return man
 
 
 def save_powergrade(resolve, project_name, timeline, item, name, album, out_dir, track=1,
@@ -168,12 +176,12 @@ def _grab_and_export(resolve, project, gallery, tl, it, tc, pg, album, name, out
                        f"'{tl.GetName()}' (T49: GrabStill takes the selected clip, and the API "
                        "cannot select one). Click it on the Color page and rerun; nothing was "
                        "grabbed")
+    was = gallery.GetCurrentStillAlbum()  # before a new album can become current
     if pg is None:
         pg = gallery.CreateGalleryPowerGradeAlbum()
         if not pg or not gallery.SetAlbumName(pg, album) or gallery.GetAlbumName(pg) != album:
             return False, f"could not make the PowerGrade album '{album}'"
         out["album_made"] = True
-    was = gallery.GetCurrentStillAlbum()
     count = len(pg.GetStills() or [])
     if not gallery.SetCurrentStillAlbum(pg):
         return False, f"could not make '{album}' the current album, so nothing was grabbed"
