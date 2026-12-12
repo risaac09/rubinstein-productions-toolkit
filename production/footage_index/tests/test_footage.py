@@ -556,6 +556,22 @@ def test_plan_gated_one_state_exclusions_diversity(shoot, monkeypatch):
     assert k[1] == k[2]
 
 
+def test_a_take_with_speech_is_left_out_of_a_method_plan(shoot):
+    from footage_index import edit
+    c, _ = shoot
+    first = edit.fill_slots(c, METHOD, SH + "/", gate=G.load(c, SH), trim_mode="centre")
+    assert first["speech"]["left_out"] == [] and "transcribed" in first["speech"]["note"]
+    rel = first["slots"][0]["relpath"]
+    cid = c.execute("SELECT id FROM clips WHERE relpath=?", (rel,)).fetchone()[0]
+    add = "INSERT INTO speech(clip_id, t_in, t_out, text) VALUES (?,0,1,?)"
+    c.execute(add, (cid, "um"))
+    assert edit.talking(c, SH + "/") == set()  # a stray word is not a talking take
+    c.execute(add, (cid, "so here we are"))
+    again = edit.fill_slots(c, METHOD, SH + "/", gate=G.load(c, SH), trim_mode="centre")
+    assert again["speech"] == {"left_out": [rel]} and rel not in [s.get("relpath") for s in again["slots"]]
+    c.rollback()
+
+
 def test_plan_trim_and_beats(shoot, monkeypatch):
     c, _ = shoot
     calls = []
@@ -586,6 +602,7 @@ def test_fill_slots_asks_again_when_every_candidate_is_taken(monkeypatch):
         return [{"relpath": rel, "duration": 10.0, "t": 5.0, "t_in": 4.0, "t_out": 6.0, "id": 1, "sim": 0.1, "thumb": "", "fps": 24}]
 
     monkeypatch.setattr(edit, "candidates", one)
+    monkeypatch.setattr(edit, "talking", lambda c, prefix: set())
     m = {"id": "m", "slots": [{"role": "r", "query": "q", "seconds": 1.0}]}
     f = edit.fill_slots(None, m, "x", others=[({"x/held.mov"}, 1)], trim_mode="centre")
     assert f["slots"][0]["relpath"] == "x/free.mov"
