@@ -786,6 +786,9 @@ def _colour_line(r):
     bits = ([f"{len(tag)} to tag" if r["dry_run"] else
              f"{sum(1 for x in tag if x.get('result') == 'tagged')} of {len(tag)} tagged"]
             if tag else [])
+    reuse = sum(1 for x in rows if x["action"] == "reuse")
+    if reuse:
+        bits.append(f"{reuse} pool clip(s) reused")
     flagged = [os.path.basename(x["path"]) for x in rows if x["flag"]]
     if flagged:
         bits.append("in the pool before this run, log by detect and reading Rec.709: "
@@ -1858,9 +1861,11 @@ def register(registry):
         "back; any other transition is placed as a cut and named in the plan; effects are "
         "apply_effect's work. Colour (T30): detect runs on every source and the result lists, "
         "per file, the input colour space detect found and what a clip already in the methods "
-        "[auto] bin reads. On a colour-managed project a clip this run imports and detect can "
-        "pin gets Input Color Space and Data Level (written and read back; a file in another "
-        "bin is imported again as a new clip, which is tagged); a clip that was in the "
+        "[auto] bin reads. A pool clip in any bin that already reads what the run would write "
+        "(ingest's, say) is used as it is, not imported again. On a colour-managed project a clip this run imports and detect can "
+        "pin gets Input Color Space and Data Level (written and read back; a pool clip in any "
+        "bin that already reads what the run would write, ingest's say, is used as it is; any "
+        "other is imported again as a new clip, which is tagged); a clip that was in the "
         "pool is never written, and one that is log by detect and reads Rec.709 is a "
         "problem; a file detect cannot pin gets a note. An unmanaged project is not tagged. "
         "Every item's length is read back. A scale-window or crop-window on any span after the "

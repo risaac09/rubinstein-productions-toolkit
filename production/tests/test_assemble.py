@@ -333,6 +333,23 @@ class TestApply(Base):
                     mock.patch.object(a.dc, "probe", probe(rates)):
                 self.assertEqual(a.source_rate(sorted(rates)), want, rates)
 
+    def test_a_pool_clip_that_already_reads_as_wanted_is_not_imported_again(self):
+        self.project.settings["colorScienceMode"] = "davinciYRGBColorManagedv2"
+        root = self.project.GetMediaPool().GetRootFolder()
+        cam = self.project.GetMediaPool().AddSubFolder(root, "Camera A")
+        self.project.GetMediaPool().SetCurrentFolder(cam)
+        ready, stale = self.project.GetMediaPool().ImportMedia([self.one, self.two])
+        ready.props["Input Color Space"] = self.detected[self.one]["input_color_space"]
+        ready.props["Data Level"] = a.rpingest.DATA_LEVELS.get(
+            self.detected[self.one]["data_level"], ready.props.get("Data Level"))
+        done = len(rf.CALLS)
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        self.assertEqual([x["action"] for x in r["colour"]["sources"]], ["reuse", "tag"])
+        imported = [p for c in rf.CALLS[done:] if c[1] == "ImportMedia" for p in c[2][0]]
+        self.assertNotIn(self.one, imported)
+        self.assertIn(self.two, imported)
+
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))
         with self.assertRaisesRegex(Refused, "already exists"):
@@ -1709,7 +1726,7 @@ class TestDesqueeze(Base):
         self.project.timelines.pop()
         dry = self.go(name="Again [auto]")
         self.clip(self.two).props["PAR"] = "1.33"  # a person changed it after the plan
-        with mock.patch.object(a, "desqueeze_plan", lambda root, p: dry["desqueeze"]):
+        with mock.patch.object(a, "desqueeze_plan", lambda *args: dry["desqueeze"]):
             r = self.go(name="Again [auto]", dry_run=False, expect_sha=dry["plan_sha"])
         self.assertTrue(r["desqueeze"][0]["result"].startswith("left"), r["desqueeze"])
         self.assertEqual(self.clip(self.two).props["PAR"], "1.33")

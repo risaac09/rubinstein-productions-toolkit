@@ -253,6 +253,33 @@ def _pool_paths(root):
             if p}
 
 
+def _squeeze_set(p):
+    return {s["path"]: s["factor"] for s in p["squeeze"] if s["set"]}
+
+
+def _ready(clip, detected, data_level, factor):
+    """True when a pool clip already reads what this run would write on a new import of its
+    file, so the build can use it and write nothing on it."""
+    def read(key):
+        return str(clip.GetClipProperty(key) or "")
+    par = read(PAR)
+    return ((not detected or read("Input Color Space") == detected)
+            and (not data_level or read("Data Level") == data_level)
+            and (par == par_text(factor) if factor else par in ("", SQUARE)))
+
+
+def reused_clips(root, colour, p):
+    """{path: clip} for the colour rows marked 'reuse': the pool clip, in any bin, that
+    already reads as wanted (ingest's, usually), so no second copy is imported."""
+    rows = {rpingest.norm_path(r["path"]): r for r in colour["sources"] if r["action"] == "reuse"}
+    found, squeeze = {}, _squeeze_set(p)
+    for clip in _all_clips(root):
+        row = rows.get(rpingest.norm_path(clip.GetClipProperty("File Path") or ""))
+        if row and row["path"] not in found and _ready(clip, *row["wants"], squeeze.get(row["path"])):
+            found[row["path"]] = clip
+    return found
+
+
 def _wrong(detected, current):
     """A problem line when detect pins a space that is not display video (log, HLG) and the
     clip reads Rec.709: the picture would render unconverted."""
@@ -270,10 +297,11 @@ def colour_plan(project, root, p):
     flag, note}. detected is detect's input colour space ('' when it cannot pin the file),
     in_pool whether the file is a clip anywhere in the pool, current what the clip the
     timeline will use reads (None when this run will import it). The build reuses a clip in
-    the 'methods [auto]' bin and imports any other file as a new clip, so action is 'left'
-    (in that bin before this run: never written), 'tag' (a new import detect can pin: the
-    build writes it, even when the file also sits in another bin) or 'none' (nothing to
-    write; the note says why)."""
+    the 'methods [auto]' bin, or one in any bin that already reads what it would write, and
+    imports any other file as a new clip, so action is 'left' (in that bin before this run:
+    never written), 'reuse' (a pool clip that already reads as wanted: never written), 'tag'
+    (a new import detect can pin: the build writes it, even when the file also sits in
+    another bin) or 'none' (nothing to write; the note says why)."""
     science = str(project.GetSetting("colorScienceMode") or "")
     managed = science.startswith("davinciYRGBColorManaged")
     paths = list(dict.fromkeys(r["path"] for r in p["spans"]))
@@ -286,7 +314,9 @@ def colour_plan(project, root, p):
         notes.append(err)
     folder = _bin(None, root, make=False)  # the build's own test: a File Path in this bin is reused
     in_bin = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []} if folder else {}
-    pool = _pool_paths(root)
+    pool, squeeze = {}, _squeeze_set(p)
+    for c in _all_clips(root):
+        pool.setdefault(rpingest.norm_path(c.GetClipProperty("File Path") or ""), []).append(c)
     det = {rpingest.norm_path(r["path"]): r for r in rows}
     ent = {rpingest.norm_path(e["path"]): e
            for e in rpingest.plan_ingest(rows, list(in_bin), parent=BIN)}
@@ -315,6 +345,13 @@ def colour_plan(project, root, p):
                                "that one, the existing clip is not touched")
         else:
             row["note"] = e["reason"] + "; not tagged"
+        if clip is None:
+            tags = managed and e is not None and e["action"] == rpingest.TAG
+            wants = (row["detected"], row["data_level"]) if tags else ("", "")
+            ready = next((c for c in pool.get(key, []) if _ready(c, *wants, squeeze.get(path))), None)
+            if ready is not None:
+                row.update(action="reuse", wants=wants, note="" if tags else row["note"],
+                           current=str(ready.GetClipProperty("Input Color Space") or ""))
         sources.append(row)
     if not managed:
         notes.append(f"colorScienceMode is '{science}': Input Color Space tags only take effect "
@@ -500,12 +537,14 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                       "is taken. Build at 30 (or 24, 60), or make a 29.97 project by hand and "
                       "build there without fps.")
     colour = colour_plan(project, root, p)
-    desqueeze = desqueeze_plan(root, p)
+    reused = reused_clips(root, colour, p)
+    desqueeze = desqueeze_plan(root, p, reused)
     shape = shape_plan(p, width, height)
     level = sound_level(p)
     folder = _bin(None, root, make=False)
-    streams = camera_streams(p, {c.GetClipProperty("File Path") for c in
-                                 folder.GetClipList() or []} if folder else ()) if p["sound"] else []
+    streams = camera_streams(p, {*reused, *(c.GetClipProperty("File Path") for c in
+                                            (folder.GetClipList() or [] if folder else []))}
+                             ) if p["sound"] else []
     tl_colour = {k: str(project.GetSetting(k) or "") for k in cm.TIMELINE_COLOUR_KEYS}
     music_lvl = music_level(p, bed_plan(p, manifest, bed_dir, tl_fps)) if p["music_lufs"] is not None else None
     if music_lvl:
@@ -569,7 +608,8 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
     folder = _bin(media_pool, root, make=True)
     if not folder or not media_pool.SetCurrentFolder(folder):
         raise api.WriteNotApplied(f"could not open the bin '{BIN}'")
-    have = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}
+    have = {**reused_clips(root, out["colour"], p),
+            **{c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}}
     music = out["bed"]["path"] if p["music"] else None  # the baked bed, never the original
     tail = out["camera_tail"]["path"] if out["camera_tail"] else None
     want = sorted({r["path"] for r in p["spans"]} | ({music} if music else set())
@@ -790,7 +830,7 @@ def par_text(factor):
     return f"{factor:.1f}" if float(factor).is_integer() else f"{factor:g}"
 
 
-def desqueeze_plan(root, p):
+def desqueeze_plan(root, p, reused=None):
     """One row per source this run sets a pixel aspect ratio on: {path, factor, par, current,
     action, warning}. current is what the clip in the 'methods [auto]' bin reads now (None
     when the run will import it); action 'set' (square, or not imported yet), 'already'
@@ -798,6 +838,7 @@ def desqueeze_plan(root, p):
     warning). A BRAW file is set with a warning too."""
     folder = _bin(None, root, make=False)
     in_bin = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []} if folder else {}
+    in_bin = {**(reused or {}), **in_bin}
     rows = []
     for r in p["squeeze"]:
         if not r["set"]:
@@ -901,7 +942,7 @@ def _colour(out, have, imported, before):
             except api.WriteNotApplied as e:
                 row["result"] = f"FAILED: {e}"
                 problems.append(f"colour: {base}: {e}")
-        elif row["action"] in ("tag", "left"):
+        elif row["action"] in ("tag", "left", "reuse"):
             if row["action"] == "tag":
                 row["result"] = "not written: the clip was already in the pool"
             row["current"] = str(clip.GetClipProperty("Input Color Space") or "")
