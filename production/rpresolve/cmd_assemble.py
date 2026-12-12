@@ -55,6 +55,7 @@ import math
 import os
 
 from rpresolve import api, cli, cutlist, ledgercheck
+from rpresolve import cut as rpcut
 from rpresolve import colormgmt as cm
 from rpresolve import detect as rpdetect
 from rpresolve import ingest as rpingest
@@ -639,13 +640,15 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
                 problems.append(f"item {r['index']} sits at frame {it.GetStart() - tl.GetStartFrame()}, "
                                 f"planned {info['recordFrame'] - tl.GetStartFrame()}")
             row.update(_zoom(it, r["scale"], r.get("zoom_x"), problems, f"item {r['index']}"))
+            row.update(_fill(it, have[r["path"]], p, r["path"], width, height, problems,
+                             f"item {r['index']}"))
             out["items"].append(row)
         if p["sound"]:
             check()
             out["camera_audio"] = _camera_audio(tl, media_pool, p, infos, items, problems, out,
                                                 have.get(tail), tl_fps)
             _camera_level(out, tl, p, problems)
-        _plates(out, tl, media_pool, have, p, ends, tl_fps, check)
+        _plates(out, tl, media_pool, have, p, ends, tl_fps, check, width, height)
         for r in p["spans"]:  # centred on the cut, so it needs handles either side
             if r.get("transition") and len(items) >= r["index"]:
                 want = r["transition"]["frames"]
@@ -689,7 +692,22 @@ def _zoom(it, scale, zoom_x, problems, who):
     return got
 
 
-def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
+def _fill(it, clip, p, path, width, height, problems, who):
+    """A timeline that reads scaleToCrop still renders the project's input scaling (T12), so
+    an item whose picture is another shape than the timeline, or cannot be read, gets its own
+    Scaling Fill. Returns what was read back."""
+    w, h = rpcut.parse_resolution(api._safe_call(clip, "GetClipProperty", "Resolution"))
+    factor = next((s["factor"] for s in p["squeeze"] if s["path"] == path), 1)
+    if w and h and abs(w * factor / h / (width / height) - 1) < 0.005:
+        return {}
+    try:
+        return {"Scaling": api.set_property_checked(it, rpcut.ITEM_SCALING, rpcut.FILL)}
+    except api.WriteNotApplied as e:
+        problems.append(f"{who}: {e}")
+        return {}
+
+
+def _plates(out, tl, media_pool, have, p, ends, tl_fps, check, width, height):
     """The plates on V1: each window span's previous clip, from where that span's source
     stopped, at the window span's first frame, with the previous span's static scale. Read
     back: how many, where, how long, from which source frame."""
@@ -730,6 +748,9 @@ def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
             problems.append(f"the plate under item {row['into']} is {it.GetName()}, not the "
                             "outgoing shot")
         _zoom(it, scale, p["spans"][row["into"] - 2].get("zoom_x"), problems,
+              f"the plate under item {row['into']}")
+        path = p["spans"][row["into"] - 2]["path"]
+        _fill(it, have[path], p, path, width, height, problems,
               f"the plate under item {row['into']}")
 
 

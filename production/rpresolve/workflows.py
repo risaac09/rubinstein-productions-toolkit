@@ -1433,8 +1433,8 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     size and input scaling, from the entry's centre and scale.
     A timeline not ending ' [auto]' is warned and snapshotted first.
     Refused: a timeline whose size, or
-    input scaling, is not the plan's; an item whose own Scaling is not 0
-    (cut.item_scaling). Per item, refused: no plan entry, an entry with no
+    input scaling, is not the plan's; an item whose own Scaling is not 0, or Fill
+    on a scaleToCrop timeline (cut.item_scaling). Per item, refused: no plan entry, an entry with no
     crop (manual, no_face), a clip whose resolution is not the one planned,
     a scale below the fill scale unless allow_bars (it would show black).
     An entry whose move is 'none' writes nothing (centre fill already keeps
@@ -1464,7 +1464,9 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     bad = [n for n in wanted if not 1 <= n <= len(all_items)]
     if bad:
         raise Refused(f"no item(s) {bad} on V{track} ({len(all_items)} item(s)).")
-    own, _ = rpcut.item_scaling([all_items[n - 1] for n in wanted])
+    # An item on Fill renders as scaleToCrop does (assemble_timeline sets it, T12).
+    own, _ = rpcut.item_scaling([all_items[n - 1] for n in wanted],
+                                ok=(0, rpcut.FILL) if scaling == rf.SCALE_TO_CROP else (0,))
     if own:
         raise Refused(f"on '{tl_name}', {'; '.join(own)}; the transform is computed for 0 "
                       "(use project settings), so set it back in the Inspector first")

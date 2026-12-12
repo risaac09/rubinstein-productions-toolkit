@@ -301,6 +301,14 @@ class TestApply(Base):
         self.assertEqual((r["exit_status"], r["left_behind"], r["items"]), (1, "Shoot m v1 [auto]", []))
         self.assertIn("timelineFrameRate: wrote 30, read back 24.0", r["problems"][0])
 
+    def test_only_an_item_of_another_shape_is_put_on_fill(self):
+        sizes = {self.one: "3840x2160", self.two: "1080x1920"}
+        for path, size in sizes.items():
+            rf.IMPORT_PROPS[path] = {**rf.IMPORT_PROPS[path], "Resolution": size}
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        self.assertEqual([row.get("Scaling") for row in r["items"]], [None, None, 3])
+
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))
         with self.assertRaisesRegex(Refused, "already exists"):
@@ -329,6 +337,8 @@ class TestApply(Base):
         self.assertEqual([i.source for i in items], [(60, 90), (90, 105), (600, 615)])
         self.assertEqual((items[1].props["ZoomX"], items[1].props["ZoomY"]), (1.15, 1.15))
         self.assertNotIn("ZoomX", items[0].props)
+        # no clip reports a size here, so every item is put on Fill (T12)
+        self.assertEqual([i.props["Scaling"] for i in items], [3, 3, 3])
         audio = tl.GetItemListInTrack("audio", 1)
         self.assertEqual(len(audio), 1)
         self.assertEqual((audio[0].GetStart() - tl.GetStartFrame(), audio[0].GetDuration()), (0, 54))
