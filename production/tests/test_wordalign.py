@@ -115,6 +115,17 @@ class Align(unittest.TestCase):
         self.assertNotIn("moved_ms", out["segments"][0]["words"][0])
         self.assertEqual(len(out["segments"][0]["words"]), 2)
 
+    def test_a_screened_transcript_keeps_its_screening(self):
+        # vertcut's safe JSON: a withheld span is a label with no words, and a safety block
+        held = {"start": 2.2, "end": 2.8, "text": "[music]", "kind": "music", "redacted": True}
+        data = {**WORDS, "safety": {"audio_checked": True},
+                "segments": WORDS["segments"][:1] + [held] + WORDS["segments"][1:]}
+        wa = fake_whisperx()
+        out = wal.align(data, "audio", "en", wa, "model", {})
+        self.assertNotIn("[music]", [c["text"] for c in wa.calls])
+        self.assertEqual(out["segments"][1], held)
+        self.assertEqual(out["safety"], {"audio_checked": True})
+
     def test_no_words_to_align_is_an_error(self):
         with self.assertRaises(wal.WordalignError):
             wal.align({"segments": [{"start": 0, "end": 1, "text": "x"}]}, "a", "en", fake_whisperx(), "m", {})

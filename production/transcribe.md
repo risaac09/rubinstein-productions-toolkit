@@ -47,6 +47,9 @@ those are single runs.
 
 Use the prompted file to find fillers (`trim-review --words fillers.json`) and
 check each on the waveform. Keep captions and the paper edit on the plain pass.
+For cut points, put the prompted file through `wordalign`: on one interview it
+found 18 to 20 of 22 pause edges against 15 for the plain pass
+([edit-assist.md](edit-assist.md#wordalign)).
 
 ## Output
 
