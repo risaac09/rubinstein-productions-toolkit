@@ -194,7 +194,11 @@ Build once on screen, save the result as a file, and reapply it by API on every 
   back and checks it against the label manifest.
 - Grades go through the `Graph` object from `item.GetNodeGraph()`:
   `GetNumNodes()`, `GetNodeLabel(i)`, `GetLUT(i)`, `SetLUT(i, path)`,
-  `GetToolsInNode(i)` and `SetNodeEnabled(i, bool)`. Node indexes are
+  `GetToolsInNode(i)`, `GetNodeEnabled(i)` and `SetNodeEnabled(i, bool)`.
+  The grade fingerprint (`grade.graph_fingerprint`) holds each node's label,
+  LUT, tools and enabled state, so a node switched off counts as a change and
+  a graph with one off is not default; `timeline_items` with `grades` shows
+  `enabled` per node (None on a build before 21.2). Node indexes are
   1-based. `TimelineItem.GetNumNodes`, `SetLUT` and `GetLUT` are deprecated
   aliases.
 - `SetLUT` only accepts a LUT Resolve has scanned (`Project.RefreshLUTList()`

@@ -81,16 +81,20 @@ def apply_lut_to_item(item, node_index, lut_path, lut_roots=()):
 
 def graph_fingerprint(graph):
     """What the scripting API can read of a node graph: per node its label,
-    LUT, and (where the build has GetToolsInNode) tool list. Used to tell
+    LUT, tool list (where the build has GetToolsInNode) and enabled state
+    (where it has GetNodeEnabled, 21.2; None before). Used to tell
     an applied grade from a no-op, since a .drx stores its node graph in an
     opaque binary blob that cannot be compared against directly."""
     count = int(graph.GetNumNodes() or 0)
     tools = getattr(graph, "GetToolsInNode", None)
+    enabled = getattr(graph, "GetNodeEnabled", None)
     nodes = []
     for i in range(1, count + 1):
         node_tools = tools(i) if tools else None
+        on = enabled(i) if enabled else None
         nodes.append((graph.GetNodeLabel(i) or "", graph.GetLUT(i) or "",
-                      tuple(node_tools) if isinstance(node_tools, (list, tuple)) else node_tools))
+                      tuple(node_tools) if isinstance(node_tools, (list, tuple)) else node_tools,
+                      on if isinstance(on, bool) else None))
     return tuple(nodes)
 
 
@@ -160,15 +164,16 @@ def apply_drx_to_items(items, drx_path, grade_mode):
 
 def read_grade(item):
     """What the API can read of an item's grade: {version, color_group,
-    num_nodes, nodes: [{index, label, lut, tools}], fingerprint}. tools is
-    None where the build returns None (a node still at default)."""
+    num_nodes, nodes: [{index, label, lut, tools, enabled}], fingerprint}.
+    tools is None where the build returns None (a node still at default);
+    enabled is None where the build has no GetNodeEnabled."""
     graph = item.GetNodeGraph()
     if not graph:
         return None
     fp = graph_fingerprint(graph)
     nodes = [{"index": i, "label": label, "lut": lut,
-              "tools": list(tools) if isinstance(tools, tuple) else tools}
-             for i, (label, lut, tools) in enumerate(fp, 1)]
+              "tools": list(tools) if isinstance(tools, tuple) else tools, "enabled": on}
+             for i, (label, lut, tools, on) in enumerate(fp, 1)]
     group = getattr(item, "GetColorGroup", None)
     group = group() if group else None
     return {"version": item_version(item),
@@ -178,8 +183,10 @@ def read_grade(item):
 
 def is_default_graph(fp):
     """True for a graph a script can overwrite without losing work: at most
-    one node, unlabelled, with no LUT and no tools."""
-    return len(fp) <= 1 and all(not label and not lut and not tools for label, lut, tools in fp)
+    one node, unlabelled, with no LUT, no tools, and not switched off (a
+    disabled node is someone's choice)."""
+    return len(fp) <= 1 and all(not label and not lut and not tools and False not in rest
+                                for label, lut, tools, *rest in fp)
 
 
 def item_version(item):

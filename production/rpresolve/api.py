@@ -513,9 +513,10 @@ def graph_labels(graph):
 
 
 def assert_graph_matches(graph, manifest):
-    """Compare a node graph against {"num_nodes": int, "labels": [str]}.
-    Either key may be omitted. Returns a list of mismatch strings; empty
-    means the graph matches."""
+    """Compare a node graph against {"num_nodes": int, "labels": [str],
+    "enabled": [bool]}. Any key may be omitted; enabled is checked only
+    where the build has GetNodeEnabled (21.2). Returns a list of mismatch
+    strings; empty means the graph matches."""
     mismatches = []
     count = int(graph.GetNumNodes() or 0)
     expected_count = manifest.get("num_nodes")
@@ -530,6 +531,17 @@ def assert_graph_matches(graph, manifest):
             got = actual[i] if i < len(actual) else None
             if want != got:
                 mismatches.append(f"node {i + 1} label: expected {want!r}, got {got!r}")
+
+    expected_on = manifest.get("enabled")
+    read_on = getattr(graph, "GetNodeEnabled", None)
+    if expected_on is not None and read_on:
+        for i, want in enumerate(expected_on[:count], 1):
+            got = read_on(i)
+            # a manifest saved on a build without GetNodeEnabled holds null: nothing to check
+            if not isinstance(want, bool) or not isinstance(got, bool):
+                continue
+            if want != got:
+                mismatches.append(f"node {i} enabled: expected {want}, got {got!r}")
     return mismatches
 
 

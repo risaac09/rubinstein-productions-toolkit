@@ -129,8 +129,23 @@ class TestGrade(unittest.TestCase):
         self.assertFalse(grade.is_default_graph(g["fingerprint"]))
         self.assertTrue(grade.is_default_graph(grade.read_grade(FakeItem([("", "", None)]))["fingerprint"]))
         self.assertTrue(grade.is_default_graph(()))
+        self.assertIsNone(g["nodes"][0]["enabled"])  # a build with no GetNodeEnabled
         remote = FakeItem([("", "", None)], {"versionName": "V", "versionType": 1})
         self.assertEqual(grade.item_version(remote)["type"], "remote")
+
+
+    def test_enabled_state_in_the_fingerprint(self):
+        item = FakeItem([("", "", None)])
+        item.graph.GetNodeEnabled = lambda i: False
+        g = grade.read_grade(item)
+        self.assertEqual(g["nodes"][0]["enabled"], False)
+        self.assertEqual(g["fingerprint"], (("", "", None, False),))
+        # one empty node switched off is someone's choice, not a default graph
+        self.assertFalse(grade.is_default_graph(g["fingerprint"]))
+        item.graph.GetNodeEnabled = lambda i: True
+        on = grade.read_grade(item)
+        self.assertTrue(grade.is_default_graph(on["fingerprint"]))
+        self.assertNotEqual(on["fingerprint"], g["fingerprint"])
 
 
 class FakeQueue:
