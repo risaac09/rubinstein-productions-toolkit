@@ -58,7 +58,7 @@ they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 61 tools: 5 reads, 27 offline tools
+tool must name that project. There are 62 tools: 5 reads, 28 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
 record, and `sheets` writes contact sheets to a local folder) and 29
 writes.
