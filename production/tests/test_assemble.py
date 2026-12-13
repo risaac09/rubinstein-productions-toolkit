@@ -317,6 +317,7 @@ class TestApply(Base):
             r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
         self.assertEqual((dry["rate"], kept["rate"]), ("25", "24"))
         self.assertIn("sources' 25 fps", dry["rate_note"])
+        self.assertIn("no captions", dry["rate_note"])  # the project runs at 24
         self.assertIsNone(kept["rate_note"])
         self.assertEqual((r["exit_status"], r["problems"]), (0, []))
         tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
@@ -371,6 +372,12 @@ class TestApply(Base):
         self.assertEqual(r["problems"], [])
         silence = [c[2][0][0] for c in rf.CALLS if c[1] == "AppendToTimeline"][-1]
         self.assertAlmostEqual(silence["endFrame"] * 25 / 24, r["end_black"]["frames"])
+
+    def test_a_manifest_already_at_the_sources_rate_builds_in_a_project_that_is_not(self):
+        self.manifest["fps"] = 25
+        with mock.patch.object(a, "source_rate", lambda paths: 25):
+            r = self.go(dry_run=False)
+        self.assertEqual((r["rate"], r["problems"]), ("25", []))
 
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))

@@ -548,10 +548,12 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     rate_note = None
     if fps is None:
         own = source_rate(sorted({r["path"] for r in p["spans"]}))
-        if own and abs(own - p["fps"]) > 0.01:
-            rate_note = (f"built at the sources' {own} fps; the manifest says {p['fps']:g} "
-                         f"(pass fps {p['fps']:g} to keep it)")
-            fps, p = own, plan(manifest, exclude, fps=own)
+        if own:
+            if abs(own - p["fps"]) > 0.01:
+                rate_note = (f"built at the sources' {own} fps; the manifest says {p['fps']:g} "
+                             f"(pass fps {p['fps']:g} to keep it)")
+                p = plan(manifest, exclude, fps=own)
+            fps = own  # also when the manifest already says it and the project does not
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
     missing = sorted({r["path"] for r in p["spans"] if not os.path.isfile(r["path"])}
@@ -581,6 +583,9 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                       f"that runs at {project.GetSetting('timelineFrameRate')}: only a whole rate "
                       "is taken. Build at 30 (or 24, 60), or make a 29.97 project by hand and "
                       "build there without fps.")
+    captions = deliver.caption_rate_note(rate, project.GetSetting("timelineFrameRate"))
+    if captions:
+        rate_note = "; ".join(filter(None, (rate_note, f"WARNING: {captions}")))
     colour = colour_plan(project, root, p)
     reused = reused_clips(root, colour, p)
     desqueeze = desqueeze_plan(root, p, reused)
