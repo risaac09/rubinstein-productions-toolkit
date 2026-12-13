@@ -58,7 +58,7 @@ they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 61 tools: 5 reads, 27 offline tools
+tool must name that project. There are 62 tools: 5 reads, 28 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
 record, and `sheets` writes contact sheets to a local folder) and 29
 writes.
@@ -90,13 +90,14 @@ writes.
 | `pipeline_proof` | offline | A test render against a reference render: luma and chroma shift, range, level shift, PSNR, SSIM and VMAF (where ffmpeg has libvmaf), PASS or FAIL per row. Needs numpy. |
 | `deliver_manifest` | offline | A delivery folder's `manifest.md` and `checksums.txt` as a preview, or with `verify` a re-check of `checksums.txt` against the files. Writes nothing; the CLI's `deliver-manifest` writes the two files. |
 | `perceive` | offline | **Frozen.** One frame as scopes, a Lab palette and numbers (faces, skin, lighting ratio), with an optional reference, as a packet folder outside any repository. Needs numpy. |
+| `balance` | offline | Per-shot exposure and white balance (`lutlab balance`): CDL values for `cdl_apply`, with `balance.json`, `.cc` and `.cube` files in a folder outside any repository. Reads whole clips. A CDL is right only on a node that sees its code space: the footage's own, or `cdl_space` `di` under DaVinci Wide Gamut Intermediate (white balance approximate there). Needs numpy and OpenCV. |
 | `audio_report` | offline | Loudness over time, spectrogram, peaks, clipping, clicks, silences and octave balance of one audio stream: `audio-report.json` and two PNGs in a folder outside any repository, flags in the reply. Needs numpy. |
 | `ograf_template_check` | offline | The installed OGraf templates against the toolkit's copies, by sha256: installed, missing or stale per file, with a restart notice when a file went in after Resolve started. Reads only; never copies. |
 | `overlay_check` | offline | A graphic master rendered with alpha: tags, frame rate, clear and opaque frames, edge fringe and brand colour at named pixels, PASS, FAIL or SKIP per row. Needs numpy. |
 | `edit_methods` | offline | The edit methods in `production/edit-methods/` (reusable social edit recipes, one timed slot per shot), each checked against the method format: id, fits tags, aspect, length, slot count; with `id` or `path`, one method in full or why it is not sound. See [edit-methods.md](edit-methods.md). |
 | `notes` | offline | Cut on the notes a song plays. More: [tool notes](resolve-traps.md#notes). |
 | `shotlist` | offline | A shot list written in story order. More: [tool notes](resolve-traps.md#shotlist). |
-| `watch` | offline | The first, middle and last frame of every shot, read before review. `action` `sheets` draws them and `watch.json` into `out`; `ack` records the sheets were read, one note line per shot; `status` says acked or why not (exit 1 when not). Needs ffmpeg, and Pillow for `sheets`. |
+| `watch` | offline | The first, middle and last frame of every shot, read before review. `action` `sheets` draws them and `watch.json` into `out`; `ack` records the sheets were read, one note line per shot (`ack` and `status` also take a `sheets` footage folder, one line per clip); `status` says acked or why not (exit 1 when not). Needs ffmpeg, and Pillow for `sheets`. |
 | `ingest` | write | Import media under camera bins and tag Input Color Space and Data Level, reading each tag back. Skips files already in the pool, and derived files (renders and exports), which are not tagged (live-tested 2026-11-11, [T30](resolve-traps.md)). |
 | `cut` | write | Build `<prefix>_<clip> [auto]` timelines and their 9:16 and 1:1 versions (`aspects`, default 9:16) from a cut manifest, gated by endcheck. More: [tool notes](resolve-traps.md#cut). |
 | `duplicate_timeline_auto` | write | Copy a timeline to a new ` [auto]` name and compare every item with the origin. |
@@ -108,7 +109,7 @@ writes.
 | `apply_effect` | write | **Frozen.** A Fusion macro from `production/fusion-macros/` ([fusion-macros.md](fusion-macros.md)) on items of one track of an ` [auto]` timeline, built tool by tool and read back. More: [tool notes](resolve-traps.md#apply_effect). |
 | `assemble_timeline` | write | A method manifest ([edit-methods.md](edit-methods.md)) as a new ` [auto]` timeline at a given size, from clips at any frame rate, with its music on A1. More: [tool notes](resolve-traps.md#assemble_timeline). |
 | `vertical_apply` | write, destructive | **Frozen.** The 9:16 finish of a method build, on a ` [auto]` timeline: when the target does not exist, the source timeline is duplicated to it and the copy set to 1080x1920. More: [tool notes](resolve-traps.md#vertical_apply). |
-| `create_captions` | write | Resolve's auto captions on an ` [auto]` timeline that has no subtitle items, with characters per line and line breaks for its shape (`deliver.captions`), waited on through `GetCreateSubtitlesFromAudioStatus` (since 21.1.1 the call returns as the job starts; `job_status`, `error` and `previous_job` in the result), read back from the subtitle track. More: [tool notes](resolve-traps.md#create_captions). |
+| `create_captions` | write | Resolve's auto captions on an ` [auto]` timeline that has no subtitle items, with characters per line and line breaks for its shape (`deliver.captions`), waited on through `GetCreateSubtitlesFromAudioStatus` (since 21.1.1 the call returns as the job starts; `job_status`, `error` and `previous_job` in the result), read back from the subtitle track. Blocks that read only `[BLANK_AUDIO]`, made by this run, are deleted (`blank_removed`). More: [tool notes](resolve-traps.md#create_captions). |
 | `queue_render` | write | Queue one render job for a delivery destination, or one each for several with `destinations`, under the house file name; a render is never started. More: [tool notes](resolve-traps.md#queue_render). |
 | `sync` | write | Stack dual-system sound on a new ` [auto]` timeline: the reference on V1/A1, the other on A2 (or V2/A2) at the measured offset, every placement read back (start and source start exactly, length within a frame). More: [tool notes](resolve-traps.md#sync). |
 | `link_proxies` | write, changes a clip's proxy link | Link each BRAW clip to its ProRes LT proxy in `~/Movies/RPProxies/<project>` and set the project to prefer proxies, each read back. More: [tool notes](resolve-traps.md#link_proxies). |

@@ -473,7 +473,14 @@ def _set_inputs(comp, tool, inputs, specs, links, skipped, animated):
                 continue
             m.SetAttrs({"TOOLS_Name": src})
             if mod.get("KeyFrames"):
-                m.SetKeyFrames(relative_handles(mod["KeyFrames"]), True)
+                keys = relative_handles(mod["KeyFrames"])
+                m.SetKeyFrames(keys, True)
+                # A new spline can lose its frame-0 key in SetKeyFrames (an XY Path's X and Y,
+                # Resolve 21.2.1); SetInput adds one key and keeps the others (T68).
+                have = {int(round(float(f))) for f in (m.GetKeyFrames() or {})}
+                for frame, k in keys.items():
+                    if frame not in have:
+                        tool.SetInput(key, k[1], frame)
                 animated.append((tool.Name, key, src))
             _set_inputs(comp, m, mod.get("Inputs") or {}, specs, links, skipped, animated)
         else:

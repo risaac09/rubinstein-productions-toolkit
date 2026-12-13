@@ -300,7 +300,7 @@ def _framing_plan(args, ctx):
                                min_face_height=args.get("min_face_height"),
                                prefer=args["prefer"], allow_bars=args["allow_bars"],
                                scene=bool(args.get("scene")), check_cancel=ctx.check_cancel,
-                               hand=hand, framing=args.get("framing") or "centre",
+                               progress=ctx.progress, hand=hand, framing=args.get("framing") or "centre",
                                require_native=bool(args.get("require_native")))
     except BaseException:
         _drop_empty(None if args.get("out") else out)
@@ -725,6 +725,50 @@ def edit_methods(args, ctx):
     return {"ok": not bad, "methods": rows, "problems": bad,
             "summary": f"{len(rows)} sound method(s)" + (f"; {len(bad)} not sound: "
                                                           f"{', '.join(sorted(bad))}" if bad else "")}
+
+
+# ---------------------------------------------------------------------------
+# balance: lutlab balance, the per-shot exposure and white balance, as CDL values
+# ---------------------------------------------------------------------------
+
+def balance(args, ctx):
+    try:
+        import argparse
+        from lutlab import balance as lb
+    except ImportError as e:
+        raise _numpy("balance", e)
+    out = _outside_git(args["out"], "out")
+    argv = [_existing(s, "shots") for s in args["shots"]] + ["--out", out]
+    argv += _flags(args, ("camera", "space", "cdl_space", "frames", "wb_from", "target_L", "hero"))
+    for flag in ("neutral_box", "face"):
+        if args.get(flag):
+            argv += ["--" + flag.replace("_", "-"), *map(str, args[flag])]
+
+    def refuse(message):
+        raise ValueError(f"balance: {message}")
+
+    parser = argparse.ArgumentParser(prog="balance")
+    lb.add_arguments(parser)
+    parser.error = refuse
+    ns = parser.parse_args(argv)
+    ctx.check_cancel()
+    lb.run(ns, parser)
+    with open(os.path.join(out, "balance.json"), encoding="utf-8") as f:
+        shots = json.load(f)["shots"]
+    rows = []
+    for r in shots:
+        row = {k: r[k] for k in ("shot", "status", "ev", "temp_k", "tint", "cdl_space", "error") if k in r}
+        if r.get("cdl"):
+            c = r["cdl"]
+            row["cdl"] = dict({k: [round(float(v), 6) for v in c[k]] for k in ("slope", "offset", "power")},
+                              saturation=c["sat"])
+        rows.append(row)
+    solved = sum(r["status"] == "converged" for r in rows)
+    in_space = next((r["cdl_space"] for r in rows if "cdl_space" in r), "?")
+    return {"summary": f"balance: {solved} of {len(rows)} shot(s) solved. The CDLs are in {in_space} code values: "
+                       "apply one with cdl_apply only on a node that sees that encoding.",
+            "rows": rows, "file": os.path.join(out, "balance.json"),
+            "verdict": "pass" if solved == len(rows) else "review"}
 
 
 # ---------------------------------------------------------------------------
@@ -1387,6 +1431,32 @@ def register(registry):
                           "description": "Also write targets.json (numbers only)."}},
              ["file", "out"]),
         perceive, title="Perceive a frame", annotations=WRITE))
+    quad = {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
+    registry.add(Tool(
+        "balance",
+        "Per-shot exposure and white balance for video (lutlab balance): each shot's neutral is put on neutral and "
+        "its cheek on L* 64, skin hue left alone, and the correction comes back as ASC CDL values cdl_apply takes, "
+        "with balance.json, balance.md, a .cc and a .cube per shot in a folder outside any git working tree. It reads "
+        "whole clips (frames from the middle 80%), not a timeline item's range. A CDL is only right on a node that "
+        "sees its code space: the footage's own (before any input transform) by default, or cdl_space di for a node "
+        "under DaVinci Wide Gamut Intermediate, where white balance and tint are approximate. A shot with no neutral "
+        "is refused unless wb_from names one in the same light. Never connects to Resolve.",
+        _obj({"shots": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"},
+                        "description": "Absolute paths of video files or folders of frames."},
+              "out": {"type": "string", "description": "Absolute path of the output folder; an existing balance.json "
+                      "there is never overwritten."},
+              "camera": {"type": "string", "description": "A camera name lutlab knows (give camera or space)."},
+              "space": {"type": "string", "description": "The footage's space: vlog, bmdfilm5, logc3, logc4 or di."},
+              "cdl_space": {"type": "string", "description": "Code space of the CDL if not the footage's: di."},
+              "frames": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Frames per shot (default 8)."},
+              "neutral_box": dict(quad, description="x0 y0 x1 y1, normalised: a grey card in every frame."),
+              "face": dict(quad, description="x y w h, normalised: one face box for the shot."),
+              "wb_from": {"type": "string", "description": "A shot name, or FILE.json:SHOT of an earlier "
+                          "balance.json, whose white balance the others take."},
+              "target_L": {"type": "number", "description": "Cheek L* to set exposure to (default 64)."},
+              "hero": {"type": "string", "description": "Shot name the set table compares against."}},
+             ["shots", "out"]),
+        balance, title="Balance shots", annotations=WRITE))
     registry.add(Tool(
         "audio_report",
         "Loudness over time, spectrogram, peaks, clipping, clicks, silences and octave balance "
@@ -1527,7 +1597,8 @@ def register(registry):
         "Look at a draft or render before it goes to a reviewer. action sheets: the first, "
         "middle and last frame of every shot on contact sheets plus watch.json, in out. ack: "
         "record that the sheets were read, with one non-empty line per shot in a notes file; "
-        "refuses if the video changed. status: acked, or why not (exit 1 when not acked). "
+        "refuses if the video changed. ack and status also take a folder of footage sheets "
+        "(the sheets tool), one line per clip. status: acked, or why not (exit 1 when not acked). "
         "Returns the command's printed result and exit status. Needs ffmpeg, and Pillow for "
         "sheets. Never connects to Resolve. Writes files, so it is not read-only.",
         _obj({"action": {"type": "string", "enum": ["sheets", "ack", "status"]},
@@ -1548,7 +1619,8 @@ def register(registry):
         watch, title="Watch the shots", annotations=WRITE))
 
     # These write new files (never over an existing one), so none is read-only.
-    for name in ("survey", "measure", "reframe_plan", "trim_review", "perceive", "audio_report", "sheets"):
+    for name in ("survey", "measure", "reframe_plan", "trim_review", "perceive", "audio_report", "balance",
+                 "sheets"):
         registry.get(name).description += " Always writes new files, so it is not read-only."
     for name, when in (("detect", "out is given or the reply is paged"),
                        ("endcheck", "out is given or the reply is paged"),

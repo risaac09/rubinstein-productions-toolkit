@@ -53,8 +53,10 @@ cannot pin gets a note and no tag.
 import json
 import math
 import os
+import wave
 
 from rpresolve import api, cli, cutlist, ledgercheck
+from rpresolve import cut as rpcut
 from rpresolve import colormgmt as cm
 from rpresolve import detect as rpdetect
 from rpresolve import ingest as rpingest
@@ -83,7 +85,22 @@ def _black_frames(manifest, fps):
         return 0
 
 
-def plan(manifest, exclude=None):
+def source_rate(paths):
+    """The one whole frame rate, 30 at most, that every source's video runs at; else None
+    (mixed, NTSC, slow-motion capture, or a file ffprobe cannot read)."""
+    rates = set()
+    for path in paths:
+        try:
+            dc.check_tools(ffmpeg=False)
+            v = dc._video_stream(dc.probe(path))
+        except (dc.ToolMissing, dc.CheckError):
+            return None
+        rates.add(dc.rate((v or {}).get("avg_frame_rate")))
+    r = rates.pop() if len(rates) == 1 else None
+    return int(r) if r and r.denominator == 1 and r <= 30 else None
+
+
+def plan(manifest, exclude=None, fps=None):
     """The plan a manifest (a path or the dict) assembles into: {fps, spans: [{index,
     path, in, frames, scale, continues, window?, plate?}], frames, black_frames, music,
     track, not_built}. A span with a scale-window or crop-window after the first has
@@ -113,7 +130,7 @@ def plan(manifest, exclude=None):
         + [f"music {os.path.basename(src)} ({take})"
            for src, take in cutlist.exclude_music_matches(manifest, takes)],
         "the manifest")
-    fps = float(manifest["fps"])
+    fps = float(fps or manifest["fps"])
     paths = {s["id"]: s["path"] for s in cutlist.sources(manifest)}
     spans, not_built, prev = [], [], None
     for i, span in enumerate(manifest["clips"][0]["spans"]):
@@ -237,6 +254,33 @@ def _pool_paths(root):
             if p}
 
 
+def _squeeze_set(p):
+    return {s["path"]: s["factor"] for s in p["squeeze"] if s["set"]}
+
+
+def _ready(clip, detected, data_level, factor):
+    """True when a pool clip already reads what this run would write on a new import of its
+    file, so the build can use it and write nothing on it."""
+    def read(key):
+        return str(clip.GetClipProperty(key) or "")
+    par = read(PAR)
+    return ((not detected or read("Input Color Space") == detected)
+            and (not data_level or read("Data Level") == data_level)
+            and (par == par_text(factor) if factor else par in ("", SQUARE)))
+
+
+def reused_clips(root, colour, p):
+    """{path: clip} for the colour rows marked 'reuse': the pool clip, in any bin, that
+    already reads as wanted (ingest's, usually), so no second copy is imported."""
+    rows = {rpingest.norm_path(r["path"]): r for r in colour["sources"] if r["action"] == "reuse"}
+    found, squeeze = {}, _squeeze_set(p)
+    for clip in _all_clips(root):
+        row = rows.get(rpingest.norm_path(clip.GetClipProperty("File Path") or ""))
+        if row and row["path"] not in found and _ready(clip, *row["wants"], squeeze.get(row["path"])):
+            found[row["path"]] = clip
+    return found
+
+
 def _wrong(detected, current):
     """A problem line when detect pins a space that is not display video (log, HLG) and the
     clip reads Rec.709: the picture would render unconverted."""
@@ -254,10 +298,11 @@ def colour_plan(project, root, p):
     flag, note}. detected is detect's input colour space ('' when it cannot pin the file),
     in_pool whether the file is a clip anywhere in the pool, current what the clip the
     timeline will use reads (None when this run will import it). The build reuses a clip in
-    the 'methods [auto]' bin and imports any other file as a new clip, so action is 'left'
-    (in that bin before this run: never written), 'tag' (a new import detect can pin: the
-    build writes it, even when the file also sits in another bin) or 'none' (nothing to
-    write; the note says why)."""
+    the 'methods [auto]' bin, or one in any bin that already reads what it would write, and
+    imports any other file as a new clip, so action is 'left' (in that bin before this run:
+    never written), 'reuse' (a pool clip that already reads as wanted: never written), 'tag'
+    (a new import detect can pin: the build writes it, even when the file also sits in
+    another bin) or 'none' (nothing to write; the note says why)."""
     science = str(project.GetSetting("colorScienceMode") or "")
     managed = science.startswith("davinciYRGBColorManaged")
     paths = list(dict.fromkeys(r["path"] for r in p["spans"]))
@@ -270,7 +315,9 @@ def colour_plan(project, root, p):
         notes.append(err)
     folder = _bin(None, root, make=False)  # the build's own test: a File Path in this bin is reused
     in_bin = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []} if folder else {}
-    pool = _pool_paths(root)
+    pool, squeeze = {}, _squeeze_set(p)
+    for c in _all_clips(root):
+        pool.setdefault(rpingest.norm_path(c.GetClipProperty("File Path") or ""), []).append(c)
     det = {rpingest.norm_path(r["path"]): r for r in rows}
     ent = {rpingest.norm_path(e["path"]): e
            for e in rpingest.plan_ingest(rows, list(in_bin), parent=BIN)}
@@ -299,6 +346,13 @@ def colour_plan(project, root, p):
                                "that one, the existing clip is not touched")
         else:
             row["note"] = e["reason"] + "; not tagged"
+        if clip is None:
+            tags = managed and e is not None and e["action"] == rpingest.TAG
+            wants = (row["detected"], row["data_level"]) if tags else ("", "")
+            ready = next((c for c in pool.get(key, []) if _ready(c, *wants, squeeze.get(path))), None)
+            if ready is not None:
+                row.update(action="reuse", wants=wants, note="" if tags else row["note"],
+                           current=str(ready.GetClipProperty("Input Color Space") or ""))
         sources.append(row)
     if not managed:
         notes.append(f"colorScienceMode is '{science}': Input Color Space tags only take effect "
@@ -404,6 +458,48 @@ def tail_plan(p, bed_dir, tl_fps):
         raise Refused(str(e))
 
 
+def silence_plan(p, manifest, bed_dir, tl_fps):
+    """The silent file that holds the manifest's end black, or None. A timeline ends at its
+    last item, so without one the black is not rendered; a music bed already covers it.
+    None too with nowhere to put it: a manifest passed as a dict, with no bed_dir."""
+    if p["music"] or not p["black_frames"] or (bed_dir is None and not isinstance(manifest, str)):
+        return None
+    n = int(round(p["black_frames"] / tl_fps * 48000))
+    return {"frames": p["black_frames"], "samples": n,
+            "path": os.path.join(bed_folder(manifest, bed_dir), f"end-black-silence-{n}.wav")}
+
+
+def _write_silence(row):
+    if not os.path.isfile(row["path"]):
+        os.makedirs(os.path.dirname(row["path"]), exist_ok=True)
+        with rppaths.atomic_path(row["path"]) as tmp:
+            with wave.open(tmp, "wb") as w:
+                w.setnchannels(2)
+                w.setsampwidth(2)
+                w.setframerate(48000)
+                w.writeframes(bytes(4 * row["samples"]))
+
+
+def _end_black(tl, media_pool, clip, row, p, tl_fps, problems):
+    """The silence from the picture's last frame for the end black's length, on A1, or A2
+    under camera sound (the music's own track rule), read back."""
+    first, track = int(tl.GetStartFrame()), 2 if p["sound"] else 1
+    if track > 1 and not (tl.AddTrack("audio") and int(tl.GetTrackCount("audio") or 0) >= track):
+        problems.append(f"the end black: could not add A{track}; a render stops short of it")
+        return
+    af = _clip_fps(clip, tl_fps)
+    af = af if 20 < af < 70 else tl_fps
+    media_pool.AppendToTimeline([{"mediaPoolItem": clip, "startFrame": 0,
+                                  "endFrame": int(math.ceil(row["frames"] * af / tl_fps - 1e-6)),
+                                  "mediaType": 2, "trackIndex": track,
+                                  "recordFrame": first + p["frames"]}])
+    items = tl.GetItemListInTrack("audio", track) or []
+    end = first + p["frames"] + row["frames"]
+    if len(items) != 1 or abs(int(tl.GetEndFrame()) - end) > 1:
+        problems.append(f"the end black: the timeline ends at frame {int(tl.GetEndFrame()) - first}, "
+                        f"planned {p['frames'] + row['frames']}; a render stops short of the black")
+
+
 def _bake(bed, camera=False):
     """Make the bed file unless the same one (same name) is already there; 'baked' or
     'reused'. A failure is a refusal: nothing has gone into Resolve yet."""
@@ -428,7 +524,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     span whose outgoing source ends inside its plate (plate_handles). fps (a rate Resolve
     spells, 24 or 29.97) gives the new timeline its own frame rate, set while it is empty and
     read back, the project's left alone; it must be the manifest's rate. Omitted, the
-    timeline takes the project's (T2).
+    timeline takes the sources' rate when every source shares one whole rate of 30 or less
+    (rate_note says so), else the project's (T2).
     Returns {project, timeline, rate, size, track, plan, colour, bed, plates, plan_sha,
     dry_run, created, items, audio, problems, left_behind, ui_restore_problems,
     exit_status}; track is the video track the montage is on (2 when plates are on V1),
@@ -446,6 +543,15 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     if not name.endswith(AUTO):
         raise Refused(f"the timeline name must end with '{AUTO}' (got '{name}').")
     p = plan(manifest, exclude)
+    rate_note = None
+    if fps is None:
+        own = source_rate(sorted({r["path"] for r in p["spans"]}))
+        if own:
+            if abs(own - p["fps"]) > 0.01:
+                rate_note = (f"built at the sources' {own} fps; the manifest says {p['fps']:g} "
+                             f"(pass fps {p['fps']:g} to keep it)")
+                p = plan(manifest, exclude, fps=own)
+            fps = own  # also when the manifest already says it and the project does not
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
     missing = sorted({r["path"] for r in p["spans"] if not os.path.isfile(r["path"])}
@@ -475,25 +581,33 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                       f"that runs at {project.GetSetting('timelineFrameRate')}: only a whole rate "
                       "is taken. Build at 30 (or 24, 60), or make a 29.97 project by hand and "
                       "build there without fps.")
+    captions = deliver.caption_rate_note(rate, project.GetSetting("timelineFrameRate"))
+    if captions:
+        rate_note = "; ".join(filter(None, (rate_note, f"WARNING: {captions}")))
     colour = colour_plan(project, root, p)
-    desqueeze = desqueeze_plan(root, p)
+    reused = reused_clips(root, colour, p)
+    desqueeze = desqueeze_plan(root, p, reused)
     shape = shape_plan(p, width, height)
     level = sound_level(p)
     folder = _bin(None, root, make=False)
-    streams = camera_streams(p, {c.GetClipProperty("File Path") for c in
-                                 folder.GetClipList() or []} if folder else ()) if p["sound"] else []
+    streams = camera_streams(p, {*reused, *(c.GetClipProperty("File Path") for c in
+                                            (folder.GetClipList() or [] if folder else []))}
+                             ) if p["sound"] else []
     tl_colour = {k: str(project.GetSetting(k) or "") for k in cm.TIMELINE_COLOUR_KEYS}
     music_lvl = music_level(p, bed_plan(p, manifest, bed_dir, tl_fps)) if p["music_lufs"] is not None else None
     if music_lvl:
         p["music_gain_db"] = music_lvl["gain_db"]
     bed = bed_plan(p, manifest, bed_dir, tl_fps)
     tail = tail_plan(p, bed_folder(manifest, bed_dir), tl_fps) if p["sound_fade_s"] else None
+    silence = silence_plan(p, manifest, bed_dir, tl_fps)
     mix = (mix_peak(p, bed, level, tail) if bed and p["sound"]
            else bed_peak(bed) if bed and p["music_gain_db"] > 0 else None)
     plates = plate_handles(p)
     sha = plan_sha("assemble", pin.unique_id, name, rate, width, height, p, colour, bed, plates,
-                   report, tl_colour, desqueeze, level, tail, mix, music_lvl, fps is not None)
+                   report, tl_colour, desqueeze, level, tail, mix, music_lvl, silence,
+                   fps is not None)
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "timeline": name, "rate": rate,
+           "rate_note": rate_note,
            "size": [width, height], "track": p["track"], "plan": p, "colour": colour,
            "timeline_colour": tl_colour, "desqueeze": desqueeze, "shape": shape,
            "camera_level": level, "camera_streams": streams, "music_level": music_lvl, "camera_tail": tail, "mix": mix, "plates": plates, "exclude": p["exclude"], "exclude_note": p["exclude_note"],
@@ -501,7 +615,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                            else "would bake"},
            "plan_sha": sha, "ledger": report,
            "dry_run": dry_run,
-           "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
+           "end_black": silence, "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
            "ui_restore_problems": [], "exit_status": 0,
            "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]
            + rpsqueeze.open_lines(r["path"] for r in p["spans"])}
@@ -521,6 +635,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
             read_back_music(music_lvl, bed["path"])
     if tail:
         out["camera_tail"]["result"] = _bake(tail, camera=True)
+    if silence:
+        _write_silence(silence)
     snap = api.UISnapshot(resolve, project)
     with snap:
         project = pin.check(pm)
@@ -544,11 +660,13 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
     folder = _bin(media_pool, root, make=True)
     if not folder or not media_pool.SetCurrentFolder(folder):
         raise api.WriteNotApplied(f"could not open the bin '{BIN}'")
-    have = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}
+    have = {**reused_clips(root, out["colour"], p),
+            **{c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}}
     music = out["bed"]["path"] if p["music"] else None  # the baked bed, never the original
     tail = out["camera_tail"]["path"] if out["camera_tail"] else None
     want = sorted({r["path"] for r in p["spans"]} | ({music} if music else set())
-                  | ({tail} if tail else set()))
+                  | ({tail} if tail else set())
+                  | ({out["end_black"]["path"]} if out["end_black"] else set()))
     new = [x for x in want if x not in have]
     imported = set()
     before = {c.GetUniqueId() for c in _all_clips(root)} if new else set()
@@ -639,13 +757,15 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
                 problems.append(f"item {r['index']} sits at frame {it.GetStart() - tl.GetStartFrame()}, "
                                 f"planned {info['recordFrame'] - tl.GetStartFrame()}")
             row.update(_zoom(it, r["scale"], r.get("zoom_x"), problems, f"item {r['index']}"))
+            row.update(_fill(it, have[r["path"]], p, r["path"], width, height, problems,
+                             f"item {r['index']}"))
             out["items"].append(row)
         if p["sound"]:
             check()
             out["camera_audio"] = _camera_audio(tl, media_pool, p, infos, items, problems, out,
                                                 have.get(tail), tl_fps)
             _camera_level(out, tl, p, problems)
-        _plates(out, tl, media_pool, have, p, ends, tl_fps, check)
+        _plates(out, tl, media_pool, have, p, ends, tl_fps, check, width, height)
         for r in p["spans"]:  # centred on the cut, so it needs handles either side
             if r.get("transition") and len(items) >= r["index"]:
                 want = r["transition"]["frames"]
@@ -661,6 +781,10 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             check()
             out["audio"] = _music(tl, media_pool, have[music], p, tl_fps, problems,
                                   track=2 if p["sound"] else 1)
+        if out["end_black"]:
+            check()
+            _end_black(tl, media_pool, have[out["end_black"]["path"]], out["end_black"], p,
+                       tl_fps, problems)
     except api.ProjectChanged as e:
         problems.append(f"stopped, the open project changed: {e}")
     except api.ResolveAPIError as e:
@@ -689,7 +813,22 @@ def _zoom(it, scale, zoom_x, problems, who):
     return got
 
 
-def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
+def _fill(it, clip, p, path, width, height, problems, who):
+    """A timeline that reads scaleToCrop still renders the project's input scaling (T12), so
+    an item whose picture is another shape than the timeline, or cannot be read, gets its own
+    Scaling Fill. Returns what was read back."""
+    w, h = rpcut.parse_resolution(api._safe_call(clip, "GetClipProperty", "Resolution"))
+    factor = next((s["factor"] for s in p["squeeze"] if s["path"] == path), 1)
+    if w and h and abs(w * factor / h / (width / height) - 1) < 0.005:
+        return {}
+    try:
+        return {"Scaling": api.set_property_checked(it, rpcut.ITEM_SCALING, rpcut.FILL)}
+    except api.WriteNotApplied as e:
+        problems.append(f"{who}: {e}")
+        return {}
+
+
+def _plates(out, tl, media_pool, have, p, ends, tl_fps, check, width, height):
     """The plates on V1: each window span's previous clip, from where that span's source
     stopped, at the window span's first frame, with the previous span's static scale. Read
     back: how many, where, how long, from which source frame."""
@@ -731,6 +870,9 @@ def _plates(out, tl, media_pool, have, p, ends, tl_fps, check):
                             "outgoing shot")
         _zoom(it, scale, p["spans"][row["into"] - 2].get("zoom_x"), problems,
               f"the plate under item {row['into']}")
+        path = p["spans"][row["into"] - 2]["path"]
+        _fill(it, have[path], p, path, width, height, problems,
+              f"the plate under item {row['into']}")
 
 
 PAR = "PAR"  # the clip property Clip Attributes' Pixel Aspect Ratio reads and writes
@@ -745,7 +887,7 @@ def par_text(factor):
     return f"{factor:.1f}" if float(factor).is_integer() else f"{factor:g}"
 
 
-def desqueeze_plan(root, p):
+def desqueeze_plan(root, p, reused=None):
     """One row per source this run sets a pixel aspect ratio on: {path, factor, par, current,
     action, warning}. current is what the clip in the 'methods [auto]' bin reads now (None
     when the run will import it); action 'set' (square, or not imported yet), 'already'
@@ -753,6 +895,7 @@ def desqueeze_plan(root, p):
     warning). A BRAW file is set with a warning too."""
     folder = _bin(None, root, make=False)
     in_bin = {c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []} if folder else {}
+    in_bin = {**(reused or {}), **in_bin}
     rows = []
     for r in p["squeeze"]:
         if not r["set"]:
@@ -856,7 +999,7 @@ def _colour(out, have, imported, before):
             except api.WriteNotApplied as e:
                 row["result"] = f"FAILED: {e}"
                 problems.append(f"colour: {base}: {e}")
-        elif row["action"] in ("tag", "left"):
+        elif row["action"] in ("tag", "left", "reuse"):
             if row["action"] == "tag":
                 row["result"] = "not written: the clip was already in the pool"
             row["current"] = str(clip.GetClipProperty("Input Color Space") or "")

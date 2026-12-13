@@ -316,7 +316,7 @@ class Timeline(Fake):
 
     def DeleteClips(self, items, ripple=False):
         _log(self, "DeleteClips", [i.name for i in items], ripple)
-        for track in self.tracks.get("audio", []) + self.tracks.get("video", []):
+        for track in [t for kind in ("audio", "video", "subtitle") for t in self.tracks.get(kind, [])]:
             track[:] = [i for i in track if i not in items]
         return True
 
@@ -685,7 +685,12 @@ class Project(Fake):
         _log(self, "AddRenderJob")
         rs = self.render_settings
         jid = f"job-{next(self._ids)}"
+        tl = self.current
+        span = ((tl.GetStartFrame(),
+                 tl.GetEndFrame() - 1 + tl.__dict__.get("range_overrun", 0))
+                if rs.get("SelectAllFrames") else (rs.get("MarkIn"), rs.get("MarkOut")))
         self.jobs.append({"JobId": jid, "RenderJobName": f"Job {len(self.jobs) + 1}",
+                          "MarkIn": span[0], "MarkOut": span[1],
                           "TimelineName": self.current.GetName(),
                           "TargetDir": rs.get("TargetDir"),
                           "OutputFilename": f"{rs.get('CustomName')}.{self.fmt['format']}",

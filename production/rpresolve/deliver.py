@@ -689,6 +689,17 @@ def fps_number(value):
 NTSC_RATES = tuple(n * 1000.0 / 1001 for n in (24, 30, 48, 60, 96, 120))
 
 
+def caption_rate_note(timeline_rate, project_rate):
+    """What to say about captions on a timeline whose rate is not the project's, or None. Live
+    2026-12-13: one edit got captions at 24 fps in a 24 fps project and none at 25 (2 tries).
+    Whether 25 itself or the difference is the cause is not known."""
+    a, b = exact_fps(timeline_rate), exact_fps(project_rate)
+    if not a or not b or abs(a - b) < 0.01:
+        return None
+    return (f"this timeline runs at {a:g} fps and the project at {b:g}, where Resolve has made "
+            f"no captions (seen at 25 in 24); if this edit needs captions, build it at {b:g} fps")
+
+
 def exact_fps(value):
     """A frame rate as Resolve spells it ('29.97', '23.976', '29.97 DF',
     25) as the rate it stands for, for frame math: an NTSC rate is n x
@@ -718,13 +729,14 @@ RENDER_SETTING_KEYS = (
 SINGLE_CLIP = 1
 
 
-def render_steps(dest, target_dir, filename, size=None, fps=None):
+def render_steps(dest, target_dir, filename, size=None, fps=None, marks=None):
     """The SetRenderSettings calls that set up `dest`, in order, as
     [{"settings": {...}, "required": bool}]. The first carries the core
     fields; each later call carries one concern, so a refusal names it. A
     required call that fails stops the job from being queued; an optional
     one is a warning. size is (width, height) for a "timeline" resolution;
-    fps is the timeline's frame rate. The Deliver page keeps every field
+    fps is the timeline's frame rate; marks is the (first, last) frame to render,
+    else the entire timeline. The Deliver page keeps every field
     until something sets it again, and these steps do not set them all:
     carried_over() names the rest, which the job takes from whatever the
     page last held. The render mode is not a render setting; the queue
@@ -737,7 +749,11 @@ def render_steps(dest, target_dir, filename, size=None, fps=None):
     else:
         width, height = int(dest["resolution"]["width"]), int(dest["resolution"]["height"])
     audio = dest["audio"]
-    steps = [{"settings": {"SelectAllFrames": True,
+    # The range is given, not left to Resolve: on the entire timeline, a job whose sound ran
+    # past the picture was marked one frame too far (live 21.2.1, 2026-12-13).
+    span = ({"SelectAllFrames": False, "MarkIn": marks[0], "MarkOut": marks[1]} if marks
+            else {"SelectAllFrames": True})
+    steps = [{"settings": {**span,
                            "TargetDir": os.path.realpath(target_dir),
                            "CustomName": os.path.splitext(filename)[0],
                            "FormatWidth": width, "FormatHeight": height,

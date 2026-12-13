@@ -667,6 +667,19 @@ def check_notes(notes):
     return notes
 
 
+SPEECH_WORDS = 3  # fewer transcribed words than this is a stray "um" or room tone, not a take someone talks in
+
+
+def talking(c, prefix):
+    """The clips under prefix with speech in the index. A method plan is picture only, so it would lay such a take as a
+    silent fragment of somebody talking."""
+    words = Counter()
+    for r in c.execute("SELECT cl.relpath, s.text FROM speech s JOIN clips cl ON cl.id = s.clip_id "
+                       "WHERE substr(cl.relpath, 1, ?) = ?", (len(prefix), prefix)):
+        words[r[0]] += len(r[1].split())
+    return {rel for rel, n in words.items() if n >= SPEECH_WORDS}
+
+
 def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="motion", beats=None, theme=None, uses=None,
                beat_start=0, notes=None):
     """Fill every slot. gate: a Gate (only gated shots are candidates) or False (search only). others: (take set, slot
@@ -679,6 +692,7 @@ def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="
     if beats and notes:
         raise ValueError("beats and notes both given; a plan takes one of them")
     g = gate or None
+    talk = talking(c, prefix)
     used, slots, picks, used_takes, last, own = set(), [], [], set(), None, []
     uses = Counter() if uses is None else uses
     reuse = (method.get("rules") or {}).get("reuse", False)
@@ -715,11 +729,19 @@ def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="
                 continue
         need = seconds + max(slot_seconds(method, method["slots"][n]) if nxt_same(n) else 0, handle)
         ctx = {"uses": uses, "picks": picks, "used_takes": set() if reuse else used_takes, "need": need, "theme": theme}
-        cand = candidates(c, method, s, prefix, used=() if reuse else used, limit=20 if others else 1, gate=g, ctx=ctx,
-                          seconds=need if g is None else seconds, handle=handle)
         mine = {x["relpath"] for x in slots if x.get("path")}
-        ok = [r for r in cand if all(r["relpath"] not in o or len((mine | {r["relpath"]}) & o) <= min(cap, k // 2)
-                                     for o, k in others)]
+        blocked = talk | (set() if reuse else set(used))
+        while True:
+            cand = candidates(c, method, s, prefix, used=blocked, limit=20 if others else 1, gate=g, ctx=ctx,
+                              seconds=need if g is None else seconds, handle=handle)
+            ok = [r for r in cand if all(r["relpath"] not in o or len((mine | {r["relpath"]}) & o) <= min(cap, k // 2)
+                                         for o, k in others)]
+            # every candidate is one an earlier variant holds: ask again without them, since the variety rule in
+            # _gated can leave one candidate while dozens of takes are free
+            rejected = {x for r in cand for x in (r["relpath"], r.get("low_res")) if x} - blocked
+            if ok or not others or not rejected:
+                break
+            blocked |= rejected
         if not ok and reuse:  # a reuse method returns to a take of its own (the same role first): no new overlap
             ok = [r for r, f in sorted(own, key=lambda p: p[1]["role"] != s["role"])
                   if (r["duration"] or 0) >= seconds + handle + LEN_MARGIN and r["t"] <= r["duration"] - handle][:1]
@@ -736,7 +758,10 @@ def fill_slots(c, method, prefix, music=None, others=(), gate=False, trim_mode="
             uses[r["take"]] += 1; picks.append(r["idx"]); used_takes.add(r["take"])
         slots.append(f); own.append((r, f)); cursor += seconds
         last = (r, f)
-    out = {"fills": 1, "method": method["id"], "shoot": prefix, "music": music, "slots": slots}
+    out = {"fills": 1, "method": method["id"], "shoot": prefix, "music": music, "slots": slots,
+           "speech": {"left_out": sorted(talk)} if talk else
+           {"left_out": [], "note": "no speech in the index for this shoot: a talking take cannot be told apart until it "
+                                    "is transcribed (vertcut transcribe, then footage_index speech)"}}
     if beats:
         out["music_in_s"] = round(start_s, 3)
         out["route"] = "notes" if notes else "grid"
@@ -856,7 +881,7 @@ def variants(c, prefix, n=6, music=None, methods=None, gate=None, trim_mode="mot
             json.dump(m, f, indent=1)
         out.append({"variant": k + 1, "dir": d, "method": m["id"], "look": look, "pace": pace,
                     "score": round(score, 3), "reasons": reasons, "takes": len(takes), "gate": fills.get("gate"),
-                    "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills),
+                    "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills), "speech": fills["speech"],
                     "wrote": _write(m, fills, d)})
     out.sort(key=lambda v: -v["score"])
     with open(os.path.join(root, "variants.json"), "w") as f:
@@ -904,7 +929,7 @@ def variants_within(c, method, prefix, n=4, music=None, gate=None, trim_mode="mo
         sc = [x["score"] for x in fills["slots"] if x.get("score") is not None]
         out.append({"variant": k + 1, "dir": d, "method": method["id"], "theme": theme, "takes": len(takes),
                     "score": round(float(np.mean(sc)), 3) if sc else 0.0,
-                    "gate": fills.get("gate"), "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills),
+                    "gate": fills.get("gate"), "unfilled": [x["slot"] for x in fills["slots"] if not x.get("path")], "plate_note": plate_note(fills), "speech": fills["speech"],
                     "wrote": _write(method, fills, d)})
     out.sort(key=lambda v: -v["score"])
     with open(os.path.join(root, "variants.json"), "w") as f:

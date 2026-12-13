@@ -786,6 +786,9 @@ def _colour_line(r):
     bits = ([f"{len(tag)} to tag" if r["dry_run"] else
              f"{sum(1 for x in tag if x.get('result') == 'tagged')} of {len(tag)} tagged"]
             if tag else [])
+    reuse = sum(1 for x in rows if x["action"] == "reuse")
+    if reuse:
+        bits.append(f"{reuse} pool clip(s) reused")
     flagged = [os.path.basename(x["path"]) for x in rows if x["flag"]]
     if flagged:
         bits.append("in the pool before this run, log by detect and reading Rec.709: "
@@ -863,7 +866,8 @@ def assemble_timeline(args, ctx):
                 + (", each shot's camera sound on A1" if p["sound"] else "")
                 + (f", music bed on A{2 if p['sound'] else 1} ({r['bed']['fade_s']:g} s fade baked in)"
                    if p["music"] else ""))
-        skipped = f"; not built: {'; '.join(p['not_built'])}" if p["not_built"] else ""
+        skipped = f"; {r['rate_note']}" if r["rate_note"] else ""
+        skipped += f"; not built: {'; '.join(p['not_built'])}" if p["not_built"] else ""
         skipped += (f"; {r['exclude_note']}" if r["exclude_note"] else "")
         skipped += ledgercheck.summary(r["ledger"]) + _colour_line(r) + _squeeze_line(r) + _level_line(r) + _music_line(r)
         if r["dry_run"]:
@@ -1034,7 +1038,9 @@ def create_captions(args, ctx):
             f = r["first_item"] or {}
             r["summary"] = (f"made {r['items']} caption item(s) on '{tl}' with {how}; the first "
                             f"on subtitle track {f.get('track')}, frames {f.get('start')} to "
-                            f"{f.get('end')}" + _ui(r))
+                            f"{f.get('end')}"
+                            + (f"; {r['blank_removed']} [BLANK_AUDIO] block(s) deleted"
+                               if r["blank_removed"] else "") + _ui(r))
         else:
             r["summary"] = (f"create_captions FAILED on '{tl}': no caption item is on the "
                             "timeline" + (" although Resolve's call returned True" if
@@ -1820,7 +1826,9 @@ def register(registry):
         "clip at the clip's own frame rate, so 30 and 60 fps footage lands on a 24 fps "
         "timeline (import_timeline reads FCPXML, which holds one rate for both). The clips "
         "it needs are imported into a bin named 'methods [auto]', the new timeline gets its "
-        "own size and fill-and-crop scaling, a span's static scale becomes the item's zoom, "
+        "own size and fill-and-crop scaling (an item of another shape than it also gets Scaling "
+        "Fill, since the timeline setting does not reach the render), a span's static scale "
+        "becomes the item's zoom, "
         "a source a person recorded as squeezed in the height (a card record factor below 1: a "
         "lens turned 90 degrees) gets that factor as its items' Zoom X with Zoom Y left at the "
         "scale, read back (no Pixel Aspect Ratio is written for it; the shape rows say when "
@@ -1829,6 +1837,8 @@ def register(registry):
         "ffmpeg cuts first (the in point and a one second fade out baked into a 24-bit 48 kHz "
         "WAV beside the manifest, or in bed_dir; refused inside a git tree). SetFades is not "
         "used: it reads back and does not render (T18). "
+        "An end black with no music gets a silent file of that length after the picture, so the "
+        "timeline, and a render, reaches the end of it. "
         "The new timeline uses its own settings, so the project's timeline and output colour "
         "spaces (colorSpaceTimeline, colorSpaceOutput) are copied onto it and read back. A "
         "manifest with camera_sound true also places each span's own camera audio on A1 under "
@@ -1855,9 +1865,11 @@ def register(registry):
         "back; any other transition is placed as a cut and named in the plan; effects are "
         "apply_effect's work. Colour (T30): detect runs on every source and the result lists, "
         "per file, the input colour space detect found and what a clip already in the methods "
-        "[auto] bin reads. On a colour-managed project a clip this run imports and detect can "
-        "pin gets Input Color Space and Data Level (written and read back; a file in another "
-        "bin is imported again as a new clip, which is tagged); a clip that was in the "
+        "[auto] bin reads. A pool clip in any bin that already reads what the run would write "
+        "(ingest's, say) is used as it is, not imported again. On a colour-managed project a clip this run imports and detect can "
+        "pin gets Input Color Space and Data Level (written and read back; a pool clip in any "
+        "bin that already reads what the run would write, ingest's say, is used as it is; any "
+        "other is imported again as a new clip, which is tagged); a clip that was in the "
         "pool is never written, and one that is log by detect and reads Rec.709 is a "
         "problem; a file detect cannot pin gets a note. An unmanaged project is not tagged. "
         "Every item's length is read back. A scale-window or crop-window on any span after the "
@@ -1903,8 +1915,10 @@ def register(registry):
             "fps": {"type": "number", "exclusiveMinimum": 0,
                     "description": "The new timeline's own frame rate (24, 29.97), set while it "
                     "is empty and read back; the project's rate is left alone. Must equal the "
-                    "manifest's fps. Omitted, the timeline takes the project's rate and a "
-                    "manifest at another rate is refused."},
+                    "manifest's fps. Omitted, sources that all share one whole rate of 30 or "
+                    "less set it (the manifest is retimed to it); otherwise the timeline takes "
+                    "the project's rate and a manifest at another rate is refused. A rate other "
+                    "than the project's is warned: captions have come back empty there."},
             **DRY_RUN},
          "required": ["project", "name", "manifest"], "additionalProperties": False},
         assemble_timeline, title="Assemble a method timeline", annotations=WRITE))

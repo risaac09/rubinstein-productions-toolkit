@@ -1433,8 +1433,8 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     size and input scaling, from the entry's centre and scale.
     A timeline not ending ' [auto]' is warned and snapshotted first.
     Refused: a timeline whose size, or
-    input scaling, is not the plan's; an item whose own Scaling is not 0
-    (cut.item_scaling). Per item, refused: no plan entry, an entry with no
+    input scaling, is not the plan's; an item whose own Scaling is not 0, or Fill
+    on a scaleToCrop timeline (cut.item_scaling). Per item, refused: no plan entry, an entry with no
     crop (manual, no_face), a clip whose resolution is not the one planned,
     a scale below the fill scale unless allow_bars (it would show black).
     An entry whose move is 'none' writes nothing (centre fill already keeps
@@ -1464,7 +1464,9 @@ def reframe_apply(resolve, project_name, timeline, plan, track=1, items=None, al
     bad = [n for n in wanted if not 1 <= n <= len(all_items)]
     if bad:
         raise Refused(f"no item(s) {bad} on V{track} ({len(all_items)} item(s)).")
-    own, _ = rpcut.item_scaling([all_items[n - 1] for n in wanted])
+    # An item on Fill renders as scaleToCrop does (assemble_timeline sets it, T12).
+    own, _ = rpcut.item_scaling([all_items[n - 1] for n in wanted],
+                                ok=(0, rpcut.FILL) if scaling == rf.SCALE_TO_CROP else (0,))
     if own:
         raise Refused(f"on '{tl_name}', {'; '.join(own)}; the transform is computed for 0 "
                       "(use project settings), so set it back in the Inspector first")
@@ -2184,9 +2186,12 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
                                         subfolder=dest.get("subfolder")))
     if problems:
         raise Refused(" ".join(problems))
+    first, end = api._safe_call(tl, "GetStartFrame"), api._safe_call(tl, "GetEndFrame")
+    marks = ((int(first), int(end) - 1) if first is not None and end is not None and end > first
+             else None)
     try:
         steps = deliver.render_steps(dest, deliver.output_folder(target_dir, dest), filename,
-                                     size=size, fps=fps)
+                                     size=size, fps=fps, marks=marks)
     except deliver.DeliverError as e:
         raise Refused(str(e))
     # The destination's own subfolder of the target folder (deliver.output_folder).
@@ -2281,6 +2286,8 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
              "AudioSampleRate": int(dest["audio"]["sample_rate"])}
     if dest["audio"].get("bit_depth"):
         exact["AudioBitDepth"] = int(dest["audio"]["bit_depth"])
+    if marks:
+        exact["MarkIn"], exact["MarkOut"] = marks
     if fps:
         exact["FrameRate"] = fps
     # The job list names the container its own way: 'QuickTime' for mov.
@@ -2334,6 +2341,23 @@ CAPTION_ACTIVE = ("Initializing", "Analyzing")
 # Edit page it returns True with the items made (22 in 36 s). Other pages are
 # untried.
 CAPTION_PAGE = "edit"
+# Whisper's tag for silence, which Resolve's captions place as a block of its own.
+BLANK_CAPTION = re.compile(r"\W*BLANK[_ ]AUDIO\W*", re.I)
+
+
+def _drop_blank_captions(tl):
+    """Delete the subtitle items that are only the blank-audio tag. (removed, left): how many
+    went, and how many Resolve would not delete."""
+    def blank():
+        return [it for i in range(1, int(api._safe_call(tl, "GetTrackCount", "subtitle") or 0) + 1)
+                for it in tl.GetItemListInTrack("subtitle", i) or []
+                if BLANK_CAPTION.fullmatch(str(api._safe_call(it, "GetName") or ""))]
+    found = blank()
+    if not found:
+        return 0, 0
+    api._safe_call(tl, "DeleteClips", found, False)
+    left = len(blank())
+    return len(found) - left, left
 
 
 def _caption_status(project):
@@ -2538,6 +2562,10 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
                 consts["SUBTITLE_CHARS_PER_LINE"]: chosen["chars_per_line"],
                 consts["SUBTITLE_LINE_BREAK"]: consts[names["SUBTITLE_LINE_BREAK"]]}
     withheld, warnings = caption_screen(project, tl)
+    rate = deliver.caption_rate_note(api._safe_call(tl, "GetSetting", "timelineFrameRate"),
+                                     api._safe_call(project, "GetSetting", "timelineFrameRate"))
+    if rate:
+        warnings = [*warnings, rate]
     sha = plan_sha("captions", pin.unique_id, tl_id, code, names, shape, list(size), before,
                    *([withheld] if withheld else []))
     out = {"project": {"name": pin.name, "id": pin.unique_id},
@@ -2547,7 +2575,8 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
            "first_item": None, "returned": None, "previous_job": None, "job_status": [],
            "error": None, "plan_sha": sha, "dry_run": dry_run,
            "withheld_spans": withheld, "warnings": warnings,
-           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
+           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy,
+           "blank_removed": 0}
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
@@ -2577,6 +2606,12 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
         out["returned"] = bool(tl.CreateSubtitlesFromAudio(settings))
         after, first, out["job_status"], out["error"] = _wait_for_captions(
             project, tl, out["returned"], budget, check_cancel)
+        out["blank_removed"], left = _drop_blank_captions(tl)
+        if out["blank_removed"]:
+            after, first = _subtitle_items(tl)
+        if left:
+            out["warnings"] = [*out["warnings"], f"{left} [BLANK_AUDIO] caption(s) could not be "
+                               "deleted; delete them in Resolve"]
         out["first_item"] = first
     out["subtitle_tracks_after"] = after
     out["items"] = sum(after)

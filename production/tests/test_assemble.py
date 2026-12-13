@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -301,6 +302,73 @@ class TestApply(Base):
         self.assertEqual((r["exit_status"], r["left_behind"], r["items"]), (1, "Shoot m v1 [auto]", []))
         self.assertIn("timelineFrameRate: wrote 30, read back 24.0", r["problems"][0])
 
+    def test_only_an_item_of_another_shape_is_put_on_fill(self):
+        sizes = {self.one: "3840x2160", self.two: "1080x1920"}
+        for path, size in sizes.items():
+            rf.IMPORT_PROPS[path] = {**rf.IMPORT_PROPS[path], "Resolution": size}
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        self.assertEqual([row.get("Scaling") for row in r["items"]], [None, None, 3])
+
+    def test_the_sources_shared_rate_is_the_default(self):
+        with mock.patch.object(a, "source_rate", lambda paths: 25):
+            dry = self.go()
+            kept = self.go(fps=24)
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual((dry["rate"], kept["rate"]), ("25", "24"))
+        self.assertIn("sources' 25 fps", dry["rate_note"])
+        self.assertIn("no captions", dry["rate_note"])  # the project runs at 24
+        self.assertIsNone(kept["rate_note"])
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+        self.assertEqual(float(tl.GetSetting("timelineFrameRate")), 25.0)
+        self.assertEqual(tl.GetItemListInTrack("video", 1)[0].GetDuration(), 25)
+
+    def test_source_rate_wants_one_whole_rate_of_30_or_less(self):
+        def probe(rates):
+            return lambda path: {"streams": [{"codec_type": "video",
+                                              "avg_frame_rate": rates[path]}]}
+        cases = [({"a": "25/1", "b": "25/1"}, 25), ({"a": "25/1", "b": "50/1"}, None),
+                 ({"a": "30000/1001"}, None), ({"a": "60/1"}, None), ({"a": "0/0"}, None)]
+        for rates, want in cases:
+            with mock.patch.object(a.dc, "check_tools", lambda **kw: None), \
+                    mock.patch.object(a.dc, "probe", probe(rates)):
+                self.assertEqual(a.source_rate(sorted(rates)), want, rates)
+
+    def test_a_pool_clip_that_already_reads_as_wanted_is_not_imported_again(self):
+        self.project.settings["colorScienceMode"] = "davinciYRGBColorManagedv2"
+        root = self.project.GetMediaPool().GetRootFolder()
+        cam = self.project.GetMediaPool().AddSubFolder(root, "Camera A")
+        self.project.GetMediaPool().SetCurrentFolder(cam)
+        ready, stale = self.project.GetMediaPool().ImportMedia([self.one, self.two])
+        ready.props["Input Color Space"] = self.detected[self.one]["input_color_space"]
+        ready.props["Data Level"] = a.rpingest.DATA_LEVELS.get(
+            self.detected[self.one]["data_level"], ready.props.get("Data Level"))
+        done = len(rf.CALLS)
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        self.assertEqual([x["action"] for x in r["colour"]["sources"]], ["reuse", "tag"])
+        imported = [p for c in rf.CALLS[done:] if c[1] == "ImportMedia" for p in c[2][0]]
+        self.assertNotIn(self.one, imported)
+        self.assertIn(self.two, imported)
+
+    def test_an_end_black_with_no_music_is_held_by_silence_so_it_renders(self):
+        self.manifest["music"] = None  # end is black:0.5, 12 frames at 24 fps
+        r = self.go(dry_run=False)
+        self.assertEqual(r["problems"], [])
+        tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+        self.assertEqual(tl.GetEndFrame() - tl.GetStartFrame(), 42 + 12)
+        tail = tl.GetItemListInTrack("audio", 1)[-1]
+        self.assertEqual((tail.GetStart() - tl.GetStartFrame(), tail.GetDuration()), (42, 12))
+        with wave.open(r["end_black"]["path"], "rb") as w:
+            self.assertEqual(w.getnframes(), 24000)
+
+    def test_a_manifest_already_at_the_sources_rate_builds_in_a_project_that_is_not(self):
+        self.manifest["fps"] = 25
+        with mock.patch.object(a, "source_rate", lambda paths: 25):
+            r = self.go(dry_run=False)
+        self.assertEqual((r["rate"], r["problems"]), ("25", []))
+
     def test_an_existing_name_is_never_overwritten(self):
         self.project.add(rf.Timeline("Shoot m v1 [auto]", "tl-x"))
         with self.assertRaisesRegex(Refused, "already exists"):
@@ -329,6 +397,8 @@ class TestApply(Base):
         self.assertEqual([i.source for i in items], [(60, 90), (90, 105), (600, 615)])
         self.assertEqual((items[1].props["ZoomX"], items[1].props["ZoomY"]), (1.15, 1.15))
         self.assertNotIn("ZoomX", items[0].props)
+        # no clip reports a size here, so every item is put on Fill (T12)
+        self.assertEqual([i.props["Scaling"] for i in items], [3, 3, 3])
         audio = tl.GetItemListInTrack("audio", 1)
         self.assertEqual(len(audio), 1)
         self.assertEqual((audio[0].GetStart() - tl.GetStartFrame(), audio[0].GetDuration()), (0, 54))
@@ -683,7 +753,8 @@ class TestColour(Base):
 
         with mock.patch.object(a, "colour_plan", stale):
             r = self.go(dry_run=False)
-        self.assertEqual([c for c in rf.CALLS if c[1] == "ImportMedia"], [])
+        imported = [x for c in rf.CALLS if c[1] == "ImportMedia" for x in c[2][0]]
+        self.assertEqual([os.path.basename(x) for x in imported], ["end-black-silence-24000.wav"])
         self.assertEqual(self.writes(), [])
         self.assertEqual([c.props["Input Color Space"] for c in pre], [UNTAGGED, UNTAGGED])
         self.assertEqual(len([x for x in r["problems"] if x.startswith("colour:")]), 2)
@@ -1675,7 +1746,7 @@ class TestDesqueeze(Base):
         self.project.timelines.pop()
         dry = self.go(name="Again [auto]")
         self.clip(self.two).props["PAR"] = "1.33"  # a person changed it after the plan
-        with mock.patch.object(a, "desqueeze_plan", lambda root, p: dry["desqueeze"]):
+        with mock.patch.object(a, "desqueeze_plan", lambda *args: dry["desqueeze"]):
             r = self.go(name="Again [auto]", dry_run=False, expect_sha=dry["plan_sha"])
         self.assertTrue(r["desqueeze"][0]["result"].startswith("left"), r["desqueeze"])
         self.assertEqual(self.clip(self.two).props["PAR"], "1.33")

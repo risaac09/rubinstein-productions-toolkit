@@ -128,6 +128,29 @@ class AckStatus(unittest.TestCase):
         self.assertIn("watch-01.jpg is missing", err)
 
 
+class FootageSheets(unittest.TestCase):
+    def test_ack_is_one_line_per_clip_and_a_redraw_undoes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            clips = [d / "a.mov", d / "b.mov"]
+            for c in clips:
+                c.write_bytes(c.name.encode())
+            cells = [{"sheet": 1, "path": str(c)} for c in (clips[0], clips[0], clips[1])]
+            (d / "sheets.json").write_text(json.dumps(cells))
+            (d / "sheet-01.jpg").write_bytes(b"jpg")
+            notes = d / "notes.txt"
+            notes.write_text("one\n")
+            code, _, err = run("ack", d, "--notes", notes)
+            self.assertIn("1 note lines for 2 clips", err)
+            self.assertNotEqual(code, 0)
+            self.assertNotEqual(run("status", d)[0], 0)
+            notes.write_text("one\ntwo\n")
+            self.assertEqual(run("ack", d, "--notes", notes)[0], 0)
+            self.assertEqual(run("status", d)[0], 0)
+            (d / "sheets.json").write_text(json.dumps(cells[::-1]))
+            self.assertIn("redrawn", run("status", d)[1])
+
+
 @unittest.skipUnless(HAVE_FF, "ffmpeg or ffprobe missing")
 @unittest.skipUnless(HAVE_PIL, "Pillow missing")  # its own line: the 3.9 CI job has ffmpeg and no Pillow
 class Sheets(unittest.TestCase):

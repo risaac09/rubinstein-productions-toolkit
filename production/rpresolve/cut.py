@@ -65,6 +65,7 @@ ASPECT_SIZES = {a: rf.ASPECTS[a] for a in ("9x16", "1x1")}  # the versions cut b
 DEFAULT_SCALE = rf.DEFAULT_SCALE
 INPUT_SCALING = "timelineInputResMismatchBehavior"
 ITEM_SCALING = "Scaling"  # an item's own: 0 use the project's, then Crop, Fit, Fill, Stretch
+FILL = 3
 ITEM_SCALING_NAMES = {0: "use project settings", 1: "Crop", 2: "Fit", 3: "Fill", 4: "Stretch"}
 
 
@@ -245,7 +246,7 @@ def scaling_problem(scaling):
             f"{' and '.join(rf.SCALINGS)} only")
 
 
-def item_scaling(items):
+def item_scaling(items, ok=(0,)):
     """(problems, note) for timeline items' own Scaling property: each must
     be 0 (use the project's setting), since the transform is computed from
     the input scaling. An item that does not report it is counted in the
@@ -264,7 +265,7 @@ def item_scaling(items):
         except (TypeError, ValueError):
             problems.append(f"item {i} reads Scaling {got!r}")
             continue
-        if n != 0:
+        if n not in ok:
             problems.append(f"item {i} has its own Scaling {n} "
                             f"({ITEM_SCALING_NAMES.get(n, 'unknown')})")
     note = (f"{unknown} of {len(items)} V1 items did not report their {ITEM_SCALING}; 0 (use "

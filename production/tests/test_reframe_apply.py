@@ -195,9 +195,13 @@ class TestReframeApply(Base):
             call("reframe_apply", self.args(), self.resolve)
 
     def test_an_item_with_its_own_scaling_is_refused(self):
-        self.items[0].props["Scaling"] = 3
-        with self.assertRaisesRegex(workflows.Refused, "its own Scaling 3"):
+        self.items[0].props["Scaling"] = 2
+        with self.assertRaisesRegex(workflows.Refused, "its own Scaling 2"):
             call("reframe_apply", self.args(), self.resolve)
+
+    def test_an_item_on_fill_is_taken_where_the_timeline_crops(self):
+        self.items[0].props["Scaling"] = 3  # assemble_timeline sets it (T12)
+        self.assertEqual(call("reframe_apply", self.args(), self.resolve)["refused"], [])
 
     def test_per_item_refusals(self):
         self.seat.props["Resolution"] = "1920x1080"
