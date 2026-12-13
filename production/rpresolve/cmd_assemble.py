@@ -490,7 +490,9 @@ def _end_black(tl, media_pool, clip, row, p, tl_fps, problems):
     af = _clip_fps(clip, tl_fps)
     af = af if 20 < af < 70 else tl_fps
     media_pool.AppendToTimeline([{"mediaPoolItem": clip, "startFrame": 0,
-                                  "endFrame": int(math.ceil(row["frames"] * af / tl_fps - 1e-6)),
+                                  # a fraction when the rates differ (10 frames at 25 are 9.6
+                                  # at 24); rounded up, a render runs one frame long
+                                  "endFrame": row["frames"] * af / tl_fps,
                                   "mediaType": 2, "trackIndex": track,
                                   "recordFrame": first + p["frames"]}])
     items = tl.GetItemListInTrack("audio", track) or []
