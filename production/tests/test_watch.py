@@ -128,8 +128,6 @@ class AckStatus(unittest.TestCase):
         self.assertIn("watch-01.jpg is missing", err)
 
 
-@unittest.skipUnless(HAVE_FF, "ffmpeg or ffprobe missing")
-@unittest.skipUnless(HAVE_PIL, "Pillow missing")  # its own line: the 3.9 CI job has ffmpeg and no Pillow
 class FootageSheets(unittest.TestCase):
     def test_ack_is_one_line_per_clip_and_a_redraw_undoes_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -153,6 +151,8 @@ class FootageSheets(unittest.TestCase):
             self.assertIn("redrawn", run("status", d)[1])
 
 
+@unittest.skipUnless(HAVE_FF, "ffmpeg or ffprobe missing")
+@unittest.skipUnless(HAVE_PIL, "Pillow missing")  # its own line: the 3.9 CI job has ffmpeg and no Pillow
 class Sheets(unittest.TestCase):
     def test_sheets_frames_and_dimensions(self):
         with tempfile.TemporaryDirectory() as d:
