@@ -2186,9 +2186,12 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
                                         subfolder=dest.get("subfolder")))
     if problems:
         raise Refused(" ".join(problems))
+    first, end = api._safe_call(tl, "GetStartFrame"), api._safe_call(tl, "GetEndFrame")
+    marks = ((int(first), int(end) - 1) if first is not None and end is not None and end > first
+             else None)
     try:
         steps = deliver.render_steps(dest, deliver.output_folder(target_dir, dest), filename,
-                                     size=size, fps=fps)
+                                     size=size, fps=fps, marks=marks)
     except deliver.DeliverError as e:
         raise Refused(str(e))
     # The destination's own subfolder of the target folder (deliver.output_folder).
@@ -2283,6 +2286,8 @@ def queue_destination(resolve, project_name, timeline, key, target_dir, name_par
              "AudioSampleRate": int(dest["audio"]["sample_rate"])}
     if dest["audio"].get("bit_depth"):
         exact["AudioBitDepth"] = int(dest["audio"]["bit_depth"])
+    if marks:
+        exact["MarkIn"], exact["MarkOut"] = marks
     if fps:
         exact["FrameRate"] = fps
     # The job list names the container its own way: 'QuickTime' for mov.

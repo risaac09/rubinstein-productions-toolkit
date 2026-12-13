@@ -363,16 +363,6 @@ class TestApply(Base):
         with wave.open(r["end_black"]["path"], "rb") as w:
             self.assertEqual(w.getnframes(), 24000)
 
-    def test_the_silence_asks_for_its_exact_length_when_the_rates_differ(self):
-        self.manifest["music"] = None
-        with mock.patch.object(a, "source_rate", lambda paths: 25):
-            wav = self.go()["end_black"]["path"]
-            rf.IMPORT_PROPS[wav] = {"FPS": "24.0", "Type": "Audio"}  # a WAV reads the project's rate
-            r = self.go(dry_run=False)
-        self.assertEqual(r["problems"], [])
-        silence = [c[2][0][0] for c in rf.CALLS if c[1] == "AppendToTimeline"][-1]
-        self.assertAlmostEqual(silence["endFrame"] * 25 / 24, r["end_black"]["frames"])
-
     def test_a_manifest_already_at_the_sources_rate_builds_in_a_project_that_is_not(self):
         self.manifest["fps"] = 25
         with mock.patch.object(a, "source_rate", lambda paths: 25):

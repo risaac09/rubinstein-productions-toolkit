@@ -729,13 +729,14 @@ RENDER_SETTING_KEYS = (
 SINGLE_CLIP = 1
 
 
-def render_steps(dest, target_dir, filename, size=None, fps=None):
+def render_steps(dest, target_dir, filename, size=None, fps=None, marks=None):
     """The SetRenderSettings calls that set up `dest`, in order, as
     [{"settings": {...}, "required": bool}]. The first carries the core
     fields; each later call carries one concern, so a refusal names it. A
     required call that fails stops the job from being queued; an optional
     one is a warning. size is (width, height) for a "timeline" resolution;
-    fps is the timeline's frame rate. The Deliver page keeps every field
+    fps is the timeline's frame rate; marks is the (first, last) frame to render,
+    else the entire timeline. The Deliver page keeps every field
     until something sets it again, and these steps do not set them all:
     carried_over() names the rest, which the job takes from whatever the
     page last held. The render mode is not a render setting; the queue
@@ -748,7 +749,11 @@ def render_steps(dest, target_dir, filename, size=None, fps=None):
     else:
         width, height = int(dest["resolution"]["width"]), int(dest["resolution"]["height"])
     audio = dest["audio"]
-    steps = [{"settings": {"SelectAllFrames": True,
+    # The range is given, not left to Resolve: on the entire timeline, a job whose sound ran
+    # past the picture was marked one frame too far (live 21.2.1, 2026-12-13).
+    span = ({"SelectAllFrames": False, "MarkIn": marks[0], "MarkOut": marks[1]} if marks
+            else {"SelectAllFrames": True})
+    steps = [{"settings": {**span,
                            "TargetDir": os.path.realpath(target_dir),
                            "CustomName": os.path.splitext(filename)[0],
                            "FormatWidth": width, "FormatHeight": height,

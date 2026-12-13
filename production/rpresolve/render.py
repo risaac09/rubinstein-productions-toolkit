@@ -93,6 +93,8 @@ def queue_destination_job(project, dest, steps):
                         "under names nothing here checked. Nothing was queued.")
         return out
     out["job_id"] = project.AddRenderJob() or None
+    # The job holds its own range; the page goes back to Entire Timeline for the next person.
+    project.SetRenderSettings({"SelectAllFrames": True})
     if not out["job_id"]:
         out["error"] = f"AddRenderJob failed for {dest['name']}"
     return out

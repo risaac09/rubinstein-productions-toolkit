@@ -101,6 +101,14 @@ class TestQueueDestination(Base):
         self.assertEqual(rf.mutating_calls(), [])
         self.assertEqual(self.project.jobs, [])
 
+    def test_the_job_ends_on_the_timelines_last_frame(self):
+        self.wide.end = 86510
+        self.wide.range_overrun = 1  # the entire timeline, marked one frame too far
+        _, r = self.twice()
+        self.assertEqual((r["job"]["MarkIn"], r["job"]["MarkOut"], r["readback_problems"]),
+                         (86400, 86509, []))
+        self.assertIs(self.project.render_settings["SelectAllFrames"], True)
+
     def test_real_run_queues_reads_back_and_restores(self):
         dry, r = self.twice()
         self.assertEqual(r["exit_status"], 0, r)
