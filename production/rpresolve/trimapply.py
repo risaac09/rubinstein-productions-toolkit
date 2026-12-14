@@ -17,7 +17,9 @@ An accepted row cuts [source_start, source_end) out of its span, leaving up
 to two spans; a repeat row (both copies) cuts its first half only. A silence keeps PAD seconds of its pause each side, so the join
 keeps breath. The new edges are not checked: end_words and source_text are
 cleared where a cut changed them (not guessed), and audio_lead and audio_tail
-stay only on the first and last piece. Run endcheck on the copy.
+stay only on the first and last piece. Run endcheck on the copy. A manifest
+that carries `cutaways` is refused: they sit on the spans as they are, so
+trim the manifest without them and run cutaway-plan again on the copy.
 
 Writes NEW.json and NEW.json.applied.json (what was applied, from which
 files, what was cleared). Never in place: --out is refused when it exists,
@@ -104,6 +106,7 @@ def apply(manifest, rows, accepted):
     """(new manifest, sidecar detail) from a validated manifest, review
     rows and accepted row numbers. Raises TrimApplyError before changing
     anything."""
+    cutlist.refuse_cutaways(manifest, "trim-apply")
     fps = manifest["fps"]
     byspan, picked = {}, []
     for n in accepted:

@@ -72,7 +72,8 @@ Dissolve centred on the cut into it, refused without source handles),
 ({path}: a clip with alpha on the lane above the span); the manifest's
 "music" ({path, in}: a bed on the lane below, from record 0). Not handled:
 other transitions, speed changes, reframes, captions, markers, split edits
-across a change of source. See production/interchange.md.
+across a change of source, and the manifest's `cutaways` (a warning names them). See
+production/interchange.md.
 """
 
 import argparse
@@ -342,6 +343,7 @@ def timeline(manifest, clip=None, fps=None, media=None, media_root=None, title=N
         src["frames"] = src["frames"] or max(max(e["v_out"], e["a_out"])
                                             for e in events if e["src"] == sid)
     extras = _extras(c, manifest, events, by_id, rec, rate, fr, media_root, warnings)
+    warnings += cutlist.unbuilt_lines(manifest, "interchange", ("cutaways",))
     return {"title": _one_line(title or c["name"]), "clip": c["name"], "rate": rate, "drop": drop,
             "record_start": record_start, "source": first, "sources": by_id, "events": events,
             "frames": rec, "warnings": warnings, **extras}

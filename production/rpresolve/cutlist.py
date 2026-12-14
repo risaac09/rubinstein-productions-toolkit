@@ -616,7 +616,64 @@ def validate_manifest(m, allow_no_speech=False):
             _check_reuse(name, clip.get("spans") or [], next(iter(ids)) if len(ids) == 1 else None)
         if not clip.get("spans"):
             raise CutlistError(f"{name}: no spans")
+    _validate_cutaways(m)
     return m
+
+
+CUTAWAY_KEYS = ("path", "in", "out", "frame")
+
+
+def _validate_cutaways(m):
+    """`cutaways`: B-roll laid on V2 over the clip's timeline, [{path, in, out, frame}]. path is
+    an absolute file, in and out seconds in it ([in, out), counted as a span is), frame the
+    timeline frame it starts on (0 is the first frame of the first span). Its picture covers
+    the A-roll's; the A-roll's sound plays on under it and its own sound is not used. Listed in
+    timeline order, none overlapping another (one track), none running past the clip's end."""
+    cuts = m.get("cutaways")
+    if cuts is None:
+        return
+    if not isinstance(cuts, list):
+        raise CutlistError("cutaways is a list of {path, in, out, frame}")
+    if cuts and len(m["clips"]) != 1:
+        raise CutlistError("cutaways lie over one clip's timeline; a manifest with cutaways "
+                           f"holds one clip, not {len(m['clips'])}")
+    fps = m.get("fps")
+    if cuts and not (isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0):
+        raise CutlistError("cutaways are placed in frames: the manifest needs its fps")
+    total = clip_frames(m["clips"][0], fps) if cuts else 0
+    end = 0
+    for i, c in enumerate(cuts, 1):
+        if not isinstance(c, dict) or set(c) - set(CUTAWAY_KEYS):
+            raise CutlistError(f"cutaway {i}: only {', '.join(CUTAWAY_KEYS)}")
+        if not (isinstance(c.get("path"), str) and os.path.isabs(c["path"])):
+            raise CutlistError(f"cutaway {i}: path must be an absolute file path")
+        a, b, f = c.get("in"), c.get("out"), c.get("frame")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+                   for x in (a, b)) or not 0 <= a < b:
+            raise CutlistError(f"cutaway {i}: in and out are seconds with 0 <= in < out")
+        if not (isinstance(f, int) and not isinstance(f, bool) and f >= 0):
+            raise CutlistError(f"cutaway {i}: frame is a whole number from 0")
+        n = frames(c, fps)
+        if n < 1:
+            raise CutlistError(f"cutaway {i}: {a}-{b} s holds no whole frame at {fps} fps")
+        if f < end:
+            raise CutlistError(f"cutaway {i} starts at frame {f}, before cutaway {i - 1} ends "
+                               f"(frame {end}); cutaways are listed in order and share one track")
+        end = f + n
+        if end > total:
+            raise CutlistError(f"cutaway {i}: frames {f} to {end - 1} run past the clip's "
+                               f"{total} frames")
+
+
+def refuse_cutaways(m, tool):
+    """CutlistError when a manifest that carries cutaways reaches a tool that moves its spans:
+    each cutaway's frame was placed on the span timing as it is, so it would land on other words."""
+    n = len(m.get("cutaways") or [])
+    if n:
+        raise CutlistError(f"the manifest carries {n} cutaway(s), placed on its spans as they are "
+                           f"now; {tool} moves the spans, so the cutaways would land on other words. "
+                           f"Run {tool} on the manifest without cutaways, then run cutaway-plan "
+                           "again on its result")
 
 
 def same_source(a, b, sole=None):
