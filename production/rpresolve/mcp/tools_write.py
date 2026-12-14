@@ -1917,8 +1917,7 @@ def register(registry):
                     "is empty and read back; the project's rate is left alone. Must equal the "
                     "manifest's fps. Omitted, sources that all share one whole rate of 30 or "
                     "less set it (the manifest is retimed to it); otherwise the timeline takes "
-                    "the project's rate and a manifest at another rate is refused. A rate other "
-                    "than the project's is warned: captions have come back empty there."},
+                    "the project's rate and a manifest at another rate is refused."},
             **DRY_RUN},
          "required": ["project", "name", "manifest"], "additionalProperties": False},
         assemble_timeline, title="Assemble a method timeline", annotations=WRITE))

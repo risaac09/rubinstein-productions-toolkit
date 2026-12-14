@@ -316,8 +316,9 @@ class TestApply(Base):
             kept = self.go(fps=24)
             r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
         self.assertEqual((dry["rate"], kept["rate"]), ("25", "24"))
-        self.assertIn("sources' 25 fps", dry["rate_note"])
-        self.assertIn("no captions", dry["rate_note"])  # the project runs at 24
+        # the project runs at 24; no captions warning: captions came out at 25 in 24 (T2)
+        self.assertEqual(dry["rate_note"],
+                         "built at the sources' 25 fps; the manifest says 24 (pass fps 24 to keep it)")
         self.assertIsNone(kept["rate_note"])
         self.assertEqual((r["exit_status"], r["problems"]), (0, []))
         tl = next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")

@@ -2562,10 +2562,6 @@ def create_captions(resolve, project_name, timeline, language="en", dry_run=Fals
                 consts["SUBTITLE_CHARS_PER_LINE"]: chosen["chars_per_line"],
                 consts["SUBTITLE_LINE_BREAK"]: consts[names["SUBTITLE_LINE_BREAK"]]}
     withheld, warnings = caption_screen(project, tl)
-    rate = deliver.caption_rate_note(api._safe_call(tl, "GetSetting", "timelineFrameRate"),
-                                     api._safe_call(project, "GetSetting", "timelineFrameRate"))
-    if rate:
-        warnings = [*warnings, rate]
     sha = plan_sha("captions", pin.unique_id, tl_id, code, names, shape, list(size), before,
                    *([withheld] if withheld else []))
     out = {"project": {"name": pin.name, "id": pin.unique_id},

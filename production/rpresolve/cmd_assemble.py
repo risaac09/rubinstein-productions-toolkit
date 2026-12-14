@@ -581,9 +581,6 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                       f"that runs at {project.GetSetting('timelineFrameRate')}: only a whole rate "
                       "is taken. Build at 30 (or 24, 60), or make a 29.97 project by hand and "
                       "build there without fps.")
-    captions = deliver.caption_rate_note(rate, project.GetSetting("timelineFrameRate"))
-    if captions:
-        rate_note = "; ".join(filter(None, (rate_note, f"WARNING: {captions}")))
     colour = colour_plan(project, root, p)
     reused = reused_clips(root, colour, p)
     desqueeze = desqueeze_plan(root, p, reused)

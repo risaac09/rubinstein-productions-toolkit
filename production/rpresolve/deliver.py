@@ -689,17 +689,6 @@ def fps_number(value):
 NTSC_RATES = tuple(n * 1000.0 / 1001 for n in (24, 30, 48, 60, 96, 120))
 
 
-def caption_rate_note(timeline_rate, project_rate):
-    """What to say about captions on a timeline whose rate is not the project's, or None. Live
-    2026-12-13: one edit got captions at 24 fps in a 24 fps project and none at 25 (2 tries).
-    Whether 25 itself or the difference is the cause is not known."""
-    a, b = exact_fps(timeline_rate), exact_fps(project_rate)
-    if not a or not b or abs(a - b) < 0.01:
-        return None
-    return (f"this timeline runs at {a:g} fps and the project at {b:g}, where Resolve has made "
-            f"no captions (seen at 25 in 24); if this edit needs captions, build it at {b:g} fps")
-
-
 def exact_fps(value):
     """A frame rate as Resolve spells it ('29.97', '23.976', '29.97 DF',
     25) as the rate it stands for, for frame math: an NTSC rate is n x
