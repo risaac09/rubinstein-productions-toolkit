@@ -731,6 +731,20 @@ def edit_methods(args, ctx):
 # balance: lutlab balance, the per-shot exposure and white balance, as CDL values
 # ---------------------------------------------------------------------------
 
+# What production/lutlab-balance.md gives as the way forward for each status that is not converged.
+BALANCE_NEXT = {
+    "no_neutral": "no_neutral: shoot a grey card, give neutral_box on a neutral in every frame, or wb_from a shot "
+                  "in the same light (a matte only narrows the search to the person; it cannot make a neutral).",
+    "no_face": "no_face: give face (x y w h, normalised); Vision needs macOS and swiftc.",
+    "no_target": "no_target: give the shot, or a default, an entry in the targets file.",
+    "no_matte": "no_matte: give another matte (vision, grabcut, an image, or a folder with one per frame).",
+    "unreadable": "unreadable: give a video file or a folder of PNG, TIFF or JPEG frames; the row's error says why.",
+    "pinned": "pinned: an axis reached its bound (ev 3 stops, mired 100, tint 40), so its CDL is not a solve.",
+    "not_converged": "not_converged: the neutral clipped or a strong cast took it past its chroma limit; "
+                     "give neutral_box on an unclipped neutral.",
+}
+
+
 def balance(args, ctx):
     try:
         import argparse
@@ -739,8 +753,13 @@ def balance(args, ctx):
         raise _numpy("balance", e)
     out = _outside_git(args["out"], "out")
     argv = [_existing(s, "shots") for s in args["shots"]] + ["--out", out]
-    argv += _flags(args, ("camera", "space", "cdl_space", "frames", "wb_from", "target_L", "hero"))
-    for flag in ("neutral_box", "face"):
+    argv += _flags(args, ("camera", "space", "cdl_space", "frames", "wb_from", "target_L", "hero", "skin_width", "name"))
+    if args.get("targets"):
+        argv += ["--targets", _existing(args["targets"], "targets")]
+    if args.get("matte"):
+        m = args["matte"]
+        argv += ["--matte", m if m in ("vision", "grabcut") else _existing(m, "matte")]
+    for flag in ("neutral_box", "face", "target_lab"):
         if args.get(flag):
             argv += ["--" + flag.replace("_", "-"), *map(str, args[flag])]
 
@@ -757,18 +776,27 @@ def balance(args, ctx):
         shots = json.load(f)["shots"]
     rows = []
     for r in shots:
-        row = {k: r[k] for k in ("shot", "status", "ev", "temp_k", "tint", "cdl_space", "error") if k in r}
+        row = {k: r[k] for k in ("shot", "status", "ev", "mired", "temp_k", "tint", "cdl_space", "error") if k in r}
+        if r.get("after"):
+            row["skin_after"] = r["after"]["skin"]
         if r.get("cdl"):
             c = r["cdl"]
             row["cdl"] = dict({k: [round(float(v), 6) for v in c[k]] for k in ("slope", "offset", "power")},
                               saturation=c["sat"])
         rows.append(row)
-    solved = sum(r["status"] == "converged" for r in rows)
-    in_space = next((r["cdl_space"] for r in rows if "cdl_space" in r), "?")
-    return {"summary": f"balance: {solved} of {len(rows)} shot(s) solved. The CDLs are in {in_space} code values: "
-                       "apply one with cdl_apply only on a node that sees that encoding.",
-            "rows": rows, "file": os.path.join(out, "balance.json"),
-            "verdict": "pass" if solved == len(rows) else "review"}
+    solved = [r for r in rows if r["status"] == "converged"]
+    failed = [r for r in rows if r["status"] != "converged"]
+    summary = f"balance: {len(solved)} of {len(rows)} shot(s) solved."
+    if failed:
+        summary += (" Not solved: " + ", ".join(f"{r['shot']} ({r['status']})" for r in failed) + ". "
+                    + " ".join(BALANCE_NEXT[s] for s in sorted({r["status"] for r in failed}) if s in BALANCE_NEXT))
+    if solved:
+        summary += (f" The solved shots' CDLs are in {solved[0]['cdl_space']} code values: apply one with cdl_apply "
+                    "only on a node that sees that encoding.")
+    else:
+        summary += " No CDL to apply."
+    return {"summary": summary, "rows": rows, "file": os.path.join(out, "balance.json"),
+            "verdict": "pass" if not failed else "review"}
 
 
 # ---------------------------------------------------------------------------
@@ -1454,6 +1482,16 @@ def register(registry):
               "wb_from": {"type": "string", "description": "A shot name, or FILE.json:SHOT of an earlier "
                           "balance.json, whose white balance the others take."},
               "target_L": {"type": "number", "description": "Cheek L* to set exposure to (default 64)."},
+              "target_lab": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                             "description": "L a b: target mode, the cheek's whole Lab onto it (not with targets)."},
+              "targets": {"type": "string", "description": "Absolute path of a JSON file, {\"default\": [L, a, b], "
+                          "\"<shot>\": [L, a, b]}: target mode per shot (not with target_lab)."},
+              "matte": {"type": "string", "description": "A person matte the neutral is searched inside: vision "
+                        "(macOS), grabcut, or the absolute path of one image or a folder of one per frame. It narrows "
+                        "the search; it cannot make a neutral the person lacks."},
+              "skin_width": {"type": "number", "minimum": 1, "maximum": 180,
+                             "description": "Hue degrees of the skin sector reported with a matte (default 24)."},
+              "name": {"type": "string", "minLength": 1, "description": "Title of balance.md (default balance)."},
               "hero": {"type": "string", "description": "Shot name the set table compares against."}},
              ["shots", "out"]),
         balance, title="Balance shots", annotations=WRITE))
