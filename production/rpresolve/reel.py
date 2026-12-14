@@ -40,6 +40,9 @@ fields, so endcheck, pacing and interchange read it unchanged, plus a
 "reel" block: tempo, beats file, one row per cut), DIR/reel-plan.tsv (span,
 in, out, record, beat, offset ms, length change, transition, scale, cutout,
 the words at the cut). The folder is refused inside any git working tree.
+A manifest that carries `cutaways` is refused: they sit on the spans as they
+are, so plan the reel from the manifest without them and run cutaway-plan
+again on reel.json.
 
 duck: the bed as a stem for the timeline, since FCPXML carries no ducking: the
 reel's dialogue is built on the plan's frames, rpresolve.duckplan ducks the
@@ -182,6 +185,7 @@ def snap(wins, beat_f, offset):
 def plan(manifest, music, beats, out_dir, max_s=DEFAULT_MAX_S, transition="cut", punch=None,
          cutout=(), downbeat_offset=0, music_in=0.0, clip=None, fps=None):
     """The reel plan. Returns (reel manifest dict, rows, warnings)."""
+    cutlist.refuse_cutaways(manifest, "reel plan")
     clips = manifest["clips"]
     if clip is None:
         if len(clips) != 1:

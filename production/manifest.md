@@ -64,6 +64,8 @@ A split edit (`audio_lead`, `audio_tail`) at a change of source is refused by `i
 
 `cutaway-plan` writes them ([below](#planning-cutaways)), the draft farm draws them ([edit-methods.md](edit-methods.md#drafts)), and `assemble_timeline`, `cut` and `interchange` name them as not built. Building them in Resolve is still to come.
 
+A tool that moves the spans would leave each cutaway on other words, so `trim-apply` and `reel plan` refuse a manifest that carries `cutaways`, before any work, saying how many. Trim the manifest without cutaways, then run `cutaway-plan` again on the result. Tools that keep the spans as they are (`manifestup`, `reframe_plan`) carry the cutaways through unchanged.
+
 ### Planning cutaways
 
 ```sh

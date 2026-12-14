@@ -665,6 +665,17 @@ def _validate_cutaways(m):
                                f"{total} frames")
 
 
+def refuse_cutaways(m, tool):
+    """CutlistError when a manifest that carries cutaways reaches a tool that moves its spans:
+    each cutaway's frame was placed on the span timing as it is, so it would land on other words."""
+    n = len(m.get("cutaways") or [])
+    if n:
+        raise CutlistError(f"the manifest carries {n} cutaway(s), placed on its spans as they are "
+                           f"now; {tool} moves the spans, so the cutaways would land on other words. "
+                           f"Run {tool} on the manifest without cutaways, then run cutaway-plan "
+                           "again on its result")
+
+
 def same_source(a, b, sole=None):
     """Whether two spans play from one source (sole: the id a span without
     one means, when the manifest has just the one)."""

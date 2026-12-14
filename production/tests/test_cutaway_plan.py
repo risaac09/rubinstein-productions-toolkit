@@ -1,7 +1,8 @@
 """
 Tests for cutaways: the manifest field and its checks (cutlist), the planner (cmd_cutaway_plan)
 on synthetic word times, interchange naming them as not built, and the draft farm drawing them
-on lavfi clips: the B-roll's picture on its frames, the talking clip's sound unbroken under it.
+on lavfi clips: the B-roll's picture on its frames, the talking clip's sound unbroken under it;
+and trim-apply and reel plan refusing a manifest that carries them.
 
 Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
@@ -22,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from rpresolve import cmd_cutaway_plan as cp, cutlist, drafts, interchange, methods  # noqa: E402
+from rpresolve import reel, trimapply  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
 FPS = 25
@@ -177,6 +179,22 @@ class TestCommand(Tmp):
         self.assertEqual(code, 2)
         self.assertIn("never written over", text)
         self.assertEqual(Path(self.man).read_text(), before)
+
+
+class TestTrimGuard(unittest.TestCase):
+    """A tool that moves the spans would leave each cutaway on other words: it refuses, and
+    says to trim without them and plan again."""
+
+    def test_trim_apply_and_reel_plan_refuse_a_manifest_with_cutaways(self):
+        m = manifest()
+        self.assertEqual(trimapply.apply(m, [], [])[0]["clips"], m["clips"])  # none: no refusal
+        m["cutaways"] = [{"path": "/b.mov", "in": 0, "out": 2, "frame": 50}]
+        with self.assertRaisesRegex(cutlist.CutlistError, "1 cutaway.*trim-apply moves the spans.*"
+                                    "run cutaway-plan again"):
+            trimapply.apply(m, [], [])
+        with self.assertRaisesRegex(cutlist.CutlistError, "reel plan moves the spans"):
+            reel.plan(m, "/song.m4a", {"beats_s": [0.5], "tempo": 120}, "/out")
+        self.assertEqual(len(m["cutaways"]), 1)  # nothing dropped or shifted
 
 
 class TestInterchange(unittest.TestCase):
