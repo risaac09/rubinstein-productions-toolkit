@@ -10,6 +10,7 @@ Run: /usr/bin/python3 -m unittest discover production/tests -v
 
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -53,6 +54,8 @@ class TestKitCommand(unittest.TestCase):
 def _missing():
     if not (shutil.which(cutlist.FFMPEG) and shutil.which(live_kit.detect.FFPROBE)):
         return "the kit is made with ffmpeg"
+    if not os.access(live_kit.detect.EXIFTOOL, os.X_OK):
+        return "the kit's clips are checked with detect, which reads them with exiftool"
     if importlib.util.find_spec("numpy") is None:
         return "the kit's sync pair is measured with numpy"
     return None
