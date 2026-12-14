@@ -63,6 +63,19 @@ def run(*argv):
     return code, buf.getvalue()
 
 
+def mcp_balance(**args):
+    """The balance MCP tool's reply, its arguments schema-checked first."""
+    from rpresolve.mcp import schema, server
+    from rpresolve.mcp.registry import ToolContext
+    tool = server.build_registry().get("balance")
+    args = schema.with_defaults(tool.input_schema, args)
+    errors = schema.validate(tool.input_schema, args)
+    if errors:
+        raise ValueError(errors)
+    with redirect_stdout(io.StringIO()):
+        return tool.handler(args, ToolContext())
+
+
 class Balance(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -96,6 +109,40 @@ class Balance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "balance: "):  # an existing balance.json is not overwritten
             with redirect_stdout(io.StringIO()):
                 tool.handler(schema.with_defaults(tool.input_schema, dict(base, out=self.out("own"))), ToolContext())
+
+    def test_the_mcp_summary_names_the_shots_that_did_not_solve_and_offers_no_cdl_for_them(self):
+        good = write_shot(self.tmp, "good", "vlog", cast=(1.1, 1.0, 0.9))
+        blue = write_shot(self.tmp, "blue", "vlog", neutral=False, cast=(1.1, 1.0, 0.9))
+        base = {"space": "vlog", "face": [0.35, 0.08, 0.30, 0.40]}
+        r = mcp_balance(shots=[blue], out=self.out("none"), **base)
+        self.assertEqual(r["verdict"], "review")
+        self.assertIn("0 of 1 shot(s) solved. Not solved: blue (no_neutral).", r["summary"])
+        self.assertIn("give neutral_box", r["summary"])          # the way forward, in the tool's own argument names
+        self.assertIn("No CDL to apply.", r["summary"])
+        self.assertNotIn("?", r["summary"])                      # was: "The CDLs are in ? code values: apply one"
+        self.assertNotIn("cdl_apply", r["summary"])
+        r = mcp_balance(shots=[good, blue], out=self.out("some"), **base)
+        self.assertIn("1 of 2 shot(s) solved. Not solved: blue (no_neutral).", r["summary"])
+        self.assertIn("The solved shots' CDLs are in vlog code values", r["summary"])
+        self.assertEqual(sorted(r["rows"][0]), ["cdl", "cdl_space", "ev", "mired", "shot", "skin_after", "status",
+                                                "temp_k", "tint"])
+
+    def test_the_mcp_tool_takes_target_lab_and_targets_and_checks_them(self):
+        shot = write_shot(self.tmp, "t", "vlog", cast=(1.1, 1.0, 0.9))
+        tj = Path(self.tmp) / "targets.json"
+        tj.write_text(json.dumps({"default": [60, 14, 18]}))
+        base = {"shots": [shot], "space": "vlog", "face": [0.35, 0.08, 0.30, 0.40]}
+        for name, extra in (("lab", {"target_lab": [60, 14, 18]}), ("file", {"targets": str(tj)})):
+            with self.subTest(name):
+                row = mcp_balance(out=self.out(name), **base, **extra)["rows"][0]
+                self.assertEqual(row["status"], "converged")
+                self.assertLess(np.linalg.norm(np.array(row["skin_after"]) - [60, 14, 18]), 1.0)
+        for extra, refusal in (({"target_lab": [60, 14]}, "fewer than 3"),
+                               ({"targets": "targets.json"}, "absolute"),
+                               ({"targets": str(Path(self.tmp) / "none.json")}, "does not exist"),
+                               ({"target_lab": [60, 14, 18], "targets": str(tj)}, "not both")):
+            with self.subTest(refusal), self.assertRaisesRegex(ValueError, refusal):
+                mcp_balance(out=self.out("bad"), **base, **extra)
 
     def test_recovers_cast_and_exposure(self):
         for space in ("vlog", "bmdfilm5"):
@@ -303,6 +350,22 @@ class Matte(unittest.TestCase):
         self.assertLess(sec["background_share"], 0.05)                 # the blue wall is not
         _, plain = self.run_balance()
         self.assertIsNone(plain.get("matte"))
+
+    def test_the_mcp_tool_takes_a_matte_skin_width_and_name(self):
+        out = str(Path(self.tmp) / "m")
+        base = {"shots": [self.shot], "space": "vlog", "frames": 1, "face": [0.35, 0.08, 0.30, 0.40]}
+        r = mcp_balance(out=out, matte=self.matte_file, skin_width=30, name="walled set", **base)
+        self.assertEqual((r["verdict"], r["rows"][0]["status"]), ("pass", "converged"))
+        row = json.loads((Path(out) / "balance.json").read_text())["shots"][0]
+        self.assertLess(self.cast_left(row), 0.04)                     # the matte kept the wall out
+        self.assertEqual(row["matte"]["skin_sector"]["width_deg"], 30.0)
+        self.assertTrue((Path(out) / "balance.md").read_text().startswith("# walled set: balance"))
+        for matte, refusal in (("matte.png", "absolute"), (str(Path(self.tmp) / "none.png"), "does not exist"),
+                               ("depth", "absolute")):
+            with self.subTest(matte), self.assertRaisesRegex(ValueError, refusal):
+                mcp_balance(out=str(Path(self.tmp) / "bad"), matte=matte, **base)
+        with self.assertRaisesRegex(ValueError, "maximum"):
+            mcp_balance(out=str(Path(self.tmp) / "bad"), skin_width=200, **base)
 
     def test_matte_folder_without_the_frame_is_a_row_error(self):
         empty = Path(self.tmp) / "empty"
