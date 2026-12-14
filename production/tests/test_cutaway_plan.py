@@ -223,9 +223,9 @@ class TestDraft(Tmp):
                             "ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-", "-f", "null", "-"],
                            capture_output=True, text=True, check=True)
         peaks = [float(x.split("=")[1]) for x in r.stdout.split() if "Peak_level=" in x]
-        self.assertEqual(len(peaks), 120)  # tenths of a second
+        self.assertGreaterEqual(len(peaks), 120)  # tenths of a second; AAC may add a partial one
         self.assertLess(max(peaks), -12, "the B-roll's noise reached the draft")
-        self.assertGreater(min(peaks[1:-1]), max(peaks) - 3, "the talking clip's tone broke off")
+        self.assertGreater(min(peaks[1:119]), max(peaks) - 3, "the talking clip's tone broke off")
 
 
 if __name__ == "__main__":
