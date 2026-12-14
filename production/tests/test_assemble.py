@@ -9,7 +9,7 @@ original never placed), and the read-back, and the colour handling
 new import, a clip already in the pool never written, an unmanaged project left alone,
 and the windows: a scale-window or crop-window span puts the montage on V2 with the shot
 before it playing on as a plate on V1, refused when that source runs out inside the plate,
-and the cutaways: picture only on the track above the montage, read back, any linked audio removed.
+and the cutaways: picture only on the track above the montage, read back, linked audio a problem.
 
 Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
@@ -1239,7 +1239,7 @@ class TestCutaways(Base):
         audio = tl.GetItemListInTrack("audio", 1)  # the music alone, as planned
         self.assertEqual([i.GetDuration() for i in audio], [54])
         self.assertNotEqual(audio[0].GetName(), "broll.mov")
-        self.assertEqual((tl.GetTrackCount("audio"), r["cutaway_audio_removed"]), (1, 0))
+        self.assertEqual(tl.GetTrackCount("audio"), 1)
         row = next(x for x in r["colour"]["sources"] if x["path"] == self.broll)
         self.assertEqual(row["result"], "tagged")
 
@@ -1266,44 +1266,24 @@ class TestCutaways(Base):
         self.assertIn("cutaway 2: V3 frames 30 to 35 (6 f), in 3.000 s, picture only  broll.mov",
                       "\n".join(str(c.args[0]) for c in out.call_args_list))
 
-    def linked(self, delete_ok=True):
-        """A real run on a Resolve whose picture-only append still brings the B-roll's sound, on
-        A1 and on a new track each time; DeleteClips answers delete_ok."""
-        real, real_delete = rf._place, rf.Timeline.DeleteClips
+    def test_linked_audio_the_append_brings_is_a_problem_and_nothing_is_deleted(self):
+        real = rf._place
 
-        def place(tl, info):
+        def place(tl, info):  # a Resolve whose picture-only append still brings the B-roll's sound
             placed = real(tl, info)
             if info["mediaPoolItem"].props.get("File Path") == self.broll:
-                tl.tracks["audio"].append([])
-                for t in (0, len(tl.tracks["audio"]) - 1):
-                    tl.tracks["audio"][t].append(rf.Item("broll.mov", info["recordFrame"],
-                                                         info["recordFrame"] + 3,
-                                                         info["mediaPoolItem"], nodes=None))
+                tl.tracks["audio"][0].append(rf.Item("broll.mov", info["recordFrame"],
+                                                     info["recordFrame"] + 3,
+                                                     info["mediaPoolItem"], nodes=None))
             return placed
 
         dry = self.go()
-        with mock.patch.object(rf, "_place", place), mock.patch.object(
-                rf.Timeline, "DeleteClips",
-                lambda tl, items, ripple=False: delete_ok and real_delete(tl, items, ripple)):
-            return self.go(dry_run=False, expect_sha=dry["plan_sha"])
-
-    def test_linked_audio_the_append_brings_is_removed_and_the_audio_reads_as_planned(self):
-        r = self.linked()
-        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
-        tl = self.tl()
-        self.assertEqual(tl.GetTrackCount("audio"), 1)  # the tracks it made are gone too
-        a1 = tl.GetItemListInTrack("audio", 1)
-        self.assertEqual([(i.GetStart() - tl.GetStartFrame(), i.GetDuration()) for i in a1],
-                         [(0, 54)])  # the music alone, as before the append
-        self.assertNotEqual(a1[0].GetName(), "broll.mov")
-        self.assertEqual(r["cutaway_audio_removed"], 4)
-
-    def test_linked_audio_that_will_not_go_is_a_problem_and_the_timeline_is_left(self):
-        r = self.linked(delete_ok=False)
+        with mock.patch.object(rf, "_place", place):
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
         self.assertEqual((r["exit_status"], r["left_behind"]), (1, "Shoot m v1 [auto]"))
-        self.assertIn("the cutaways' append changed the audio and it could not be put back: "
-                      "3 audio track(s) holding [3, 1, 1] item(s), planned 1 holding [1]",
-                      r["problems"][0])
+        self.assertIn("the cutaways' append changed the audio: 1 audio track(s) holding [3] "
+                      "item(s), planned 1 holding [1]", r["problems"][0])
+        self.assertEqual([c for c in rf.CALLS if c[1].startswith("Delete")], [])  # the guard's rule
 
     def test_a_cutaway_that_lands_short_or_off_its_frame_is_a_problem(self):
         dry = self.go()
