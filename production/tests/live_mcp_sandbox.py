@@ -9,19 +9,33 @@ hand with Resolve open on the sandbox; CI never runs it.
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
         [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
         [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
-        [--ingest <camera file not yet in the pool; clip_keywords then tags that clip>] \\
+        [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
         [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
         [--fcpxml <an FCPXML file for import_timeline>] \\
-        [--stabilize] [--reframe-plan <plan JSON from reframe_plan, for the copy's V1>] \\
-        [--crops <reviewed crops.json for vertical_apply on a 9:16 copy>] \\
+        [--stabilize] [--reframe-plan <framing plan from reframe_plan>] \\
+        [--crops <reviewed crops.json; vertical_apply builds a 9:16 copy>] \\
         [--method-manifest <method manifest for assemble_timeline>] \\
-        [--sync <reference pool clip> <other pool clip>] \\
+        [--sync <camera file> <recorder file>; sync imports both into a bin of its own] \\
         [--silent-timeline <a timeline whose A1 is empty; camera_sound fills a copy's A1>] \\
         [--camera-bins <a bin whose clips are sorted into camera bins under a new parent>] \\
         [--relink-root <folder relink searches; default an empty temp folder>] \\
         [--retag <a pool clip's unique id; retag_input_space sets its input tags from detect>] \\
         [--powergrade]
+
+production/tests/live_kit.py writes synthetic material for every optional
+argument above and prints this command with it. Pool clips and bins exist
+only after an import, so the harness takes them from its own: --bin and
+--camera-bins default to the bin --ingest filled (camera_bins runs after
+timeline_from_clips, as it moves those clips), --silent-timeline to the
+timeline timeline_from_clips built (picture only, A1 empty), and --retag to
+the camera file --sync imported (ingest already tagged its own clips). With
+--method-manifest, --reframe-plan and --crops are for the timeline
+assemble_timeline builds (vertical_apply copies it first, before
+reframe_apply moves its items); without it, for the copy of --timeline.
+set_color_management never runs for real: it needs a fresh, empty project,
+no tool makes one (a person does), and the sandbox holds work, so only its
+dry run is checked.
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -77,6 +91,29 @@ RETAG_PROPS = {"Input Color Space", "Data Level"}
 PG_ALBUM = "MCP live harness"
 SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grabs
 FAILS = []
+# Write tools every run calls with no material of its own (copy_grade needs two items on V1).
+EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
+             "cdl_apply", "copy_grade", "color_versions", "export_frame", "apply_effect",
+             "link_proxies", "relink"}
+# Write tools no material makes runnable here, and why.
+NEVER = {"set_color_management": "it needs a fresh, empty project and no tool makes one (a person "
+         "does); the sandbox holds work, so only its dry run is checked"}
+
+
+def cases(a):
+    """The write tools a run with these arguments calls for real, decided from the arguments
+    alone: what every run calls, and each tool whose material is given or comes from the run's
+    own imports (see the module docstring)."""
+    have = {"ingest": a.ingest, "clip_keywords": a.ingest,
+            "timeline_from_clips": a.bin or a.ingest, "camera_bins": a.camera_bins or a.ingest,
+            "camera_sound": a.silent_timeline or a.bin or a.ingest,
+            "sync": a.sync, "retag_input_space": a.retag or a.sync,
+            "import_timeline": a.fcpxml, "assemble_timeline": a.method_manifest,
+            "reframe_apply": a.reframe_plan, "vertical_apply": a.crops,
+            "cut": a.manifest and a.clip, "trim_review_markers": a.manifest and a.clip,
+            "stabilize": a.stabilize, "create_captions": a.captions,
+            "queue_render": a.render_dir, "save_powergrade": a.powergrade}
+    return EVERY_RUN | {t for t, v in have.items() if v}
 
 
 def check(ok, what):
@@ -254,7 +291,7 @@ def stamp_pass(path, passed, skipped):
         f.write("\n")
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--project", required=True)
     ap.add_argument("--project-id", required=True)
@@ -262,32 +299,46 @@ def main():
     ap.add_argument("--lut", required=True)
     ap.add_argument("--drx")
     ap.add_argument("--render-dir")
-    ap.add_argument("--ingest")
+    ap.add_argument("--ingest", help="camera files not yet in the pool, a file or a folder")
     ap.add_argument("--manifest")
     ap.add_argument("--clip")
-    ap.add_argument("--bin", help="a media-pool bin of video clips for timeline_from_clips")
+    ap.add_argument("--bin", help="a media-pool bin of video clips for timeline_from_clips "
+                    "(default: the bin --ingest filled)")
     ap.add_argument("--fcpxml", help="an FCPXML file for import_timeline (its media must exist)")
     ap.add_argument("--captions", action="store_true",
                     help="Also run create_captions on the copy")
     ap.add_argument("--stabilize", action="store_true",
                     help="Also run stabilize on the copy's first item (slow on a large item)")
-    ap.add_argument("--reframe-plan", help="a framing plan JSON from reframe_plan, for the copy's V1")
-    ap.add_argument("--crops", help="a reviewed crops.json; vertical_apply builds a 9:16 copy from it")
+    ap.add_argument("--reframe-plan", help="a framing plan JSON from reframe_plan, for V1 of the "
+                    "--method-manifest timeline, else of the copy")
+    ap.add_argument("--crops", help="a reviewed crops.json; vertical_apply builds a 9:16 copy of the "
+                    "--method-manifest timeline, else of the copy")
     ap.add_argument("--method-manifest", help="a method manifest JSON for assemble_timeline")
     ap.add_argument("--sync", nargs=2, metavar=("REFERENCE", "OTHER"),
-                    help="two pool clips (unique id, path or name) for sync")
-    ap.add_argument("--silent-timeline", help="a timeline whose A1 is empty; camera_sound fills a copy")
-    ap.add_argument("--camera-bins", help="a bin whose clips camera_bins sorts under a new parent")
+                    help="a camera file and a recorder file; sync imports both into a new bin")
+    ap.add_argument("--silent-timeline", help="a timeline whose A1 is empty; camera_sound fills a copy "
+                    "(default: the one timeline_from_clips built)")
+    ap.add_argument("--camera-bins", help="a bin whose clips camera_bins sorts under a new parent "
+                    "(default: the bin --ingest filled)")
     ap.add_argument("--retag", help="a pool clip's unique id; retag_input_space sets its Input "
-                    "Color Space and Data Level from detect (the only change to a clip that existed)")
+                    "Color Space and Data Level from detect (the only change to a clip that existed; "
+                    "default: the camera file --sync imported)")
     ap.add_argument("--powergrade", action="store_true",
                     help="Also run save_powergrade; the harness waits for a person to click item 1 "
                     "of the copy on the Color page, with the Gallery panel open")
     ap.add_argument("--relink-root", help="a folder relink searches (default: an empty temp folder)")
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    a = parser().parse_args()
     if "Sandbox" not in a.project:
         print("REFUSED: --project must be a sandbox (its name contains 'Sandbox').")
         return 1
+    if a.sync and not all(os.path.isabs(p) and os.path.isfile(p) for p in a.sync):
+        print("REFUSED: --sync takes two files, absolute paths; sync imports them itself.")
+        return 1
+    todo = cases(a)
 
     resolve = api.connect()
     with api.ResolveLock():
@@ -382,7 +433,7 @@ def main():
         check(items_ok(err, r), "transform_apply set a zoom, read back, no leak")
         err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
         check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
-        if a.powergrade:
+        if "save_powergrade" in todo:
             powergrade_case(c, P, resolve, dup_name, stamp, tmp, v1_items, ui0)
         if v1_items >= 2:
             err, r = c.both("copy_grade", **P, timeline=dup_name, source=1, targets=[2], overwrite=True)
@@ -397,43 +448,52 @@ def main():
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
-        if a.stabilize:
+        if "stabilize" in todo:
             err, r = c.both("stabilize", **P, timeline=dup_name, items=[1], max_items=1)
             check(not err and r["results"] and r["results"][0]["ok"], "stabilize returned True on item 1")
-        if a.reframe_plan:
-            err, r = c.both("reframe_apply", **P, timeline=dup_name, plan=a.reframe_plan)
-            check(items_ok(err, r), "reframe_apply wrote the plan, read back, no leak")
-        if a.crops:
-            tl_name = f"MCP live {stamp} 9x16 [auto]"
-            err, r = c.both("vertical_apply", **P, timeline=tl_name, source_timeline=dup_name,
-                            crops=a.crops)
-            both_rows = (r.get("results") or []) + (r.get("plate_results") or [])
-            check(not err and both_rows and all(x["ok"] for x in both_rows),
-                  "vertical_apply built the 9:16 copy and read every framing back")
-        if a.silent_timeline:
-            tl_name = f"MCP live {stamp} sound [auto]"
-            err, r = c.both("duplicate_timeline_auto", **P, timeline=a.silent_timeline, new_name=tl_name)
-            check(not err and r.get("mismatches") == [], "the silent copy matches its origin")
-            err, r = c.both("camera_sound", **P, timeline=tl_name)
-            check(not err and r["placed"] and r["problems"] == [],
-                  "camera_sound placed each clip's sound on A1 and read it back")
 
         print("Writes on the pool and project")
         err, r = c.both("link_proxies", **P)
         check(not err or nothing_to_do(err, r), "link_proxies ran, or had no BRAW clip to link")
         err, r = c.both("relink", **P, search_roots=[a.relink_root or tmp])
         check(not err or nothing_to_do(err, r), "relink ran, or had no offline clip to relink")
-        if a.camera_bins:
-            err, r = c.both("camera_bins", **P, folder=a.camera_bins, parent=f"MCP live {stamp} cameras")
+        ingested = []  # the files ingest imported, with the bin each went to
+        if "ingest" in todo:
+            err, r = c.both("ingest", **P, paths=[a.ingest], parent=f"MCP live {stamp} ingest")
+            check(not err and r["exit_status"] in (0, 2), "ingest ran")
+            ingested = [x for x in r.get("results") or [] if x["result"] in ("imported", "tagged")]
+            if ingested:
+                plan = os.path.join(tmp, "keywords.tsv")
+                with open(plan, "w", encoding="utf-8") as f:
+                    f.write(f"clip_id\tkeywords\n{os.path.basename(ingested[0]['path'])}\tmcplive\n")
+                err, r = c.both("clip_keywords", **P, plan=plan)
+                check(not err and r["problems"] == [], "clip_keywords tagged an ingested clip and read it back")
+            else:
+                print("  skip  clip_keywords and what uses ingest's clips: ingest imported nothing "
+                      "(already in the pool? build a fresh kit)")
+        own_bin = ingested[0]["bin"] if ingested else None
+        ladder = None  # the picture-only timeline timeline_from_clips builds
+        if "timeline_from_clips" in todo and (a.bin or own_bin):
+            tl_name = f"MCP live {stamp} ladder [auto]"
+            err, r = c.both("timeline_from_clips", **P, name=tl_name, bin=a.bin or own_bin)
+            if check(not err and r["problems"] == [] and r["created"] and
+                     all(i["ok"] for i in r["items"]),
+                     "timeline_from_clips built the bin in order and read every item back"):
+                ladder = tl_name
+            check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
+        if "camera_sound" in todo and (a.silent_timeline or ladder):
+            tl_name = f"MCP live {stamp} sound [auto]"
+            err, r = c.both("duplicate_timeline_auto", **P, timeline=a.silent_timeline or ladder,
+                            new_name=tl_name)
+            check(not err and r.get("mismatches") == [], "the silent copy matches its origin")
+            err, r = c.both("camera_sound", **P, timeline=tl_name)
+            check(not err and r["placed"] and r["problems"] == [],
+                  "camera_sound placed each clip's sound on A1 and read it back")
+        if "camera_bins" in todo and (a.camera_bins or own_bin):
+            err, r = c.both("camera_bins", **P, folder=a.camera_bins or own_bin,
+                            parent=f"MCP live {stamp} cameras")
             check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
-        if a.retag:
-            err, r = c.both("retag_input_space", **P, clips=[a.retag])
-            rows = r.get("results") or []
-            retagged.update(x["id"] for x in rows if x.get("id"))
-            check(not err and r.get("problems") == [] and
-                  [x["result"] for x in rows] in (["retagged"], ["already tagged"]),
-                  "retag_input_space set the clip's input tags from detect and read them back")
-        if a.render_dir:
+        if "queue_render" in todo:
             err, r = c.both("queue_render", **P, timeline=dup_name, destination="client_master",
                             target_dir=a.render_dir,
                             name={"client": "McpLive", "slug": f"live-{stamp}"})
@@ -442,44 +502,55 @@ def main():
             check(not err and job_id and r["readback_problems"] == [], "render queued and read back")
             restore = [w for w in r.get("warnings", []) if "back to" in w or "stays" in w]
             check(not restore, "Deliver format and render mode put back without warnings")
-        if a.bin:
-            tl_name = f"MCP live {stamp} ladder [auto]"
-            err, r = c.both("timeline_from_clips", **P, name=tl_name, bin=a.bin)
-            check(not err and r["problems"] == [] and r["created"] and
-                  all(i["ok"] for i in r["items"]),
-                  "timeline_from_clips built the bin in order and read every item back")
-            check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
-        if a.fcpxml:
+        if "import_timeline" in todo:
             tl_name = f"MCP live {stamp} fcpxml [auto]"
             err, r = c.both("import_timeline", **P, name=tl_name, file=a.fcpxml)
             check(not err and r["problems"] == [] and r["created"] and
                   all(i["ok"] for i in r["items"]),
                   "import_timeline imported the file and read every video clip back in place")
             check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
-        if a.method_manifest:
-            tl_name = f"MCP live {stamp} method [auto]"
-            err, r = c.both("assemble_timeline", **P, name=tl_name, manifest=a.method_manifest)
-            check(not err and r.get("created") and r.get("problems") == [],
-                  "assemble_timeline built the method timeline and read it back")
-        if a.sync:
+        framed = dup_name  # the timeline --reframe-plan and --crops were made for
+        if "assemble_timeline" in todo:
+            framed = f"MCP live {stamp} method [auto]"
+            err, r = c.both("assemble_timeline", **P, name=framed, manifest=a.method_manifest)
+            if not check(not err and r.get("created") and r.get("problems") == [],
+                         "assemble_timeline built the method timeline and read it back"):
+                framed = None
+        # vertical_apply first: it refuses items whose zoom is not crops.json's, which reframe_apply changes.
+        if "vertical_apply" in todo and framed:
+            tl_name = f"MCP live {stamp} 9x16 [auto]"
+            err, r = c.both("vertical_apply", **P, timeline=tl_name, source_timeline=framed,
+                            crops=a.crops)
+            both_rows = (r.get("results") or []) + (r.get("plate_results") or [])
+            check(not err and both_rows and all(x["ok"] for x in both_rows),
+                  "vertical_apply built the 9:16 copy and read every framing back")
+        if "reframe_apply" in todo and framed:
+            err, r = c.both("reframe_apply", **P, timeline=framed, plan=a.reframe_plan)
+            check(items_ok(err, r), "reframe_apply wrote the plan, read back, no leak")
+        sync_bin = f"MCP live {stamp} sync"
+        if "sync" in todo:
             tl_name = f"MCP live {stamp} sync [auto]"
-            err, r = c.both("sync", **P, reference=a.sync[0], other=a.sync[1], name=tl_name)
+            err, r = c.both("sync", **P, reference=a.sync[0], other=a.sync[1], name=tl_name,
+                            bin=sync_bin)
             placements = (r.get("built") or {}).get("placements") or []
             check(not err and placements and all(p["ok"] for p in placements) and r["problems"] == [],
                   "sync stacked the pair at the measured offset and read each placement back")
-        if a.ingest:
-            err, r = c.both("ingest", **P, paths=[a.ingest])
-            check(not err and r["exit_status"] in (0, 2), "ingest ran")
-            plan = os.path.join(tmp, "keywords.tsv")
-            with open(plan, "w", encoding="utf-8") as f:
-                f.write(f"clip_id\tkeywords\n{os.path.basename(a.ingest)}\tmcplive\n")
-            err, r = c.both("clip_keywords", **P, plan=plan)
-            check(not err and r["problems"] == [], "clip_keywords tagged the ingested clip and read it back")
-        if a.captions:
+        # A clip ingest did not import, so detect's tags are not on it yet.
+        retag = ({"clips": [a.retag]} if a.retag else
+                 {"folder": sync_bin, "clips": [os.path.basename(a.sync[0])]}
+                 if "sync" in c.real_ok else None)
+        if "retag_input_space" in todo and retag:
+            err, r = c.both("retag_input_space", **P, **retag)
+            rows = r.get("results") or []
+            retagged.update(x["id"] for x in rows if x.get("id"))
+            check(not err and r.get("problems") == [] and
+                  [x["result"] for x in rows] in (["retagged"], ["already tagged"]),
+                  "retag_input_space set the clip's input tags from detect and read them back")
+        if "create_captions" in todo:
             err, r = c.both("create_captions", **P, timeline=dup_name)
             check(not err and r.get("items", 0) > 0 and not r.get("ui_restore_problems"),
                   "captions made, read back from the subtitle track, UI put back")
-        if a.manifest and a.clip:
+        if "cut" in todo:
             err, r = c.both("cut", **P, manifest=a.manifest, clips=[a.clip],
                             prefix=f"MCPlive{stamp}")
             check(not err and r["created"], "cut built its timelines")
@@ -553,6 +624,11 @@ def main():
     passed, skipped = sorted(c.real_ok & writes), sorted(writes - c.real_ok)
     print(f"\nWrite tools run for real: {len(passed)} of {len(writes)}"
           + (f"; not run: {', '.join(skipped)}" if skipped else ""))
+    for t in skipped:
+        print(f"  {t}: " + (NEVER.get(t) or ("no material given (production/tests/live_kit.py "
+                                            "writes it)" if t not in todo else
+                                            "its material was given, but an earlier step it "
+                                            "needs failed, or it did (see above)")))
     if not FAILS:
         stamp_pass(tools_read.live_pass_path(), passed, skipped)
         print(f"Stamped {tools_read.live_pass_path()}")
