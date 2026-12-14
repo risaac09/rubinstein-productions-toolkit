@@ -725,4 +725,13 @@ one you pass. A pass writes `live-pass.json` beside the write journal
 reports that pass and warns when the write tools changed since, or when no
 pass is on record. Run it by hand; CI runs the offline tests only.
 
+`tests/live_kit.py OUT` writes synthetic material for every optional
+argument into a new folder outside any git tree (lavfi clips with sound, a
+sync pair, a cut manifest with words, an FCPXML, a method manifest, a framing
+plan and a reviewed crops.json) and prints the harness command for it. The
+harness takes the pool clips and bins it needs from what its own `ingest` and
+`sync` steps import, so that one run reaches every write tool but
+`set_color_management`, which needs a fresh, empty project no tool makes.
+`tests/test_live_kit.py` builds the kit and checks that.
+
 The record of past live runs is in [resolve-traps.md](resolve-traps.md#live-runs-moved-from-resolve-mcpmd-2026-12-11).
