@@ -112,13 +112,10 @@ class TestCreateCaptions(Base):
         self.assertEqual(r["ui_restore_problems"], [])
         self.assertNotIn("StartRendering", [c[1] for c in rf.CALLS])
 
-    def test_a_rate_other_than_the_projects_is_warned(self):
-        def warned():
-            return any("no captions" in w for w in self.run_it(dry_run=True)["warnings"])
-        self.project.settings["timelineFrameRate"] = "24"
-        self.assertTrue(warned())  # the fake timeline runs at 25
-        self.tall.fps = 24.0
-        self.assertFalse(warned())
+    def test_a_rate_other_than_the_projects_is_not_warned(self):
+        # captions came out at 25 and 30 in a 24 fps project (T2)
+        self.project.settings["timelineFrameRate"] = "24"  # the fake timeline runs at 25
+        self.assertFalse([w for w in self.run_it(dry_run=True)["warnings"] if "fps" in w])
 
     def test_blank_audio_blocks_are_deleted_and_words_are_kept(self):
         real = self.tall.CreateSubtitlesFromAudio
