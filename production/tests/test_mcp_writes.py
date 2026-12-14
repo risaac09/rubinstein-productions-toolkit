@@ -339,7 +339,9 @@ TEST_DIR = "tests"
 # tracks they empty. They are items its own run just appended to the timeline it just created.
 # The exemption holds inside the named functions only, so a delete anywhere else in the file (a
 # MediaPool.DeleteClips, a delete on a person's timeline) still fails the guard.
-ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "DeleteTrack"}),
+# _cutaways is the same case (Isaac, 2026-12-14): audio a picture-only cutaway append brings,
+# and the tracks it made, on the timeline the run just created; nothing that was there before.
+ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill", "_cutaways"), {"DeleteClips", "DeleteTrack"}),
                    # contract-probe's --sandbox-checks half (off unless config names a sandbox
                    # project): creates, deletes and starts nothing but rp-probe- objects, and
                    # names these calls to test the walls. Never run yet; needs the repo owner's explicit yes.

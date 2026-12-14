@@ -42,8 +42,8 @@ too, since the plates are picture.
 Cutaways (manifest.md). Each of the manifest's `cutaways` goes on the track above the montage
 (V2, or V3 over plates), picture only, from its file's in point at its timeline frame, and is
 read back like a plate. Its file is imported, tagged and desqueezed like a span's source. The
-A-roll's sound is untouched: the audio tracks are read back as they were, and any audio the
-append brings is a problem, left for a person to delete (no delete is allowed here).
+A-roll's sound is untouched: any audio the append brings is deleted and the audio tracks are
+read back as they were.
 
 Colour (resolve-traps.md T30). A clip with no Input Color Space tag keeps Rec.709, so a log
 file imported here would render in log. The dry run therefore runs `detect` on every source
@@ -910,9 +910,10 @@ def _cutaways(out, tl, media_pool, have, p, tl_fps, check, width, height):
     """The cutaways on the track above the montage, picture only (mediaType 1): each clip from
     its in point for its frames, at its timeline frame. Read back like a plate: where, how long,
     from which source frame and clip. The audio tracks are read before the append and after, and
-    must read the same, so the A-roll's sound and the music are as planned. An item the append
-    brought (linked audio) is a problem and is left in place: the write guard allows a delete only
-    where the maintainer named it (tests/test_mcp_writes.py, ALLOWED_DELETES)."""
+    must then read the same, so the A-roll's sound and the music are as planned: an item the
+    append brought (linked audio) is deleted, with any track it made. Only items this append
+    just made on the timeline this run created; the write guard names this function
+    (tests/test_mcp_writes.py, ALLOWED_DELETES)."""
     rows, problems, first = p["cutaways"], out["problems"], int(tl.GetStartFrame())
     if not rows:
         return
@@ -931,12 +932,22 @@ def _cutaways(out, tl, media_pool, have, p, tl_fps, check, width, height):
     before = _sound(tl)
     check()
     media_pool.AppendToTimeline(infos)
+    gone = 0
+    for t in range(int(tl.GetTrackCount("audio") or 0), 0, -1):
+        was = before[t - 1] if t <= len(before) else []
+        extra = [it for it in tl.GetItemListInTrack("audio", t) or []
+                 if (it.GetStart(), it.GetDuration(), it.GetName()) not in was]
+        if extra and api._safe_call(tl, "DeleteClips", extra, False):
+            gone += len(extra)
+        if t > len(before) and not tl.GetItemListInTrack("audio", t):
+            api._safe_call(tl, "DeleteTrack", "audio", t)
+    out["cutaway_audio_removed"] = gone
     after = _sound(tl)
     if after != before:
-        problems.append(f"the cutaways' append changed the audio: {len(after)} audio track(s) "
-                        f"holding {[len(x) for x in after]} item(s), planned {len(before)} holding "
-                        f"{[len(x) for x in before]}. A cutaway's sound is never used: delete "
-                        "the items it brought, and any track they made, by hand")
+        problems.append(f"the cutaways' append changed the audio and it could not be put back: "
+                        f"{len(after)} audio track(s) holding {[len(x) for x in after]} item(s), "
+                        f"planned {len(before)} holding {[len(x) for x in before]}. A cutaway's "
+                        "sound is never used: delete what it brought by hand")
     got = tl.GetItemListInTrack("video", track) or []
     if len(got) != len(infos):
         problems.append(f"V{track} holds {len(got)} cutaway(s), the plan {len(infos)}")
