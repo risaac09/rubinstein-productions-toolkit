@@ -195,7 +195,10 @@ def build(out, stamp):
               "in": s["in"], "out": s["out"]} for s in m["clips"][0]["spans"]]
     plan = reframe.plan_items(items, aspect=reframe.MASTER, master_size=METHOD_SIZE,
                               scaling=reframe.SCALE_TO_CROP,
-                              hand={i: (HAND[0], None, HAND[1]) for i in range(1, len(items) + 1)})
+                              hand={i: (HAND[0], None, HAND[1]) for i in range(1, len(items) + 1)},
+                              # test patterns have no face and hand framing wins anyway; this
+                              # also keeps the macOS Vision helper out of a Linux build
+                              detect=lambda paths: {p: [] for p in paths})
     write_json(n["framing"], plan)
     write_json(out / "items.json", [dict(it, zoom=1.0) for it in items])
     workflow("vertical", "plan", out / "items.json", "--out", out / "vertical")
