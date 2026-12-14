@@ -863,6 +863,10 @@ def assemble_timeline(args, ctx):
                    f"before each window playing on): pass track {p['track']} to apply_effect, "
                    "apply_grade, vertical_apply and reframe_apply, and grade V1 too"
                    if p["track"] > 1 else "")
+                + (f", {len(p['cutaways'])} cutaway(s) on V{p['track'] + 1}, picture only"
+                   + (f" (V2 holds the montage, so the cutaways go on V{p['track'] + 1})"
+                      if p["track"] > 1 else "")
+                   if p["cutaways"] else "")
                 + (", each shot's camera sound on A1" if p["sound"] else "")
                 + (f", music bed on A{2 if p['sound'] else 1} ({r['bed']['fade_s']:g} s fade baked in)"
                    if p["music"] else ""))
@@ -1880,8 +1884,14 @@ def register(registry):
         "Refused when that source ends inside its plate. The result's track says where the "
         "montage is: pass it as track to apply_effect, apply_grade, reframe_apply, stabilize "
         "and vertical_apply, and grade V1 too. With no such span the montage is on V1 alone. "
+        "The manifest's cutaways (B-roll over a talking clip) go on the track above the montage "
+        "(V2, or V3 over plates; plan.cutaways and the summary say which), picture only, each "
+        "from its file's in point at its timeline frame; its file is imported, colour-tagged "
+        "and desqueezed like a source, and each is read back for source, start and length. "
+        "The A-roll's sound is untouched: the audio tracks are read back as they were, and audio "
+        "the append brings is a problem, left in place for a person to delete. "
         "Pass the operator's exclude list as exclude: a manifest naming a take on it is "
-        "refused (a span's source or the music file), and the list's hash is part of the plan_sha. "
+        "refused (a span's source, the music file or a cutaway's file), and the list's hash is part of the plan_sha. "
         "Omitted, nothing is checked and the result's exclude_note says so. With ledger (the draft farm's "
         "drafts.json) and draft, each manifest effect the draft marked not_drawn is flagged in "
         "the dry run and refused in the real run unless override names it; a ledger that is "

@@ -39,6 +39,12 @@ the plan lists that under not_built. apply_effect, apply_grade, vertical_apply a
 reframe_apply all take `track`: pass the result's `track` for the montage, and grade V1
 too, since the plates are picture.
 
+Cutaways (manifest.md). Each of the manifest's `cutaways` goes on the track above the montage
+(V2, or V3 over plates), picture only, from its file's in point at its timeline frame, and is
+read back like a plate. Its file is imported, tagged and desqueezed like a span's source. The
+A-roll's sound is untouched: the audio tracks are read back as they were, and any audio the
+append brings is a problem, left for a person to delete (no delete is allowed here).
+
 Colour (resolve-traps.md T30). A clip with no Input Color Space tag keeps Rec.709, so a log
 file imported here would render in log. The dry run therefore runs `detect` on every source
 and lists, per file, the input colour space detect found and what the clip reads when it is
@@ -103,9 +109,11 @@ def source_rate(paths):
 def plan(manifest, exclude=None, fps=None):
     """The plan a manifest (a path or the dict) assembles into: {fps, spans: [{index,
     path, in, frames, scale, continues, window?, plate?}], frames, black_frames, music,
-    track, not_built}. A span with a scale-window or crop-window after the first has
-    `window` (the effect) and `plate` (frames of the outgoing shot it needs); `track` is
-    the video track the montage goes on, 2 when any span has a plate, else 1.
+    track, cutaways: [{index, path, in, out, frame, frames, track}], not_built}. A span with
+    a scale-window or crop-window after the first has `window` (the effect) and `plate`
+    (frames of the outgoing shot it needs); `track` is the video track the montage goes on,
+    2 when any span has a plate, else 1. Each cutaway goes on the track above it, at its
+    timeline `frame` (counted from the first span's first frame) for `frames`.
     `exclude` (absolute path) is the operator's exclude list; `exclude` in the plan is its
     path, takes and hash, with `matches` empty (a match is refused), or None with
     `exclude_note` saying nothing was checked.
@@ -128,7 +136,10 @@ def plan(manifest, exclude=None, fps=None):
         lambda takes: [f"span {i + 1} {os.path.basename(src)} ({take})"
                        for i, src, take in cutlist.exclude_matches(manifest, takes)]
         + [f"music {os.path.basename(src)} ({take})"
-           for src, take in cutlist.exclude_music_matches(manifest, takes)],
+           for src, take in cutlist.exclude_music_matches(manifest, takes)]
+        + [f"cutaway {k} {os.path.basename(c['path'])} ({take})"
+           for k, c in enumerate(manifest.get("cutaways") or [], 1)
+           for take in cutlist.named_by(c["path"], takes)],
         "the manifest")
     fps = float(fps or manifest["fps"])
     paths = {s["id"]: s["path"] for s in cutlist.sources(manifest)}
@@ -158,10 +169,25 @@ def plan(manifest, exclude=None, fps=None):
     not_built += [f"the {e['effect']} into item {e['span_index'] + 1}: not built by this tool "
                   "(the draft farm draws it)" for e in manifest.get("effects") or []
                   if e.get("effect") in transitions.IDS]
-    not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze", "overlays", "sfx", "cutaways"),
+    not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze", "overlays", "sfx"),
                                        ("audio_lead", "audio_tail", "layer", "cutout"))
+    track = 2 if any(r.get("plate") for r in spans) else 1
+    total = sum(r["frames"] for r in spans)
+    cuts, end = [], 0
+    for k, c in enumerate(manifest.get("cutaways") or [], 1):
+        # frame counts at the manifest's rate; a build at the sources' own rate moves it by time
+        f = cutlist.frame(c["frame"] / float(manifest["fps"]), fps)
+        n = cutlist.frames(c, fps)
+        if f < end or f + n > total or n < 1:
+            raise Refused(f"cutaway {k} lands on frames {f} to {f + n - 1} at {fps:g} fps, which "
+                          f"overlaps the cutaway before it or runs past the {total} frames; pass "
+                          f"fps {manifest['fps']:g} to build at the manifest's rate")
+        cuts.append({"index": k, "path": c["path"], "in": c["in"], "out": c["out"], "frame": f,
+                     "frames": n, "track": track + 1})
+        end = f + n
     try:
-        wide = {p: rpsqueeze.answer(p) for p in sorted(set(paths.values()))}
+        wide = {p: rpsqueeze.answer(p)
+                for p in sorted(set(paths.values()) | {c["path"] for c in cuts})}
     except rpsqueeze.SqueezeError as e:
         raise Refused(str(e))
     # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: from a
@@ -173,7 +199,7 @@ def plan(manifest, exclude=None, fps=None):
     squeeze = [{"path": p, "factor": f, "where": where,
                 "set": f > 1 and where in ("record", "no lens")}
                for p, (f, where) in wide.items() if f and f != 1]
-    for row in spans:
+    for row in spans + cuts:
         f = wide[row["path"]][0]
         if f and f < 1:
             row["zoom_x"] = f
@@ -214,10 +240,10 @@ def plan(manifest, exclude=None, fps=None):
                 or fade > spans[-1]["frames"] / fps / 2):
             raise Refused("camera_sound_fade_s is a number above 0 and at most 5 seconds, and at "
                           "most half the last shot")
-    return {"fps": fps, "spans": spans, "frames": sum(r["frames"] for r in spans),
+    return {"fps": fps, "spans": spans, "frames": total,
             "black_frames": _black_frames(manifest, fps),
             "music": {"path": music["path"], "in": float(music.get("in") or 0)} if music else None,
-            "track": 2 if any(r.get("plate") for r in spans) else 1,
+            "track": track, "cutaways": cuts,
             "sound": sound, "sound_lufs": lufs, "music_gain_db": float(gain or 0),
             "music_lufs": mlufs, "sound_fade_s": fade, "squeeze": squeeze,
             "not_built": not_built, "exclude": ex,
@@ -305,7 +331,7 @@ def colour_plan(project, root, p):
     another bin) or 'none' (nothing to write; the note says why)."""
     science = str(project.GetSetting("colorScienceMode") or "")
     managed = science.startswith("davinciYRGBColorManaged")
-    paths = list(dict.fromkeys(r["path"] for r in p["spans"]))
+    paths = list(dict.fromkeys(r["path"] for r in p["spans"] + p["cutaways"]))
     notes, err = [], ""
     try:
         rows, _ = rpdetect.detect_paths(paths)
@@ -554,7 +580,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
             fps = own  # also when the manifest already says it and the project does not
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
-    missing = sorted({r["path"] for r in p["spans"] if not os.path.isfile(r["path"])}
+    missing = sorted({r["path"] for r in p["spans"] + p["cutaways"] if not os.path.isfile(r["path"])}
                      | ({p["music"]["path"]} if p["music"]
                         and not os.path.isfile(p["music"]["path"]) else set()))
     if missing:
@@ -661,7 +687,7 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             **{c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}}
     music = out["bed"]["path"] if p["music"] else None  # the baked bed, never the original
     tail = out["camera_tail"]["path"] if out["camera_tail"] else None
-    want = sorted({r["path"] for r in p["spans"]} | ({music} if music else set())
+    want = sorted({r["path"] for r in p["spans"] + p["cutaways"]} | ({music} if music else set())
                   | ({tail} if tail else set())
                   | ({out["end_black"]["path"]} if out["end_black"] else set()))
     new = [x for x in want if x not in have]
@@ -782,6 +808,7 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             check()
             _end_black(tl, media_pool, have[out["end_black"]["path"]], out["end_black"], p,
                        tl_fps, problems)
+        _cutaways(out, tl, media_pool, have, p, tl_fps, check, width, height)
     except api.ProjectChanged as e:
         problems.append(f"stopped, the open project changed: {e}")
     except api.ResolveAPIError as e:
@@ -870,6 +897,66 @@ def _plates(out, tl, media_pool, have, p, ends, tl_fps, check, width, height):
         path = p["spans"][row["into"] - 2]["path"]
         _fill(it, have[path], p, path, width, height, problems,
               f"the plate under item {row['into']}")
+
+
+def _sound(tl):
+    """Each audio track's items as (start, length, name), A1 first."""
+    return [[(it.GetStart(), it.GetDuration(), it.GetName())
+             for it in tl.GetItemListInTrack("audio", t) or []]
+            for t in range(1, int(tl.GetTrackCount("audio") or 0) + 1)]
+
+
+def _cutaways(out, tl, media_pool, have, p, tl_fps, check, width, height):
+    """The cutaways on the track above the montage, picture only (mediaType 1): each clip from
+    its in point for its frames, at its timeline frame. Read back like a plate: where, how long,
+    from which source frame and clip. The audio tracks are read before the append and after, and
+    must read the same, so the A-roll's sound and the music are as planned. An item the append
+    brought (linked audio) is a problem and is left in place: the write guard allows a delete only
+    where the maintainer named it (tests/test_mcp_writes.py, ALLOWED_DELETES)."""
+    rows, problems, first = p["cutaways"], out["problems"], int(tl.GetStartFrame())
+    if not rows:
+        return
+    track = rows[0]["track"]
+    if int(tl.GetTrackCount("video") or 0) < track and not (
+            tl.AddTrack("video") and int(tl.GetTrackCount("video") or 0) >= track):
+        problems.append(f"could not add V{track} for the cutaways; none was placed")
+        return
+    infos = []
+    for r in rows:
+        sf = _clip_fps(have[r["path"]], tl_fps)
+        start = int(round(r["in"] * sf))
+        infos.append({"mediaPoolItem": have[r["path"]], "startFrame": start,
+                      "endFrame": start + int(math.ceil(r["frames"] * sf / tl_fps - 1e-6)),  # T1
+                      "mediaType": 1, "trackIndex": track, "recordFrame": first + r["frame"]})
+    before = _sound(tl)
+    check()
+    media_pool.AppendToTimeline(infos)
+    after = _sound(tl)
+    if after != before:
+        problems.append(f"the cutaways' append changed the audio: {len(after)} audio track(s) "
+                        f"holding {[len(x) for x in after]} item(s), planned {len(before)} holding "
+                        f"{[len(x) for x in before]}. A cutaway's sound is never used: delete "
+                        "the items it brought, and any track they made, by hand")
+    got = tl.GetItemListInTrack("video", track) or []
+    if len(got) != len(infos):
+        problems.append(f"V{track} holds {len(got)} cutaway(s), the plan {len(infos)}")
+    for r, it, info in zip(rows, got, infos):
+        who = f"cutaway {r['index']}"
+        r["placed"] = {"name": it.GetName(), "start": it.GetStart() - first,
+                       "frames": it.GetDuration(),
+                       "source_start": api._safe_call(it, "GetSourceStartFrame")}
+        if (r["placed"]["start"], r["placed"]["frames"]) != (r["frame"], r["frames"]):
+            problems.append(f"{who} sits at frame {r['placed']['start']} for "
+                            f"{r['placed']['frames']} frames, planned {r['frame']} for {r['frames']}")
+        if r["placed"]["source_start"] not in (None, info["startFrame"]):
+            problems.append(f"{who} starts at source frame {r['placed']['source_start']}, "
+                            f"planned {info['startFrame']} (its in point)")
+        clip_of = api._safe_call(it, "GetMediaPoolItem")
+        if clip_of is not None and api._safe_call(clip_of, "GetUniqueId") != \
+                api._safe_call(info["mediaPoolItem"], "GetUniqueId"):
+            problems.append(f"{who} is {it.GetName()}, not {os.path.basename(r['path'])}")
+        _zoom(it, None, r.get("zoom_x"), problems, who)
+        _fill(it, have[r["path"]], p, r["path"], width, height, problems, who)
 
 
 PAR = "PAR"  # the clip property Clip Attributes' Pixel Aspect Ratio reads and writes
@@ -1425,6 +1512,10 @@ def run(args):
               f"{os.path.basename(r['path'])}")
     if p["track"] > 1:
         print(f"the montage goes on V{p['track']}; V1 holds a plate under each window span")
+    for c in p["cutaways"]:
+        print(f"cutaway {c['index']}: V{c['track']} frames {c['frame']} to "
+              f"{c['frame'] + c['frames'] - 1} ({c['frames']} f), in {c['in']:.3f} s, picture "
+              f"only  {os.path.basename(c['path'])}")
     print(f"{len(p['spans'])} item(s), {p['frames']} frames at {p['fps']:g} fps, then "
           f"{p['black_frames']} of black" + (
               f"; music from {p['music']['in']:.2f} s, baked with a "

@@ -8,7 +8,8 @@ original never placed), and the read-back, and the colour handling
 (T30): detect's colour space per source in the dry run, the tag written and read back on a
 new import, a clip already in the pool never written, an unmanaged project left alone,
 and the windows: a scale-window or crop-window span puts the montage on V2 with the shot
-before it playing on as a plate on V1, refused when that source runs out inside the plate.
+before it playing on as a plate on V1, refused when that source runs out inside the plate,
+and the cutaways: picture only on the track above the montage, read back, linked audio a problem.
 
 Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
@@ -155,11 +156,10 @@ class TestPlan(Base):
         self.manifest["overlays"] = [{"path": "/x.png", "frame": 0, "frames": 1}]
         self.manifest["sfx"] = [{"path": "/x.wav", "frame": 0}]
         self.manifest["cutaways"] = [{"path": "/x.mov", "in": 0, "out": 0.5, "frame": 2}]
-        self.assertEqual(a.plan(self.manifest)["not_built"], [
+        self.assertEqual(a.plan(self.manifest)["not_built"], [  # cutaways are built now
             "squeeze: not built by assemble_timeline",
             "overlays: not built by assemble_timeline",
             "sfx: not built by assemble_timeline",
-            "cutaways: not built by assemble_timeline",
             "audio_lead on span 3: not built by assemble_timeline",
             "audio_tail on span 3: not built by assemble_timeline",
             "layer on span 3: not built by assemble_timeline"])
@@ -1150,6 +1150,163 @@ class TestWindows(Base):
                                ToolContext(session=rf.Session(self.resolve)))
         self.assertIn("montage on V2 over 2 plate(s) on V1", dry["summary"])
         self.assertIn("track 2", dry["summary"])
+
+
+class TestCutaways(Base):
+    """B-roll over the talking spans (manifest.md, Cutaways): picture only, on the track above
+    the montage, at its timeline frame, read back; the A-roll's sound and the music untouched."""
+
+    def setUp(self):
+        super().setUp()
+        self.broll = os.path.join(os.path.dirname(self.one), "broll.mov")
+        Path(self.broll).write_bytes(b"x")
+        tag = {"Input Color Space": UNTAGGED, "Data Level": "Auto"}
+        for new in (mock.patch.dict(rf.IMPORT_PROPS, {self.broll: {"FPS": "30.0", **tag}}),
+                    mock.patch.dict(self.detected, {self.broll: drow(self.broll)}),
+                    mock.patch.object(a, "_video_seconds", lambda path: 100.0)):
+            new.start()
+            self.addCleanup(new.stop)
+        # 42 frames of spans at 24 fps: 12 frames from frame 4, 6 frames from frame 30
+        self.manifest["cutaways"] = [{"path": self.broll, "in": 1.0, "out": 1.5, "frame": 4},
+                                     {"path": self.broll, "in": 3.0, "out": 3.25, "frame": 30}]
+
+    def built(self, **kw):
+        dry = self.go(**kw)
+        return dry, self.go(dry_run=False, expect_sha=dry["plan_sha"], **kw)
+
+    def tl(self):
+        return next(t for t in self.project.timelines if t.name == "Shoot m v1 [auto]")
+
+    def windowed(self):
+        self.manifest["effects"] = [{"span_index": 1, "effect": "scale-window"}]
+
+    def test_the_plan_lists_each_cutaway_with_its_track_and_frames(self):
+        p = a.plan(self.manifest)
+        self.assertEqual([(c["index"], c["frame"], c["frames"], c["track"]) for c in p["cutaways"]],
+                         [(1, 4, 12, 2), (2, 30, 6, 2)])
+        self.assertEqual(p["not_built"], [])
+        self.windowed()  # the montage moves to V2 over the plates, so the cutaways go on V3
+        self.assertEqual([c["track"] for c in a.plan(self.manifest)["cutaways"]], [3, 3])
+        self.assertEqual(a.plan({**self.manifest, "cutaways": []})["cutaways"], [])
+
+    def test_a_build_at_the_sources_rate_moves_a_cutaway_by_time_and_refuses_an_overlap(self):
+        p = a.plan(self.manifest, fps=30)  # frame 4 at 24 is 1/6 s, frame 5 at 30
+        self.assertEqual([(c["frame"], c["frames"]) for c in p["cutaways"]], [(5, 15), (38, 8)])
+        self.manifest["cutaways"] = [{"path": self.broll, "in": 0.0, "out": 0.52, "frame": 0},
+                                     {"path": self.broll, "in": 3.0, "out": 3.25, "frame": 12}]
+        a.plan(self.manifest)  # 12 frames then frame 12 at 24
+        with self.assertRaisesRegex(Refused, "cutaway 2 lands on frames 15 to 22 at 30 fps"):
+            a.plan(self.manifest, fps=30)  # 16 frames, then frame 15
+
+    def test_the_dry_run_lists_them_writes_nothing_and_the_plan_sha_covers_them(self):
+        dry = self.go()
+        self.assertEqual([(c["frame"], c["frames"], c["track"]) for c in dry["plan"]["cutaways"]],
+                         [(4, 12, 2), (30, 6, 2)])
+        self.assertEqual([r["path"] for r in dry["colour"]["sources"]],
+                         [self.one, self.two, self.broll])  # tagged like a source
+        self.assertEqual(rf.mutating_calls(), [])
+        self.manifest["cutaways"][1]["frame"] = 31
+        self.assertNotEqual(self.go()["plan_sha"], dry["plan_sha"])
+        with self.assertRaisesRegex(Refused, "plan changed"):
+            self.go(dry_run=False, expect_sha=dry["plan_sha"])
+
+    def test_a_missing_or_excluded_cutaway_file_is_refused_before_anything_is_written(self):
+        ex = os.path.join(self.tmp.name, "exclude.json")
+        Path(ex).write_text(json.dumps({"takes": ["broll"]}))
+        with self.assertRaisesRegex(Refused, r"cutaway 1 broll\.mov"):
+            self.go(exclude=ex)
+        os.remove(self.broll)
+        with self.assertRaisesRegex(Refused, "not on this machine: broll.mov"):
+            self.go()
+        self.assertEqual(rf.mutating_calls(), [])
+
+    def test_a_real_run_places_each_picture_only_on_v2_and_reads_it_back(self):
+        _, r = self.built()
+        self.assertEqual((r["exit_status"], r["problems"], r["left_behind"]), (0, [], None))
+        tl = self.tl()
+        self.assertEqual([i.GetDuration() for i in tl.GetItemListInTrack("video", 1)], [24, 12, 6])
+        v2 = tl.GetItemListInTrack("video", 2)
+        self.assertEqual([(i.GetStart() - tl.GetStartFrame(), i.GetDuration()) for i in v2],
+                         [(4, 12), (30, 6)])
+        # 30 fps B-roll: 1.0 s is frame 30, 12 timeline frames are 15 source frames
+        self.assertEqual([i.source for i in v2], [(30, 45), (90, 98)])
+        self.assertEqual([i.clip.props["File Path"] for i in v2], [self.broll] * 2)
+        self.assertEqual([c["placed"] for c in r["plan"]["cutaways"]],
+                         [{"name": "broll.mov", "start": 4, "frames": 12, "source_start": 30},
+                          {"name": "broll.mov", "start": 30, "frames": 6, "source_start": 90}])
+        calls = [c[2][0] for c in rf.CALLS if c[1] == "AppendToTimeline"]
+        self.assertEqual([(i["mediaType"], i["trackIndex"]) for i in calls[-1]], [(1, 2)] * 2)
+        audio = tl.GetItemListInTrack("audio", 1)  # the music alone, as planned
+        self.assertEqual([i.GetDuration() for i in audio], [54])
+        self.assertNotEqual(audio[0].GetName(), "broll.mov")
+        self.assertEqual(tl.GetTrackCount("audio"), 1)
+        row = next(x for x in r["colour"]["sources"] if x["path"] == self.broll)
+        self.assertEqual(row["result"], "tagged")
+
+    def test_over_plates_the_cutaways_go_on_v3_and_the_summary_says_so(self):
+        from rpresolve.mcp import schema, server
+        from rpresolve.mcp.registry import ToolContext
+        self.windowed()
+        _, r = self.built()
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        tl = self.tl()
+        self.assertEqual([len(tl.GetItemListInTrack("video", t)) for t in (1, 2, 3)], [1, 3, 2])
+        path = os.path.join(os.path.realpath(self.tmp.name), "c.json")
+        Path(path).write_text(json.dumps(self.manifest))
+        tool = server.build_registry().get("assemble_timeline")
+        args = {"project": self.project.GetName(), "name": "Shoot m v2 [auto]", "manifest": path,
+                "bed_dir": self.bed_dir}
+        with mock.patch.dict(os.environ, {"RPRESOLVE_LOCK": os.path.join(self.tmp.name, "lock")}):
+            dry = tool.handler(schema.with_defaults(tool.input_schema, args),
+                               ToolContext(session=rf.Session(self.resolve)))
+        self.assertIn("2 cutaway(s) on V3, picture only (V2 holds the montage, so the cutaways "
+                      "go on V3)", dry["summary"])
+        with mock.patch("builtins.print") as out:
+            a.run(mock.Mock(manifest=path, exclude=None))
+        self.assertIn("cutaway 2: V3 frames 30 to 35 (6 f), in 3.000 s, picture only  broll.mov",
+                      "\n".join(str(c.args[0]) for c in out.call_args_list))
+
+    def test_linked_audio_the_append_brings_is_a_problem_and_nothing_is_deleted(self):
+        real = rf._place
+
+        def place(tl, info):  # a Resolve whose picture-only append still brings the B-roll's sound
+            placed = real(tl, info)
+            if info["mediaPoolItem"].props.get("File Path") == self.broll:
+                tl.tracks["audio"][0].append(rf.Item("broll.mov", info["recordFrame"],
+                                                     info["recordFrame"] + 3,
+                                                     info["mediaPoolItem"], nodes=None))
+            return placed
+
+        dry = self.go()
+        with mock.patch.object(rf, "_place", place):
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual((r["exit_status"], r["left_behind"]), (1, "Shoot m v1 [auto]"))
+        self.assertIn("the cutaways' append changed the audio: 1 audio track(s) holding [3] "
+                      "item(s), planned 1 holding [1]", r["problems"][0])
+        self.assertEqual([c for c in rf.CALLS if c[1].startswith("Delete")], [])  # the guard's rule
+
+    def test_a_cutaway_that_lands_short_or_off_its_frame_is_a_problem(self):
+        dry = self.go()
+        real = rf._place
+
+        def clamp(tl, info):  # the B-roll ends early: Resolve clamps the clip
+            placed = real(tl, info)
+            for it in placed:
+                if it.source == (90, 98):
+                    it.start, it.end = it.start + 1, it.end - 2
+            return placed
+
+        with mock.patch.object(rf, "_place", clamp):
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual(r["exit_status"], 1)
+        self.assertIn("cutaway 2 sits at frame 31 for 3 frames, planned 30 for 6", r["problems"])
+
+    def test_a_track_resolve_will_not_add_places_none_and_is_named(self):
+        dry = self.go()
+        with mock.patch.object(rf.Timeline, "AddTrack", lambda self, kind, *sub: True):
+            r = self.go(dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertIn("could not add V2 for the cutaways; none was placed", r["problems"])
+        self.assertEqual(self.tl().GetTrackCount("video"), 1)
 
 
 @needs_ffmpeg
