@@ -31,6 +31,7 @@ Spans must run forward and not overlap.
 | `clips[].spans[].source` | the id of the source the span plays from. Optional when there is one source |
 | `overlays`, `sfx` | optional: PNGs over the edit and sounds under it, in timeline frames ([edit-methods.md](edit-methods.md#overlays-and-effect-sounds)) |
 | `clips[].spans[].reuse` | `true` allows a span to overlap an earlier span of the same clip and source |
+| `cutaways` | optional: B-roll laid on V2 over a talking clip ([Cutaways](#cutaways)) |
 
 `source_path`, `source_sha256`, `words` and `approved_text` do not appear at the top of a version 2 file; the loader refuses them. Spans play in list order, so they can run back and forth through a source. Two spans of one clip that overlap in one source are refused unless the later one says `reuse`: that is nearly always a slip. A source with no `approved_text` has no claim gate: `endcheck` still checks the end word and the clean cut, and reports the text verdict `none` (ok, and never counted as a pass).
 
@@ -48,6 +49,37 @@ Tools never read `source_path` directly. `cutlist.sources(m)` returns `[{id, pat
 | `trim_review_markers`, `reframe_plan` | one; a manifest with more is refused naming the tool |
 
 A split edit (`audio_lead`, `audio_tail`) at a change of source is refused by `interchange` and `pacing`: the sound would come from two files. Cut on the picture there.
+
+## Cutaways
+
+`cutaways` puts B-roll over a talking shot: the A-roll's spans stay on V1 and keep playing their own sound on A1, and each cutaway covers only the picture, on V2. The cutaway's own sound is not used.
+
+| Field | Meaning |
+|---|---|
+| `path` | the B-roll file, an absolute path (not a source id: B-roll needs no words or sha256) |
+| `in`, `out` | seconds in that file, `[in, out)`, counted in frames as a span is |
+| `frame` | the timeline frame it starts on; 0 is the first frame of the first span |
+
+`cutlist.validate_manifest` checks them wherever a manifest is read: the manifest has one clip and an `fps`, each entry holds a whole frame, the entries are listed in timeline order, none overlaps another (one track) and none runs past the clip's last frame. A version 1 manifest may carry them too.
+
+`cutaway-plan` writes them ([below](#planning-cutaways)), the draft farm draws them ([edit-methods.md](edit-methods.md#drafts)), and `assemble_timeline`, `cut` and `interchange` name them as not built. Building them in Resolve is still to come.
+
+### Planning cutaways
+
+```sh
+python3 resolve_workflow.py cutaway-plan MANIFEST PICKS.json --out PLAN_DIR
+    [--pause 0.25] [--min-hold 1.5] [--max-move 2] [--aspect 16:9]
+```
+
+`MANIFEST` is the talking clip: one clip, with word times for each source. `PICKS.json` is a list of `{path, in, out, at}`: a B-roll file, the stretch of it to show, and `at`, the second on the talking clip's timeline where it should start. Picks are placed in the order given. For each, the planner:
+
+- maps the words to the timeline (a word belongs to the span that holds its midpoint) and finds the pauses: gaps between words of at least `--pause` seconds (default 0.25), and the gap after the last word;
+- cuts in and out at the middle frame of a pause, so neither cut falls inside a word. Word times drift by a couple of tenths of a second; a cutaway cuts only the picture, so that is close enough here;
+- never starts before the first line ends: the first sentence, as `cutlist.sentences` reads it (end punctuation, or a silence over 0.6 s);
+- holds at least `--min-hold` seconds (default 1.5) and at most the pick's own length, ending at the latest pause that fits, so the pick is trimmed only from its end;
+- starts within `--max-move` seconds (default 2) of `at`, at the nearest pause that leaves room, clear of the cutaways already placed.
+
+A pick that cannot fit is refused by number and file name, with the reason, and left out; the exit status is then 1. `PLAN_DIR` gets `manifest.json` (the input with `cutaways` set, replacing any it had), `method.json` (a plain method, so the draft farm reads the folder) and `cutaways.json` (the settings, each placed cutaway with the words it covers and how far it moved from `at`, and each refused pick). `PLAN_DIR` inside any git tree is refused, and so is a `PLAN_DIR` whose files would overwrite the manifest or the picks.
 
 ## Converting
 

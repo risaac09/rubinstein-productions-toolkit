@@ -49,6 +49,12 @@ scaled to the frame and shown for its frames, each sound mixed in at its own lev
 frame over the draft's music or camera sound (or over silence), then a limiter. The notes
 count both.
 
+A manifest's `cutaways` (manifest.md: {path, in, out, frame}, B-roll over a talking clip) are
+drawn on the finished draft too, under the overlays: each is its own ffmpeg job (fill-and-crop,
+the look, the squeeze, a centre crop at 9:16), laid over the spans from its timeline frame for
+its frames. Only its picture is used; the draft's sound is the spans' (or the music) under it.
+The notes name each one, and drafts.json lists them per draft under `cutaways`.
+
 A source with a known anamorphic squeeze (rpresolve/squeeze.py: a person's answer kept beside
 the card copy, or the tag a Blackmagic RAW file carries) is stretched to its real shape before
 it is scaled and cropped, and the notes say which spans. A BRAW source plays from its proxy:
@@ -549,6 +555,12 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
         lut = os.path.join(work, "look.cube")
         shutil.copyfile(lut_src, lut)
     srcs = {s["id"]: s["path"] for s in cutlist.sources(man)}
+    cuts = man.get("cutaways") or []
+    for k, c in enumerate(cuts, 1):
+        if not os.path.isfile(c["path"]):
+            raise DraftError(f"{plan['name']} cutaway {k}: {c['path']} not found")
+    # a cutaway's file is squeezed like any source; its key has a space, which no source id has
+    files = {**srcs, **{f"cutaway {k}": c["path"] for k, c in enumerate(cuts, 1)}}
     by_span = {}
     for e in man.get("effects") or []:
         if e["effect"] not in transitions.IDS:  # drawn by the post-pass, not in the span's job
@@ -557,28 +569,31 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
     jobs, frames = [], 0
     spans = man["clips"][0]["spans"]
     try:
-        said = {sid: rpsqueeze.answer(p)[0] for sid, p in srcs.items()}
+        said = {sid: rpsqueeze.answer(p)[0] for sid, p in files.items()}
     except rpsqueeze.SqueezeError as e:
         raise DraftError(f"{plan['name']}: {e}")
-    open_cards = sorted({rpsqueeze.card_root(p) for sid, p in srcs.items()
+    open_cards = sorted({rpsqueeze.card_root(p) for sid, p in files.items()
                          if said[sid] is None and rpsqueeze.card_root(p)})
     if open_cards:  # before any ffmpeg job: a squeezed picture must not be judged as it is
         raise DraftError(f"{plan['name']}: no squeeze recorded for {', '.join(open_cards)}: say "
                          "whether the card is anamorphic (squeeze set FOLDER --factor N; 1 is spherical)")
     sq, ready = {}, []
-    for sid, p in srcs.items():  # a proxy made desqueezed already has the real shape
+    for sid, p in files.items():  # a proxy made desqueezed already has the real shape
         f, drawn = said[sid], media_path(p, proxy_dir) if said[sid] not in (None, 1) else p
         sq[sid] = rpsqueeze.remaining(f, *((rpsqueeze.picture_aspect(p), rpsqueeze.picture_aspect(drawn))
                                           if drawn != p else (None, None)))
         if f not in (None, 1) and sq[sid] is None:
             ready.append(os.path.basename(p))
-    wide = sorted({round(f, 3) for f in sq.values() if f})
+    wide = sorted({round(sq[sid], 3) for sid in srcs if sq.get(sid)})
     if wide:
         notes.append("desqueezed " + ", ".join(
             f"{rpsqueeze.label(f)}: span(s) " + ", ".join(
                 str(i) for i, sp in enumerate(spans)
                 if round(sq.get(sp.get("source") or next(iter(srcs))) or 0, 3) == f)
             for f in wide) + " (the card's squeeze record, or the file's own tag)")
+    wide_cuts = [f"{k} {rpsqueeze.label(sq[k])}" for k in sq if k not in srcs and sq[k]]
+    if wide_cuts:
+        notes.append("desqueezed " + ", ".join(wide_cuts) + " (the card's squeeze record, or the file's own tag)")
     if ready:
         notes.append("anamorphic, drawn from a proxy that is already desqueezed: " + ", ".join(sorted(ready)))
     for i, span in enumerate(spans):
@@ -629,6 +644,21 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
         jobs.append({"cmd": cmd, "out": out, "seconds": seconds, "frames": n, "cwd": work,
                      "audio": (src, span["in"], speed)})
         frames += n
+    cut_jobs, cut_rows = [], []
+    for k, c in enumerate(cuts, 1):
+        n = cutlist.frames(c, fps)
+        vf = span_filter(c, [], w, h, fps, n / fps, lut, squeeze=sq.get(f"cutaway {k}"))[0]
+        out = os.path.join(work, f"cutaway-{k:03d}.mp4")
+        cut_jobs.append({"cmd": ["ffmpeg", "-v", "error", "-y"] + (["-hwaccel", "videotoolbox"] if hw else [])
+                         + ["-ss", f"{c['in']:.4f}", "-i", media_path(c["path"], proxy_dir), "-an",
+                            "-vf", vf, "-frames:v", str(n), "-r", str(fps)] + enc
+                         + ["-write_tmcd", "0", out],
+                         "out": out, "seconds": n / fps, "frames": n, "cwd": work, "audio": None,
+                         "frame": c["frame"]})
+        cut_rows.append({"cutaway": k, "file": os.path.basename(c["path"]), "in": c["in"],
+                         "out": c["out"], "frame": c["frame"], "frames": n})
+        notes.append(f"cutaway {k}: {os.path.basename(c['path'])} {c['in']:g}-{c['out']:g} s over "
+                     f"frames {c['frame']} to {c['frame'] + n - 1}, picture only (its sound is not used)")
     try:  # before any ffmpeg job: a window the shots cannot hold is refused here
         planned = transitions.plan(man.get("effects"), [j["frames"] for j in jobs])
     except transitions.TransitionError as e:
@@ -654,7 +684,8 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
         if step["control"] in ("Zoom keyframes", "Duration"):  # retimes are manifest effects now, and drawn
             notes.append(f"{step['target']}: {step['control']} {step['value']} not drawn")
     info = {"size": [w, h], "fps": fps, "frames": frames, "lut": lut_src, "notes": notes,
-            "effects": ledger(man), "transitions": planned}
+            "effects": ledger(man), "transitions": planned, "cutaways": cut_rows,
+            "cut_jobs": cut_jobs}
     if centres:
         more, info["crops"] = crop_notes(centres, by_span)
         notes += more
@@ -838,23 +869,29 @@ def _concat(parts, out, work, music=None, seconds=0, sound=None):
         raise DraftError(f"joining {os.path.basename(out)} failed: {r.stderr.strip()[-400:]}")
 
 
-def finish(src, dst, size, fps, frames, over, sounds, hw):
-    """Draw the manifest's overlays on src and mix its sfx under it, into dst."""
+def finish(src, dst, size, fps, frames, over, sounds, hw, cuts=()):
+    """Lay the cutaways' pictures (rendered jobs, {out, frame, frames}) on src, draw the
+    manifest's overlays over them and mix its sfx under it, into dst."""
     w, h = size
     secs = frames / fps
     rate = str(Fraction(fps).limit_denominator(1001))
     args, graph, v = ["ffmpeg", "-v", "error", "-y", "-i", src], [], "[0:v]"
-    for k, o in enumerate(over, 1):
-        # at the draft's rate: ffmpeg 6 evaluates enable on every input's frames, the PNG's too
-        args += ["-loop", "1", "-framerate", rate, "-t", f"{secs:.4f}", "-i", o["path"]]
-        a, b = (o["frame"] - 0.5) / fps, (o["frame"] + o["frames"] - 0.5) / fps
-        graph += [f"[{k}:v]scale={w}:{h},format=rgba[o{k}]",
-                  f"{v}[o{k}]overlay=0:0:eof_action=pass:enable='between(t,{a:.4f},{b:.4f})'[v{k}]"]
+    layers = [(c["out"], c["frame"], c["frames"], False) for c in cuts]
+    layers += [(o["path"], o["frame"], o["frames"], True) for o in over]
+    for k, (path, frame, n, still) in enumerate(layers, 1):
+        if still:  # at the draft's rate: ffmpeg 6 evaluates enable on every input's frames, the PNG's too
+            args += ["-loop", "1", "-framerate", rate, "-t", f"{secs:.4f}", "-i", path]
+            graph.append(f"[{k}:v]scale={w}:{h},format=rgba[o{k}]")
+        else:  # a cutaway's first frame is moved to its timeline frame
+            args += ["-i", path]
+            graph.append(f"[{k}:v]setpts=PTS-STARTPTS+{frame / fps:.6f}/TB[o{k}]")
+        a, b = (frame - 0.5) / fps, (frame + n - 0.5) / fps
+        graph.append(f"{v}[o{k}]overlay=0:0:eof_action=pass:enable='between(t,{a:.4f},{b:.4f})'[v{k}]")
         v = f"[v{k}]"
     audio = ["-map", "0:a?", "-c:a", "copy"]
     if sounds:
         fmt = "aformat=sample_rates=48000:channel_layouts=stereo"
-        n = len(over) + 1
+        n = len(layers) + 1
         if audio_streams(src):
             graph.append(f"[0:a]{fmt}[a0]")
         else:
@@ -869,7 +906,7 @@ def finish(src, dst, size, fps, frames, over, sounds, hw):
         graph.append(f"[a0]{mix}amix=inputs={len(sounds) + 1}:normalize=0:duration=first,"
                      f"alimiter=limit=0.95[aout]")
         audio = ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
-    if over:
+    if layers:
         video = ["-map", v] + encoder(hw)
     else:
         video = ["-map", "0:v", "-c:v", "copy"]
@@ -957,6 +994,9 @@ def build(plan_dirs, out, camera=None, lut_root=LUT_ROOT, proxy_dir=None, lanes=
                 for p in plans for i, src, take in cutlist.exclude_matches(p["manifest"], ex["takes"])]
         hits += [f"{p['name']} music: {os.path.basename(src)} is excluded ({take})"
                  for p in plans for src, take in cutlist.exclude_music_matches(p["manifest"], ex["takes"])]
+        hits += [f"{p['name']} cutaway {k}: {os.path.basename(c['path'])} is excluded ({take})"
+                 for p in plans for k, c in enumerate(p["manifest"].get("cutaways") or [], 1)
+                 for take in cutlist.named_by(c["path"], ex["takes"])]
         if hits:
             raise DraftError("excluded take(s) in the plan: " + "; ".join(hits))
     audio_layout.cache_clear()
@@ -1014,12 +1054,12 @@ def build(plan_dirs, out, camera=None, lut_root=LUT_ROOT, proxy_dir=None, lanes=
                 info["sfx"] = rpsfx.entries(p["manifest"], info["frames"])
             except (rpoverlays.OverlayError, rpsfx.SfxError) as e:
                 raise DraftError(f"{name}: {e}")
-            all_jobs += jobs
+            all_jobs += jobs + info["cut_jobs"]
             infos.append((name, p, jobs, info))
         began = time.monotonic()
         lane = run_lanes(all_jobs, lanes, cap)
         for name, p, jobs, info in infos:
-            for j in jobs:
+            for j in jobs + info["cut_jobs"]:
                 if j.get("software_retry") is not None:
                     info["notes"].append(f"{os.path.basename(j['out'])}: hardware decode failed, "
                                          "drawn again in software")
@@ -1049,8 +1089,8 @@ def build(plan_dirs, out, camera=None, lut_root=LUT_ROOT, proxy_dir=None, lanes=
                 if peak is not None and peak < QUIET_DB:  # some source has audio, yet the sound is near silent
                     info["notes"].append(f"camera sound is near silent (peak {peak:g} dB)"
                                          + (": the mic may be on another stream" if multi else ""))
-            over, sounds = info.pop("overlays"), info.pop("sfx")
-            target = os.path.join(work, name + ".pre.mp4") if over or sounds else video
+            over, sounds, cuts = info.pop("overlays"), info.pop("sfx"), info.pop("cut_jobs")
+            target = os.path.join(work, name + ".pre.mp4") if over or sounds or cuts else video
             if info["transitions"]:
                 joined = os.path.join(work, name + ".joined.mp4")
                 _concat([j["out"] for j in jobs], joined, work, music, info["frames"] / info["fps"], sound)
@@ -1061,8 +1101,9 @@ def build(plan_dirs, out, camera=None, lut_root=LUT_ROOT, proxy_dir=None, lanes=
                     raise DraftError(f"{name}: {e}")
             else:
                 _concat([j["out"] for j in jobs], target, work, music, info["frames"] / info["fps"], sound)
+            if over or sounds or cuts:
+                finish(target, video, info["size"], info["fps"], info["frames"], over, sounds, hw, cuts)
             if over or sounds:
-                finish(target, video, info["size"], info["fps"], info["frames"], over, sounds, hw)
                 info["notes"].append(f"overlays drawn: {len(over)}; effect sounds mixed: {len(sounds)} "
                                      "(each at its file's level, then a limiter)")
             with open(os.path.join(out, name + ".notes.txt"), "w", encoding="utf-8") as f:

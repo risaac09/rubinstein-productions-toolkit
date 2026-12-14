@@ -123,6 +123,11 @@ class TestNotBuilt(Base):
         self.assertEqual(self.cut(self.edited_top(music_gain_db=0), dry_run=True)["not_built"],
                          ["music_gain_db: not built by cut"])
 
+    def test_cutaways_are_named_not_built(self):
+        cuts = [{"path": "/b.mov", "in": 0, "out": 1, "frame": 5}]
+        self.assertEqual(self.cut(self.edited_top(cutaways=cuts), dry_run=True)["not_built"],
+                         ["cutaways: not built by cut"])
+
 
 class TestPerSpan(Base):
     def test_each_span_gets_its_own_transform_read_back(self):
