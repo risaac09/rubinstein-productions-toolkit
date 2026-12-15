@@ -110,13 +110,13 @@ class TestScorecard(unittest.TestCase):
     @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
     def test_score_video_clean_vs_qc_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Clean 4-shot moving portrait video with tone under -2 dBTP
+            # Clean 4-shot moving portrait video with broadcast-range bt709 tags and ~-16 LUFS tone
             clean = os.path.join(tmp, "clean-9x16.mp4")
             subprocess.run(
                 [dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y",
                  "-f", "lavfi", "-i", "testsrc2=s=180x320:r=25:d=8.0",
                  "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=8.0",
-                 "-filter_complex", "[0:v]negate=enable='between(n,50,99)+gte(n,150)',format=yuv420p[v];[1:a]volume=-14dB[a]",
+                 "-filter_complex", "[0:v]negate=enable='between(n,50,99)+gte(n,150)',format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[v];[1:a]volume=6dB[a]",
                  "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
                  "-c:a", "aac", "-b:a", "128k", clean],
                 check=True, stdin=subprocess.DEVNULL,
@@ -127,10 +127,29 @@ class TestScorecard(unittest.TestCase):
                 clean, manifest=m, blueprint=bp,
                 note_times={"beats_s": [2.0, 4.0, 6.0, 8.0]},
                 hand_profile=_hand_profile(),
+                stabiliser=False,
             )
             self.assertEqual(card["metrics"]["qc_fail"], 0, card)
+            self.assertEqual(card["metrics"]["color_transfer"], "bt709")
             self.assertGreaterEqual(card["score"], 85.0, card)
             self.assertTrue(card["ready"], card)
+
+            # Quiet (-35 LUFS) untagged-transfer video must FAIL loudness even without --dest
+            quiet_vid = os.path.join(tmp, "quiet-untagged.mp4")
+            subprocess.run(
+                [dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y",
+                 "-f", "lavfi", "-i", "testsrc2=s=180x320:r=25:d=4.0",
+                 "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=4.0",
+                 "-filter_complex", "[0:v]format=yuv420p[v];[1:a]volume=-14dB[a]",
+                 "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
+                 "-c:a", "aac", "-b:a", "128k", quiet_vid],
+                check=True, stdin=subprocess.DEVNULL,
+            )
+            q_card = decon_scorecard.score_video(quiet_vid, stabiliser=False)
+            self.assertFalse(q_card["ready"], q_card)
+            self.assertGreaterEqual(q_card["metrics"]["qc_fail"], 1, q_card)
+            self.assertTrue(any("loudness" in i for i in q_card["issues"]), q_card)
+            self.assertTrue(any("color_transfer" in i for i in q_card["issues"]), q_card)
 
             self.assertEqual(card["timing"]["observed"]["cuts_s"], [2.0, 4.0, 6.0])
             self.assertEqual(card["timing"]["issues"], [])
@@ -261,6 +280,23 @@ class TestTasteCalibrationAndCli(unittest.TestCase):
             with open(match_out, encoding="utf-8") as f:
                 m_rep = json.load(f)
             self.assertTrue(m_rep["taste_applied"])
+
+    def test_audience_telemetry_calibrates_blueprint_bias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ev_path = os.path.join(tmp, "review", "events.jsonl")
+            # Both picked internally, but bp-hit holds 82% at 3s and 76% avg watch; bp-drop loses viewers
+            decon_taste.record_event(
+                ev_path, "bp-hit", "picked", source_kind="hand-cut",
+                telemetry={"platform": "reels", "hold_3s_pct": 82.0, "avg_watch_pct": 76.0, "shares_per_1k": 14.0},
+            )
+            decon_taste.record_event(
+                ev_path, "bp-drop", "picked", source_kind="hand-cut",
+                telemetry={"platform": "reels", "hold_3s_pct": 42.0, "avg_watch_pct": 28.0, "shares_per_1k": 0.5},
+            )
+            cal = decon_taste.build_calibration(events=ev_path)
+            self.assertGreater(cal["blueprint_bias"]["bp-hit"], cal["blueprint_bias"]["bp-drop"])
+            self.assertIn("audience", cal["blueprint_stats"]["bp-hit"])
+            self.assertEqual(cal["blueprint_stats"]["bp-hit"]["audience"]["avg_hold_3s_pct"], 82.0)
 
     def test_system_python_help_works_without_numpy(self):
         for subcmd in ("score", "taste"):

@@ -127,6 +127,9 @@ def smart_reframe(resolve, project_name, timeline_name, track=1, items=None, max
     return out
 
 
+PEAK_NORMALIZE_MODES = ("Sample Peak Program", "True Peak")
+
+
 def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
                     normalization_mode="ITU-R BS.1770-4", target_level=-14.0,
                     set_level_mode="relative", true_peak=-1.5,
@@ -143,8 +146,12 @@ def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
              "start": int(it.GetStart()), "duration": int(it.GetDuration())}
             for idx, it in chosen]
     policy_warnings = _check_timeline_policy(tl_name)
-    opts = {"normalizationMode": normalization_mode, "targetLevel": float(target_level),
-            "setLevelMode": set_level_mode, "truePeak": float(true_peak)}
+    is_peak_mode = normalization_mode in PEAK_NORMALIZE_MODES
+    level_key = "targetLevel" if is_peak_mode else "targetLoudness"
+    opts = {"normalizationMode": normalization_mode, level_key: float(target_level),
+            "setLevelMode": set_level_mode}
+    if true_peak is not None:
+        opts["truePeak"] = float(true_peak)
     sha = workflows.plan_sha("normalize_audio", pin.unique_id, tl.GetUniqueId(), track, rows, opts)
     out = {"project": {"name": pin.name, "id": pin.unique_id},
            "timeline": {"name": tl_name, "unique_id": tl.GetUniqueId(), "track": track},
@@ -168,13 +175,23 @@ def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
         resolve_mode = getattr(resolve, "NORMALIZE_AUDIO_SET_LEVEL_INDEPENDENT"
                                if set_level_mode == "independent" else "NORMALIZE_AUDIO_SET_LEVEL_RELATIVE",
                                set_level_mode)
-        api_opts = {"normalizationMode": normalization_mode, "targetLevel": float(target_level),
-                    "setLevelMode": resolve_mode, "truePeak": float(true_peak)}
+        # DaVinciResolveScript.pyi NormalizeAudioOptions: targetLevel is dBFS (peak modes);
+        # targetLoudness is LKFS (loudness modes). Sending targetLevel to a loudness mode
+        # causes Resolve 21.2 to normalize peak to that number (dropping a mix by ~13 dB).
+        api_opts = {"normalizationMode": normalization_mode, level_key: float(target_level),
+                    "setLevelMode": resolve_mode}
         ok = bool(api._safe_call(tl, "NormalizeAudioLevel", [it for _, it in chosen], api_opts))
         if not ok:
             out["problems"].append(f"NormalizeAudioLevel returned False on '{tl_name}' A{track}")
         for (idx, it), row in zip(chosen, rows):
             levels = api._safe_call(it, "AnalyzeAudioLevels", normalization_mode) if ok else None
+            if ok and not is_peak_mode and isinstance(levels, dict):
+                integ = levels.get("Integrated")
+                if isinstance(integ, (int, float)) and integ < float(target_level) - 8.0:
+                    out["problems"].append(
+                        f"item {idx} ({row['name']}): Integrated {integ:.1f} LUFS is more than 8 LU "
+                        f"below target {target_level:g} LUFS after normalize"
+                    )
             out["results"].append({"index": idx, "name": row["name"], "ok": ok, "levels": levels})
     out["ui_restore_problems"] = snap.problems
     out["exit_status"] = 1 if out["problems"] else 0

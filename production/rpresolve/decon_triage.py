@@ -56,6 +56,8 @@ _KW_D = (
     "huecraft", "grading", "film emulation", "halation",
     "timeline reveal", "timeline breakdown", "timeline tuesdays", "editing timeline",
     "my timeline", "timeline for", "editing process",
+    "github", "github repos", "open source", "opensource", "screen recording", "blender",
+    "plugin", "plugins", "capcut template", "templatecapcut", "code mode", "cloudflare",
 )
 _KW_C = (
     "transition", "transitions", "vfx", "after effects", "fusion", "motion graphics",
@@ -266,6 +268,8 @@ def classify(signals):
     kw_a = _keyword_hits(blob, _KW_A)
 
     # --- Type D: Tutorial / Screen Recording / Color Grading ---
+    heavy_ui_screen = ui_ratio >= 0.55 and ui_count >= 40
+    still_ui_screen = ui_ratio >= UI_RATIO_SCREEN and ui_count >= 25 and scr.get("still", 0.0) >= 0.65
     if scr.get("looks_like_screen"):
         scores["D"] += 3.2
         reasons["D"].append(f"screen-recording motion signature ({scr.get('holds_per_min')}/min holds, {scr.get('still'):.0%} still)")
@@ -275,6 +279,15 @@ def classify(signals):
     if ui_ratio >= UI_RATIO_SCREEN and ui_count >= 5:
         scores["D"] += 2.0
         reasons["D"].append(f"high interface text ratio ({ui_count} ui lines, {ui_ratio:.0%})")
+    if heavy_ui_screen:
+        scores["D"] += 2.4
+        reasons["D"].append(f"overwhelming app/editor UI chrome ({ui_count} ui lines, {ui_ratio:.0%})")
+    elif still_ui_screen:
+        scores["D"] += 1.6
+        reasons["D"].append(f"still screen presentation with heavy UI ({ui_count} ui lines, {scr.get('still', 0.0):.0%} still)")
+    elif ui_ratio >= 0.50 and kw_d:
+        scores["D"] += 1.4
+        reasons["D"].append(f"tutorial/timeline metadata paired with high UI ratio ({ui_ratio:.0%})")
     if kw_d:
         pts = min(3.2, 1.8 + 0.7 * (len(kw_d) - 1))
         scores["D"] += pts
@@ -285,7 +298,10 @@ def classify(signals):
 
     # --- Type B: Spoken / Text-Hook Narrative ---
     if caption_count >= 3:
-        scores["B"] += 2.6
+        # In overwhelmingly UI-heavy screen recordings (e.g. Resolve timeline reveals),
+        # centered clip labels mimic captions; discount caption credit there.
+        cap_pts = 0.8 if (heavy_ui_screen or still_ui_screen) else 2.6
+        scores["B"] += cap_pts
         reasons["B"].append(f"sustained centred caption band ({caption_count} captions)")
     if speech_share >= 0.45:
         if has_transcript_kinds or caption_count >= 2 or med_s >= 2.0 or kw_b:
@@ -297,7 +313,7 @@ def classify(signals):
     if hook_titles and med_s >= 1.4 and ui_ratio < UI_RATIO_SCREEN:
         scores["B"] += 1.0
         reasons["B"].append(f"opening text hook within {HOOK_WINDOW_S:g}s")
-    if kw_b:
+    if kw_b and not (heavy_ui_screen or still_ui_screen or scr.get("looks_like_screen")):
         pts = min(2.4, 1.4 + 0.5 * (len(kw_b) - 1))
         scores["B"] += pts
         reasons["B"].append("narrative/hook metadata: " + ", ".join(kw_b[:4]))

@@ -189,6 +189,36 @@ class TestResolve21Tools(unittest.TestCase):
                          "DaVinci WG/Intermediate")
         self.assertEqual(created_projects["Winter Walk"].settings["timelineFrameRate"], "25")
 
+    def test_normalize_audio_uses_target_loudness_for_lufs_modes_and_flags_drop(self):
+        seen_opts = []
+        a_track = self.tl.tracks["audio"][0]
+        self.tl.GetNormalizeAudioModes = lambda: ["Sample Peak Program", "ITU-R BS.1770-4"]
+
+        def fake_norm(items, opts):
+            seen_opts.append(dict(opts))
+            return True
+
+        self.tl.NormalizeAudioLevel = fake_norm
+        a_track[0].AnalyzeAudioLevels = lambda mode: {"Integrated": -14.2, "TruePeak": -1.8}
+        dry = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                       "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0}, self.resolve)
+        real = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                        "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0,
+                                        "dry_run": False, "plan_sha": dry["plan_sha"]}, self.resolve)
+        self.assertEqual(real["exit_status"], 0, real["problems"])
+        self.assertIn("targetLoudness", seen_opts[-1])
+        self.assertNotIn("targetLevel", seen_opts[-1])
+
+        # If Resolve silently drops loudness by >8 LU (the old peak-key bug), fail the read-back
+        a_track[0].AnalyzeAudioLevels = lambda mode: {"Integrated": -28.7, "TruePeak": -14.0}
+        dry2 = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                        "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0}, self.resolve)
+        bad = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                       "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0,
+                                       "dry_run": False, "plan_sha": dry2["plan_sha"]}, self.resolve)
+        self.assertEqual(bad["exit_status"], 1)
+        self.assertTrue(any("below target" in p for p in bad["problems"]), bad["problems"])
+
 
 class TestProjectPowerGradeAndVerticalAuto(unittest.TestCase):
     def test_project_answer_accepts_drx_and_none(self):

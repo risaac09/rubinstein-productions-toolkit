@@ -1085,7 +1085,7 @@ def _hook_sidecar(path):
     return False, False
 
 
-def _tall_rows(path, th, gaps, words, has_audio):
+def _tall_rows(path, th, gaps, words, has_audio, speech=True):
     """hook_text and speech_onset for a 9:16 render; WARN or SKIP, never FAIL."""
     found, covers = _hook_sidecar(path)
     rows = [_hook_row("hook_text", covers if found else None,
@@ -1094,6 +1094,10 @@ def _tall_rows(path, th, gaps, words, has_audio):
                       None if found else "vertcut --hook-text writes <stem>.hook.json")]
     if has_audio:
         lim = float(th["speech_onset_s"])
+        if not speech and words is None:
+            rows.append(_hook_row("speech_onset", None, "music-only edit (speech=false)",
+                                  f"by {lim:g}s, or a hook from frame 0"))
+            return rows
         if words is not None:
             onset = min((w["start"] for w in words), default=None)
         else:  # shortcut: a leading gap under hook_sound_s is not seen, so it counts as speech at 0
@@ -1118,7 +1122,7 @@ def _segments(name, found, th_s, what):
 
 def run(path, dest=None, config_folders=None, fps=None, size=None, expected_duration=None,
         shots=None, thresholds=None, shot_cut_times=None, words=None, stems=None,
-        sha256=None, sync_ref=None, colour=False, stabiliser=False):
+        sha256=None, sync_ref=None, colour=False, stabiliser=False, speech=True):
     """The QC table for path. dest: a merged destination (deliver.destination)
     or None to skip the deliver_check rows. shots: the expected shot count.
     shot_cut_times: cut times from the shot list (else the sound rows use
@@ -1243,7 +1247,7 @@ def run(path, dest=None, config_folders=None, fps=None, size=None, expected_dura
     if portrait:
         rows += _hook_rows(path, th, dur, black, frozen, gaps, has_video, has_audio)
     if has_video and safezone.tall(vid.get("width") or 0, vid.get("height") or 0):
-        rows += _tall_rows(path, th, gaps, words, has_audio)
+        rows += _tall_rows(path, th, gaps, words, has_audio, speech=speech)
 
     order = {FAIL: 0, WARN: 1, PASS: 2, SKIP: 3}
     rows.sort(key=lambda r: order[r["status"]])  # stable: each source keeps its own order

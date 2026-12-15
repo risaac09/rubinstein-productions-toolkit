@@ -617,6 +617,21 @@ class TestLooseBlueprintCompiler(unittest.TestCase):
             fx_names = [e["effect"] for e in m["effects"]]
             self.assertIn("white-matte-flash", fx_names)
             self.assertIn("text-word", fx_names)
+            # Reference TikTok title text ("BEGIN") must NEVER be copied into params.text
+            tw = next(e for e in m["effects"] if e["effect"] == "text-word")
+            self.assertTrue(tw.get("placeholder"))
+            self.assertNotIn("params", tw)
+            # music_lufs must be emitted so assemble_timeline bakes linear gain
+            self.assertEqual(m.get("music_lufs"), -14.0)
+
+            # Explicit user hook_title populates params.text cleanly without placeholder
+            m_titled = decon_match.compile_draft_manifest(
+                picks, bp, note_times=note_times, music_path=music_path,
+                sfx_files=sfx_files, fps=fps, hook_title="Morning on the ridge",
+            )
+            tw2 = next(e for e in m_titled["effects"] if e["effect"] == "text-word")
+            self.assertFalse(tw2.get("placeholder", False))
+            self.assertEqual(tw2["params"]["text"], "Morning on the ridge")
 
             # Verify compatibility with assemble_timeline offline planner and interchange FCPXML
             plan = cmd_assemble.plan(m)
@@ -649,6 +664,43 @@ class TestLooseBlueprintCompiler(unittest.TestCase):
         # Verify valid manifest and no crash with notes.json dict input.
         self.assertEqual(len(spans), 3)
         cutlist.validate_manifest(m, allow_no_speech=True)
+
+    def test_select_picks_filters_defects_and_adapts_9x16_pacing(self):
+        bp_16 = decon_blueprint.from_triage(_triage_type_a("wide-trail"))
+        bp_16["aspect"] = "16:9"
+        bp_16["pacing_segments"] = [
+            {"phase": "hold", "share": 0.4, "target_shot_s": 3.8, "scale_pref": "wide"},
+            {"phase": "burst", "share": 0.3, "target_shot_s": 0.6, "scale_pref": "close"},
+            {"phase": "hold", "share": 0.3, "target_shot_s": 2.8, "scale_pref": "wide"},
+        ]
+        cands = [
+            {"source_path": "/tmp/derived.mov", "in": 0.0, "out": 8.0, "profile": "derived", "motion": 0.1, "setting": "park"},
+            {"source_path": "/tmp/tilted.mov", "in": 0.0, "out": 8.0, "tilt_deg": 12.5, "motion": 0.2, "setting": "park"},
+            {"source_path": "/tmp/kitchen.mov", "in": 0.0, "out": 8.0, "motion": 0.01, "setting": "kitchen", "subject": "pan", "action": "static", "luma": 0.3},
+            {"source_path": "/tmp/walker.mov", "in": 0.0, "out": 8.0, "motion": 0.09, "faces": 1, "setting": "park", "subject": "person walking", "action": "walking", "shot_size": "medium", "luma": 0.45},
+            {"source_path": "/tmp/river.mov", "in": 0.0, "out": 8.0, "motion": 0.07, "faces": 0, "setting": "stream", "subject": "stream", "action": "flowing", "shot_size": "close-up", "luma": 0.45},
+            {"source_path": "/tmp/trees.mov", "in": 0.0, "out": 8.0, "motion": 0.05, "faces": 0, "setting": "forest", "subject": "trees", "action": "swaying", "shot_size": "wide", "luma": 0.45},
+            {"source_path": "/tmp/bridge.mov", "in": 0.0, "out": 8.0, "motion": 0.06, "faces": 0, "setting": "urban street", "subject": "bridge", "action": "walking", "shot_size": "wide", "luma": 0.50},
+            {"source_path": "/tmp/ridge.mov", "in": 0.0, "out": 8.0, "motion": 0.08, "faces": 0, "setting": "trail", "subject": "ridge", "action": "hiking", "shot_size": "wide", "luma": 0.48},
+            {"source_path": "/tmp/sunset.mov", "in": 0.0, "out": 8.0, "motion": 0.04, "faces": 0, "setting": "park", "subject": "sunset", "action": "glowing", "shot_size": "wide", "luma": 0.50},
+        ]
+        picks = decon_match.select_picks(cands, bp_16, count=6, aspect="9:16")
+        paths_picked = [p["source_path"] for p in picks]
+        # Must reject derived, tilted, and indoor kitchen outlier; slot 0 must be active human walker
+        self.assertNotIn("/tmp/derived.mov", paths_picked)
+        self.assertNotIn("/tmp/tilted.mov", paths_picked)
+        self.assertNotIn("/tmp/kitchen.mov", paths_picked)
+        self.assertEqual(paths_picked[0], "/tmp/walker.mov")
+
+        # Compile 16:9 vs 9:16 manifests -> 9:16 must tighten opening hold <= 2.0s and differ from 16:9
+        m16 = decon_match.compile_draft_manifest(picks, bp_16, aspect="16:9", fps=25)
+        m9 = decon_match.compile_draft_manifest(picks, bp_16, aspect="9:16", fps=25)
+        d16 = [round(sp["out"] - sp["in"], 3) for sp in m16["clips"][0]["spans"]]
+        d9 = [round(sp["out"] - sp["in"], 3) for sp in m9["clips"][0]["spans"]]
+        self.assertLessEqual(d9[0], 2.05)
+        self.assertGreater(d16[0], d9[0])
+        # Verify non-metronome segment ramp (first two hold shots should not be identical)
+        self.assertNotEqual(d16[0], d16[1])
 
 
 class TestDeconBlueprintAndMatchCli(unittest.TestCase):

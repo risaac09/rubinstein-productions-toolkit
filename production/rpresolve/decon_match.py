@@ -45,10 +45,15 @@ def _ramp(x, lo, hi):
 
 
 def _tempo_gap(bpm, rng):
+    """BPM distance to [lo, hi]. Direct 1x matches have 0 penalty; half/double-time
+    octave matches carry a +12 BPM penalty so they do not swamp exact tempo fits."""
     lo, hi = rng
+    def _dist(val):
+        return 0.0 if lo <= val <= hi else min(abs(val - lo), abs(val - hi))
     return min(
-        0.0 if lo <= bpm * k <= hi else min(abs(bpm * k - lo), abs(bpm * k - hi))
-        for k in (1.0, 2.0, 0.5)
+        _dist(bpm),
+        _dist(bpm * 2.0) + 12.0,
+        _dist(bpm * 0.5) + 12.0,
     )
 
 
@@ -281,7 +286,8 @@ def score_fit(shoot_profile, blueprint, available_macros=None, music_candidates=
             music_detail = "no music candidates supplied for music-cued blueprint"
             gaps.append(music_detail)
     else:
-        good, any_valid = 0, 0
+        good, any_valid, cleared = 0, 0, 0
+        has_clearance_meta = False
         for tr in tracks:
             if isinstance(tr, str):
                 any_valid += 1
@@ -293,11 +299,20 @@ def score_fit(shoot_profile, blueprint, available_macros=None, music_candidates=
             dur_ok = (not _num(tr.get("duration_s"))) or float(tr["duration_s"]) >= min_dur
             bpm_val = tr.get("bpm")
             bpm_ok = (not _num(bpm_val)) or _tempo_gap(float(bpm_val), bpm_rng) <= 10.0
+            cval = tr.get("clearance") or tr.get("license") or tr.get("licence")
+            if cval is not None:
+                has_clearance_meta = True
+            is_cleared = str(cval or "").lower() in ("licensed", "cleared", "royalty_free", "platform-native", "original")
             if dur_ok and bpm_ok:
                 good += 1
+                if is_cleared:
+                    cleared += 1
         if good > 0:
             music_score = WEIGHT_MUSIC
             music_detail = f"{good} of {any_valid} candidate track(s) fit {bp_energy} tempo/duration"
+            if has_clearance_meta and cleared == 0:
+                music_score = 6.0
+                gaps.append("matching music tracks lack public clearance metadata")
         elif any_valid > 0:
             music_score = 5.0
             music_detail = f"none of {any_valid} music track(s) closely match {bp_energy} BPM {bpm_rng[0]:g}-{bpm_rng[1]:g} or >={min_dur:g}s"
@@ -459,8 +474,226 @@ def _select_sfx_cuts(internal_cut_frames, seg_indices, want_count, opening_swell
     return sorted(chosen[:want_count])
 
 
+PORTRAIT_HOOK_MAX_S = 2.0
+PORTRAIT_QUIET_HOOK_MAX_S = 2.5
+_INDOOR_WORDS = ("indoor", "indoors", "interior", "kitchen", "bedroom", "bathroom", "office", "studio", "living room", "room", "cafe", "restaurant")
+_OUTDOOR_WORDS = ("outdoor", "outdoors", "park", "street", "forest", "trail", "mountain", "river", "stream", "lake", "beach", "road", "roadside", "campus", "rural", "urban", "city", "garden", "hill", "snow")
+
+
+def _setting_family(shot):
+    """Classify a shot's caption/metadata setting into 'outdoor', 'indoor', or 'unknown'."""
+    parts = [str(shot.get("setting") or ""), str(shot.get("subject") or ""),
+             " ".join(str(t) for t in (shot.get("tags") or ()))]
+    blob = " ".join(parts).lower()
+    if not blob.strip():
+        return "unknown"
+    in_hits = sum(1 for w in _INDOOR_WORDS if w in blob)
+    out_hits = sum(1 for w in _OUTDOOR_WORDS if w in blob)
+    if out_hits > in_hits:
+        return "outdoor"
+    if in_hits > out_hits:
+        return "indoor"
+    return "unknown"
+
+
+def _scale_family(shot):
+    sz = str(shot.get("shot_size") or "").lower()
+    if any(w in sz for w in ("close", "detail", "macro", "tight")):
+        return "close"
+    if "medium" in sz or "mid" in sz:
+        return "medium"
+    if any(w in sz for w in ("wide", "long", "establish")):
+        return "wide"
+    if (shot.get("faces") or 0) > 0 and float(shot.get("face_max") or 0.0) >= 0.06:
+        return "close"
+    return "unknown"
+
+
+def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion=0.03,
+                 max_tilt_deg=4.0, setting_filter=None):
+    """Select and order footage-aware shot picks for a blueprint_v2.
+
+    Filters out derived renders, short handles (<0.5s), and excessive horizon tilt;
+    enforces dominant-setting coherence (unless setting_filter='any'); ranks slot 0
+    for scroll-stop hook quality (motion, faces, readable exposure, active subject);
+    and matches each blueprint pacing segment's scale preference without repeating
+    the same clip back-to-back.
+    """
+    problems = decon_blueprint.validate(blueprint)
+    if problems:
+        raise ValueError("invalid blueprint: " + "; ".join(problems))
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("candidates must be a non-empty list of shot dicts")
+
+    s_lo, s_hi = blueprint["slot_count_range"]
+    target_n = int(count) if count is not None else int(round((s_lo + s_hi) / 2.0))
+    target_n = max(1, target_n)
+    aspect_val = aspect if aspect is not None else blueprint["aspect"]
+
+    # 1. Defect & hygiene filter
+    clean = []
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            continue
+        src = raw.get("source_path") or raw.get("path")
+        if not isinstance(src, str) or not os.path.isabs(src):
+            continue
+        if str(raw.get("profile") or "").lower() == "derived":
+            continue
+        tilt = raw.get("tilt_deg")
+        if _num(tilt) and abs(float(tilt)) > float(max_tilt_deg):
+            continue
+        p_in = raw.get("in") if "in" in raw else raw.get("in_s", 0.0)
+        p_out = raw.get("out") if "out" in raw else raw.get("out_s")
+        if not (_num(p_in) and _num(p_out)):
+            continue
+        p_in, p_out = float(p_in), float(p_out)
+        if p_in < 0 or (p_out - p_in) < 0.5:
+            continue
+        item = dict(raw)
+        item["source_path"] = src
+        item["in"] = p_in
+        item["out"] = p_out
+        item["_dur"] = p_out - p_in
+        item["_setting"] = _setting_family(raw)
+        item["_scale"] = _scale_family(raw)
+        clean.append(item)
+    if not clean:
+        raise ValueError("no usable candidates survived defect/handle filtering")
+
+    # 2. Dominant-setting coherence (avoids indoor non-sequiturs opening an outdoor shoot)
+    fam_counts = {"outdoor": 0, "indoor": 0}
+    for c in clean:
+        if c["_setting"] in fam_counts:
+            fam_counts[c["_setting"]] += 1
+    dom_setting = None
+    if setting_filter and setting_filter != "any":
+        dom_setting = str(setting_filter).lower()
+    elif setting_filter != "any":
+        total_known = fam_counts["outdoor"] + fam_counts["indoor"]
+        if total_known >= 3:
+            if fam_counts["outdoor"] / total_known >= 0.70:
+                dom_setting = "outdoor"
+            elif fam_counts["indoor"] / total_known >= 0.70:
+                dom_setting = "indoor"
+    if dom_setting:
+        coherent = [c for c in clean if c["_setting"] in (dom_setting, "unknown")]
+        if len(coherent) >= min(target_n, s_lo):
+            clean = coherent
+
+    segments = blueprint["pacing_segments"]
+
+    def _slot_score(c, slot_idx, seg, used_sources, last_subject):
+        score = 0.0
+        mot = float(c.get("motion") or 0.0)
+        faces = int(c.get("faces") or 0)
+        luma = float(c.get("luma") if _num(c.get("luma")) else 0.45)
+        action = str(c.get("action") or "").lower()
+        subj = str(c.get("subject") or "").lower()
+        scale_pref = str(seg.get("scale_pref") or "mixed").lower()
+        need_dur = float(seg.get("target_shot_s") or 1.5)
+        if slot_idx == 0 and aspect_val == "9:16":
+            need_dur = min(need_dur, PORTRAIT_HOOK_MAX_S)
+
+        # Handle sufficiency
+        if c["_dur"] >= need_dur:
+            score += 2.5
+        elif c["_dur"] >= need_dur * 0.65:
+            score += 1.0
+        else:
+            score -= 2.0
+
+        # Readable exposure (avoid crushed dark or blown frames)
+        if 0.25 <= luma <= 0.75:
+            score += 1.5
+        elif luma < 0.18 or luma > 0.85:
+            score -= 1.5
+
+        # Motion & action energy
+        static_action = any(w in action for w in ("static", "no action", "still", "empty"))
+        if slot_idx == 0:
+            # Hook slot strongly prefers clear motion + human presence + non-static action
+            if mot >= min_hook_motion:
+                score += 3.5 + min(2.0, mot * 15.0)
+            else:
+                score -= 3.0
+            if faces > 0:
+                score += 3.0 if aspect_val == "9:16" else 2.0
+            if static_action:
+                score -= 2.0
+            if dom_setting and c["_setting"] == dom_setting:
+                score += 2.0
+        else:
+            if seg.get("phase") == "burst":
+                score += min(3.0, mot * 25.0)
+            elif mot >= 0.02:
+                score += 1.0
+            if faces > 0:
+                score += 1.5 if aspect_val == "9:16" else 0.8
+            if static_action:
+                score -= 0.6
+
+        # Scale progression match
+        if scale_pref == "close" and c["_scale"] in ("close", "medium"):
+            score += 2.0
+        elif scale_pref == "wide" and c["_scale"] == "wide":
+            score += 1.5
+        elif aspect_val == "9:16" and c["_scale"] in ("close", "medium"):
+            score += 1.0
+
+        # Diversity penalties
+        if c["source_path"] in used_sources:
+            score -= 8.0
+        if last_subject and subj and subj == last_subject:
+            score -= 2.0
+        return score
+
+    chosen = []
+    used_sources = set()
+    used_indices = set()
+    last_subject = ""
+    pick_count = min(target_n, len(clean))
+    for i in range(pick_count):
+        _, seg = _segment_for_index(segments, i, pick_count)
+        best_j = max(
+            (j for j in range(len(clean)) if j not in used_indices),
+            key=lambda j: _slot_score(clean[j], i, seg, used_sources, last_subject),
+        )
+        c = clean[best_j]
+        used_indices.add(best_j)
+        used_sources.add(c["source_path"])
+        last_subject = str(c.get("subject") or "").lower()
+        chosen.append({
+            "source_path": c["source_path"],
+            "in": c["in"],
+            "out": c["out"],
+            **({k: c[k] for k in ("subject", "setting", "shot_size", "motion", "faces") if k in c}),
+        })
+    return chosen
+
+
+def _segment_ramp_factor(segments, seg_i, pos_in_seg, seg_len):
+    """Natural duration multiplier inside multi-shot segments to avoid metronome uniformity."""
+    if seg_len <= 1:
+        return 1.0
+    frac = pos_in_seg / float(seg_len - 1)  # 0.0 -> 1.0 across the segment
+    cur_phase = segments[seg_i].get("phase", "even")
+    next_phase = segments[seg_i + 1].get("phase") if seg_i + 1 < len(segments) else None
+    if next_phase == "burst" and cur_phase != "burst":
+        # Gently accelerate into the burst
+        return 1.12 - 0.28 * frac
+    if seg_i == len(segments) - 1 and cur_phase == "hold":
+        # Gently settle/breathe out at the close
+        return 0.88 + 0.26 * frac
+    if cur_phase == "burst":
+        # Slight rhythmic contrast inside bursts
+        return 0.92 if (pos_in_seg % 2 == 0) else 1.10
+    return 1.04 - 0.08 * frac
+
+
 def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, sfx_files=None,
-                           aspect=None, fps=None, music_in=0.0):
+                           aspect=None, fps=None, music_in=0.0, hook_title=None, music_lufs=-14.0,
+                           vary_pacing=True):
     """Compile a shoot's ordered shot picks with a blueprint_v2 into a valid v2 cut manifest.
 
     Assigns target shot durations from blueprint['pacing_segments'] clamped to each pick's
@@ -496,6 +729,12 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
     used_note_frames = set()
 
     n_picks = len(picks)
+    seg_assignments = [_segment_for_index(segments, idx, n_picks) for idx in range(n_picks)]
+    seg_counts = {}
+    for seg_i, _ in seg_assignments:
+        seg_counts[seg_i] = seg_counts.get(seg_i, 0) + 1
+    seg_seen = {}
+
     for i, pick in enumerate(picks):
         if not isinstance(pick, dict):
             raise ValueError(f"pick {i + 1} must be a dict")
@@ -516,9 +755,22 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
             raise ValueError(f"pick {i + 1}: available handle ({p_out - p_in:.4f}s) is shorter than 1 frame at {fps_val} fps")
 
         avail_s = max_frames / fps_val
-        seg_i, seg = _segment_for_index(segments, i, n_picks)
+        seg_i, seg = seg_assignments[i]
+        pos_in_seg = seg_seen.get(seg_i, 0)
+        seg_seen[seg_i] = pos_in_seg + 1
         seg_indices.append(seg_i)
         target_s = float(seg["target_shot_s"])
+
+        if vary_pacing and seg_counts[seg_i] >= 2:
+            target_s *= _segment_ramp_factor(segments, seg_i, pos_in_seg, seg_counts[seg_i])
+
+        # Dedicated 9:16 portrait pacing adaptation: tighten opening hold & long holds
+        if aspect_val == "9:16" and blueprint.get("aspect") != "9:16":
+            if i == 0:
+                cap = PORTRAIT_QUIET_HOOK_MAX_S if blueprint.get("energy") == "quiet" else PORTRAIT_HOOK_MAX_S
+                target_s = min(target_s, cap)
+            elif target_s > 2.4:
+                target_s *= 0.88
 
         # Clamp planned duration to real available handle.
         min_shot_s = min(avail_s, max(1.0 / fps_val, MIN_SNAP_SHOT_S))
@@ -583,9 +835,11 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
 
     if "text-word" in resolved_prims and blueprint["hook"].get("has_title_hook"):
         entry = {"span_index": 0, "effect": "text-word"}
-        hook_titles = blueprint["hook"].get("hook_titles") or []
-        if hook_titles:
-            entry["params"] = {"text": hook_titles[0][:80]}
+        if isinstance(hook_title, str) and hook_title.strip():
+            entry["params"] = {"text": hook_title.strip()[:80]}
+        else:
+            # Never copy the reference video's verbatim title text into a renderable manifest.
+            entry["placeholder"] = True
         effects.append(entry)
 
     flash_fx = ("white-matte-flash" if "white-matte-flash" in resolved_prims
@@ -604,6 +858,21 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
         target_idx = next((idx for idx in range(len(spans)) if idx not in used_spans), None)
         if target_idx is not None:
             effects.append({"span_index": target_idx, "effect": "zoom-push"})
+
+    if "whip-slide" in resolved_prims and len(spans) >= 2:
+        used_spans = {e["span_index"] for e in effects}
+        target_idx = next(
+            (idx for idx in range(1, len(spans)) if idx not in used_spans and seg_indices[idx] != seg_indices[idx - 1]),
+            next((idx for idx in range(1, len(spans)) if idx not in used_spans), None),
+        )
+        if target_idx is not None:
+            effects.append({"span_index": target_idx, "effect": "whip-slide", "params": {"direction": "left"}})
+
+    if "letterbox-close" in resolved_prims and len(spans) >= 2:
+        used_spans = {e["span_index"] for e in effects}
+        last_idx = len(spans) - 1
+        if last_idx not in used_spans:
+            effects.append({"span_index": last_idx, "effect": "letterbox-close", "params": {"direction": "close"}})
 
     # Cut-aligned SFX entries when sfx_files are supplied and blueprint requests swells/hits.
     sfx_entries = []
@@ -643,6 +912,8 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
     }
     if music_path is not None:
         manifest["music"] = {"path": music_path, "in": round(float(music_in), 6)}
+        if music_lufs is not None and _num(music_lufs):
+            manifest["music_lufs"] = round(float(music_lufs), 2)
     if sfx_entries:
         manifest["sfx"] = sfx_entries
 

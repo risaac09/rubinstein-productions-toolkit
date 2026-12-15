@@ -234,6 +234,19 @@ class TestTriageClassifierAndCli(unittest.TestCase):
         self.assertEqual(tr["archetype"], "D")
         self.assertFalse(tr["compatible_with_decon_recipe"])
 
+        # Heavy-UI AI/GitHub software showcase without looks_like_screen still routes to Type D
+        ai_tut = decon_triage.classify({
+            "meta": {"uploader": "nicksaraevfans", "title": "These 16 GitHub repos make your AI videos look gorgeous #claude"},
+            "pacing": {"shot_count": 25, "duration_s": 48.0, "cuts_per_min": 29.8, "median_shot_s": 1.9, "burst_runs": 0},
+            "screen": {"looks_like_screen": False, "holds_per_min": 9.9, "still": 0.77},
+            "viewport": None,
+            "effects": {"flashes": 0, "ramps": 4, "freezes": 6},
+            "titles": {"ui_count": 121, "ui_ratio": 0.62, "caption_count": 24, "title_count": 50, "kinetic_count": 4, "hook_titles": ["GitHub repos"]},
+            "sound": {"hit_share": 0.1, "swell_share": 0.1, "swell_hits_count": 2, "span_shares": {"speech": 0.99, "music": 0.0}},
+        })
+        self.assertEqual(ai_tut["archetype"], "D")
+        self.assertFalse(ai_tut["compatible_with_decon_recipe"])
+
     @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
     def test_cli_triage_runs_end_to_end_and_refuses_git_tree_output(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -155,6 +155,9 @@ def plan(manifest, exclude=None, fps=None):
                              f"({tr.get('frames')} frames): placed as a cut")
         spans.append(row)
         prev = (path, span["out"])
+    not_built += [f"the {e['effect']} on item {e['span_index'] + 1}: placeholder effect "
+                  "(replace placeholder with your own params before apply_effect)"
+                  for e in manifest.get("effects") or [] if e.get("placeholder")]
     not_built += [f"the {e['effect']} into item {e['span_index'] + 1}: not built by this tool "
                   "(the draft farm draws it)" for e in manifest.get("effects") or []
                   if e.get("effect") in transitions.IDS]
