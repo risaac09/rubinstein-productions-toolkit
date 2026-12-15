@@ -637,6 +637,73 @@ class Build(unittest.TestCase):
         self.assertEqual(after["vertical"], {"timeline": "vertical [auto]"})
         self.assertIn("vertical [auto], job not queued", self.status())
 
+    def test_dual_preserves_music_checks_effects_and_each_job(self):
+        self.answers()
+        ledger, exclude = self.picked()
+        packet, _ = self.packet()
+        self.answer(piece="teaser", music=(packet, "B", 7))
+
+        def queue(tool, args):
+            r = self.fake(tool, args)
+            if tool == "queue_render":
+                r["job"]["JobId"] = args["destination"] + "-job"
+            return r
+
+        with mock.patch.object(project, "CALL", queue):
+            project.build_dual(self.cfg, "demo", piece="teaser", vertical_destination="social_9x16_music",
+                               apply=True, say=self.out.append)
+        built = json.loads(self.path.read_text())["built"]
+        real = [(t, a) for t, a in self.calls if not a["dry_run"]]
+        self.assertEqual({a["project_id"] for t, a in real}, {"id-1"})
+        self.assertEqual([t for t, a in real].count("apply_effect"), 2)
+        assembled = [a for t, a in real if t == "assemble_timeline"]
+        self.assertEqual([(a["width"], a["height"]) for a in assembled], [(3840, 1608), (1080, 1920)])
+        for i, key in enumerate(("teaser", "teaser@9x16")):
+            a = assembled[i]
+            self.assertEqual((a["ledger"], a["exclude"]), (ledger, exclude))
+            path = self.path.parent / "builds" / key / "build-manifest.json"
+            self.assertEqual(Path(a["manifest"]), path)
+            self.assertEqual(json.loads(path.read_text())["music"]["in"], 7)
+            self.assertEqual(built[key], {"timeline": a["name"],
+                                         "job": ("client_master-job", "social_9x16_music-job")[i]})
+        self.assertNotIn("music", json.loads(Path(self.manifest).read_text()))
+        self.assertIn("social_9x16_music-job", self.status())
+
+    def test_dual_checks_vertical_before_any_resolve_write(self):
+        self.answers()
+        for dest, crops in (("unknown", None), ("client_master", None), ("social_9x16_music", "absent"),
+                            (None, "absent")):
+            with self.subTest(dest=dest), self.assertRaises(project.ProjectError):
+                project.build_dual(self.cfg, "demo", self.manifest, apply=True, say=self.out.append,
+                                   vertical_destination=dest, vertical_crops=crops)
+        self.assertFalse(self.calls)
+        self.assertNotIn("built", json.loads(self.path.read_text()))
+
+    def test_dual_crops_duplicate_the_montage_and_preserve_master_on_companion_queue_failure(self):
+        self.answers()
+        crops = self.path.parent / "crops.json"
+        crops.write_text("{}")
+
+        def apply(tool, args):
+            r = self.fake(tool, args)
+            if tool == "vertical_apply":
+                r["create"] = True
+            if tool == "queue_render" and args["destination"] == "social_9x16_music":
+                raise ValueError("queue failed")
+            return r
+
+        with mock.patch.object(project, "CALL", apply), self.assertRaisesRegex(project.ProjectError, "queue failed"):
+            project.build_dual(self.cfg, "demo", self.manifest, apply=True, say=self.out.append,
+                               vertical_destination="social_9x16_music", vertical_crops=str(crops))
+        built = json.loads(self.path.read_text())["built"]
+        self.assertEqual(built["@project"], {"timeline": "demo [auto]", "job": "j1"})
+        self.assertEqual(built["@project@9x16"], {"timeline": "demo 9x16 [auto]"})
+        real = [(t, a) for t, a in self.calls if not a["dry_run"]]
+        self.assertEqual([t for t, a in real].count("apply_effect"), 1)
+        self.assertEqual(real[-1][0], "vertical_apply")
+        self.assertEqual(real[-1][1]["track"], 2)
+        self.assertEqual(real[-1][1]["source_timeline"], "demo [auto]")
+
     def test_unscoped_legacy_build_survives_and_piece_paths_are_validated(self):
         self.answers()
         st = json.loads(self.path.read_text())

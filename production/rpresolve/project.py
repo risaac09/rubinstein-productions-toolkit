@@ -535,7 +535,7 @@ def _pick(manifest, ledger, exclude, draft):
     return out
 
 
-def render_folder(cfg, slug, key, name=None):
+def render_folder(cfg, slug, key, name=None, vertical=False):
     """Where the render of destination `key` goes, read as queue_render reads it (the resolve
     config with the $RPRESOLVE_CONFIG overlay): (target_dir to pass it or None when the
     destination's own is used, the folder the file lands in, why it would refuse or None, the
@@ -545,6 +545,8 @@ def render_folder(cfg, slug, key, name=None):
     from .mcp.tools_offline import deliver_config
     try:
         dest = deliver.destination(deliver_config(), key)
+        if vertical and dest.get("aspect") != "9x16":
+            return None, None, f"'{key}' is not a 9:16 destination", None
         filename = deliver.name_for(dest, name) if name is not None else None
     except ValueError as e:  # DeliverError is one
         return None, None, str(e), None
@@ -878,6 +880,11 @@ def _build_target(st):
 
 
 def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=None):
+    return build_dual(cfg, slug, manifest, name, apply, say, piece)
+
+
+def build_dual(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=None,
+               vertical_destination=None, vertical_crops=None, vertical_name=None):
     """assemble_timeline, each of the manifest's effects, apply_grade with the recorded look,
     queue_render for the recorded destination: the tools' own handlers, in order, the first
     failure stops. The manifest is `manifest` or the recorded pick, whose ledger and exclude
@@ -898,22 +905,50 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
     missing = [f"{t}: project answer {slug}{piece_flag} {h} --apply" for k, t, h in ANSWERS if k not in ans]
     if missing:
         raise ProjectError("not recorded, so nothing was built: " + "; ".join(missing))
-    d = ans["destination"]
-    target, folder, problem, out_file = render_folder(cfg, slug, d["key"], d["name"])
-    if problem:
-        raise ProjectError(f"nothing was built: queue_render would refuse at the end: {problem}")
-    for p in ch.st.get("pieces", {}):  # two pieces that resolve to one file would overwrite each other
+    # Check both destinations before creating folders or changing Resolve. The
+    # reserved suffix cannot collide with a user piece (slugs cannot contain @).
+    master = name or piece or slug
+    master = master if master.endswith(" [auto]") else master + " [auto]"
+    outputs = [(build_key, master, ans)]
+    if vertical_crops and not vertical_destination:
+        raise ProjectError("--vertical-crops needs --vertical-dest")
+    if vertical_destination:
+        companion = vertical_name or master[:-len(" [auto]")] + " 9x16 [auto]"
+        if not companion.endswith(" [auto]"):
+            companion += " [auto]"
+        if companion == master:
+            raise ProjectError("the companion needs a different timeline name")
+        if vertical_crops:
+            vertical_crops = os.path.abspath(os.path.expanduser(vertical_crops))
+            if not os.path.isfile(vertical_crops):
+                raise ProjectError(f"missing reviewed crops: {vertical_crops}")
+        portrait = {**ans, "shape": {"width": 1080, "height": 1920},
+                    "destination": {**ans["destination"], "key": vertical_destination}}
+        outputs.append((build_key + "@9x16", companion, portrait))
+
+    folders, files = {}, set()
+    for key, _, answers in outputs:
+        d = answers["destination"]
+        target, folder, problem, out_file = render_folder(cfg, slug, d["key"], d["name"], vertical=key != build_key)
+        if problem:
+            raise ProjectError(f"nothing was built: queue_render would refuse at the end: {problem}")
+        if out_file in files:
+            raise ProjectError("nothing was built: the two timelines render to the same file")
+        files.add(out_file)
+        folders[key] = (target, folder)
+    for p in ch.st.get("pieces", {}):
         if p != piece and "destination" in _answers(ch.st, p):
             o = _answers(ch.st, p)["destination"]
-            if render_folder(cfg, slug, o["key"], o["name"])[3] == out_file:
-                raise ProjectError(f"nothing was built: piece {p!r} renders to the same file ({out_file}); "
+            if render_folder(cfg, slug, o["key"], o["name"])[3] in files:
+                raise ProjectError(f"nothing was built: piece {p!r} renders to the same file; "
                                    "give one of them other name parts")
     base = _build_target(ch.st)
-    if target and apply:  # before the assemble, so a folder that cannot be made stops it all
-        try:
-            os.makedirs(target, exist_ok=True)
-        except OSError as e:
-            raise ProjectError(f"nothing was built: cannot make the render folder {target} ({e})")
+    for target, _ in folders.values():
+        if target and apply:
+            try:
+                os.makedirs(target, exist_ok=True)
+            except OSError as e:
+                raise ProjectError(f"nothing was built: cannot make the render folder {target} ({e})")
     pick = ans.get("pick") or {}
     manifest = manifest or pick.get("manifest")
     if not manifest:
@@ -928,7 +963,7 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
         effects = doc.get("effects") or []
     except (OSError, ValueError) as e:
         raise ProjectError(f"{manifest}: cannot read the manifest ({e})")
-    scratch = None
+    inject_music = False
     music = ans.get("music")
     music = None if music and music.get("none") else music
     if music:
@@ -941,15 +976,18 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
                 f"project answer {slug}{piece_flag} --clear-music --apply")
         elif not own:  # the picked manifest is never edited: build from a copy that holds the pick
             doc["music"] = {"path": music["path"], "in": music["in"]}
-            # Only validated piece slugs enter paths. Timeline display names can contain slashes.
-            scratch = None if apply else tempfile.mkdtemp(prefix="build-")
-            folder_for_copy = scratch or os.path.join(os.path.dirname(ch.path), "builds", build_key)
-            manifest = os.path.join(folder_for_copy, "build-manifest.json")
-            write_state(manifest, doc)
-            say(f"music: the recorded pick goes in as {manifest}")
-    try:
-        tl = name or piece or slug
-        tl = tl if tl.endswith(" [auto]") else tl + " [auto]"
+            inject_music = True
+
+    def build_one(key, tl, answers, scratch, source_track):
+        target, folder = folders[key]
+        crop = key != build_key and vertical_crops
+        source = manifest
+        if inject_music and not crop:
+            # Only validated piece slugs enter paths. Display names may contain slashes.
+            root = scratch or os.path.join(os.path.dirname(ch.path), "builds")
+            source = os.path.join(root, key, "build-manifest.json")
+            write_state(source, doc)
+            say(f"music: the recorded pick goes in as {source}")
         say(f"build {slug} ({'apply' if apply else 'dry run'}): '{tl}' in Resolve project '{base['project']}'")
         say(f"render folder: {folder}")
 
@@ -964,6 +1002,8 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
                     return None
                 raise ProjectError(f"{tool}: {e}")
             say(f"  {tool}: {r['summary']}")
+            if tool == "vertical_apply" and not r.get("create"):
+                raise ProjectError(f"companion timeline '{tl}' already exists, choose a new name")
             if not apply:
                 return r
             try:
@@ -972,30 +1012,46 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
                 raise ProjectError(f"{tool}: {e}")
             say(f"  {tool}: {r['summary']}")
             bad = [x for x in r.get("results", []) if not x.get("ok", True)]
-            if r.get("problems") or r.get("leaks") or bad or r.get("exit_status", 0):
+            bad.extend(x for x in r.get("plate_results", []) if not x.get("ok"))
+            mismatch = (r.get("duplicate") or {}).get("mismatches")
+            if mismatch or r.get("problems") or r.get("leaks") or bad or r.get("exit_status", 0):
                 raise ProjectError(f"{tool}: the run did not come out clean; stopped before the next step")
             return r
 
-        sh = ans["shape"]
-        r = step("assemble_timeline", {"manifest": manifest, "name": tl, "width": sh["width"], "height": sh["height"],
-                                       **checks})
-        tl = r["timeline"] if isinstance(r.get("timeline"), str) else tl
-        track = r["plan"]["track"]
+        if crop:
+            # The duplicate already contains the master's music, effects and grade.
+            step("vertical_apply", {"timeline": tl, "source_timeline": master,
+                                    "track": source_track, "crops": crop}, after=True)
+            track = source_track
+            answers = {**answers, "look": None}
+        else:
+            sh = answers["shape"]
+            r = step("assemble_timeline", {"manifest": source, "name": tl, "width": sh["width"],
+                                           "height": sh["height"], **checks})
+            tl = r["timeline"] if isinstance(r.get("timeline"), str) else tl
+            track = r["plan"]["track"]
         built = {"timeline": tl}
         if apply:
-            ch.st.setdefault("built", {})[build_key] = built
+            ch.st.setdefault("built", {})[key] = built
             ch.st["steps"]["deliver"] = {"status": "pending", "note": f"'{tl}' has no job yet"}
             ch.mark("build", "done", f"built '{tl}'")
         try:
-            _rest(step, ch, ans, effects, built, track, apply, say, target)
+            _rest(step, ch, answers, [] if crop else effects, built, track, apply, say, target)
         except ProjectError as e:
             if apply:
                 raise ProjectError(f"{e}; '{tl}' is built and stays in Resolve: finish the remaining steps by "
                                    "hand or build again with a new --name")
             raise
+        return track
+
+    scratch = tempfile.mkdtemp(prefix="build-") if inject_music and not apply else None
+    try:
+        track = None
+        for key, tl, answers in outputs:
+            track = build_one(key, tl, answers, scratch, track)
         return 0
     finally:
-        if scratch:  # the dry run's copy holds a client's music path; nothing else is in it
+        if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
 
 
@@ -1030,65 +1086,3 @@ def _rest(step, ch, ans, effects, built, track, apply, say, target=None):
         built["job"] = job
         ch.mark("deliver", "queued", f"job {job}, waiting for a person to start the render")
         say("queued, not started: a person starts the render")
-
-
-def build_dual(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=None,
-               vertical_destination=None, vertical_crops=None, vertical_name=None):
-    """Build the horizontal master via build(), then build a companion 1080x1920 vertical timeline
-    (from the same manifest or vertical_crops via vertical_apply) and queue its destination."""
-    rc = build(cfg, slug, manifest=manifest, name=name, apply=apply, say=say, piece=piece)
-    if rc != 0:
-        return rc
-    if not vertical_destination:
-        return 0
-    ch = Chain(cfg, slug, apply, say)
-    ans = _answers(ch.st, piece)
-    base_name = ans["destination"]["name"]
-    target, folder, problem, _ = render_folder(cfg, slug, vertical_destination, base_name)
-    if problem:
-        raise ProjectError(f"vertical companion refused: {problem}")
-    if target and apply:
-        os.makedirs(target, exist_ok=True)
-    src_tl = name or piece or slug
-    src_tl = src_tl if src_tl.endswith(" [auto]") else src_tl + " [auto]"
-    v_tl = vertical_name or (src_tl[:-len(" [auto]")] + " 9x16 [auto]")
-    v_tl = v_tl if v_tl.endswith(" [auto]") else v_tl + " [auto]"
-    base = _build_target(ch.st)
-
-    def vstep(tool, args, after=False):
-        try:
-            r = CALL(tool, {**base, **args, "dry_run": True})
-        except Exception as e:
-            if after and not apply and re.search(r"no (such )?timeline", str(e)):
-                say(f"  {tool}: not checkable until '{v_tl}' is built ({e}); would run with {json.dumps(args)}")
-                return None
-            raise ProjectError(f"{tool}: {e}")
-        say(f"  {tool}: {r['summary']}")
-        if not apply:
-            return r
-        r = CALL(tool, {**base, **args, "dry_run": False, "plan_sha": r["plan_sha"]})
-        say(f"  {tool}: {r['summary']}")
-        bad = [x for x in r.get("results", []) if not x.get("ok", True)]
-        if r.get("problems") or r.get("leaks") or bad or r.get("exit_status", 0):
-            raise ProjectError(f"{tool}: the vertical companion did not come out clean")
-        return r
-
-    if vertical_crops:
-        vstep("vertical_apply", {"timeline": v_tl, "source_timeline": src_tl,
-                                 "crops": os.path.abspath(os.path.expanduser(vertical_crops))}, after=True)
-    else:
-        pick = ans.get("pick") or {}
-        m_path = os.path.abspath(os.path.expanduser(manifest or pick["manifest"]))
-        r = vstep("assemble_timeline", {"manifest": m_path, "name": v_tl, "width": 1080, "height": 1920})
-        v_track = r["plan"]["track"] if r and r.get("plan") else 1
-        for t in sorted({1, v_track}):
-            g_args = _grade_args(ans.get("look"), v_tl, t)
-            if g_args:
-                vstep("apply_grade", g_args, after=True)
-    q_args = {"timeline": v_tl, "destination": vertical_destination, "name": base_name,
-              **({"target_dir": target} if target else {})}
-    if target and not apply and not os.path.isdir(target):
-        say(f"  queue_render: not checkable until {target} is made on --apply; would run with {json.dumps(q_args)}")
-        return 0
-    vstep("queue_render", q_args, after=True)
-    return 0

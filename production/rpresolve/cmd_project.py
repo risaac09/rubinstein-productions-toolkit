@@ -119,7 +119,7 @@ def run(args):
                                     profile=args.profile, resolve_project=args.resolve_project,
                                     resolve_project_id=args.resolve_project_id)
         if args.action == "build":
-            if args.vertical_dest:
+            if args.vertical_dest or args.vertical_crops:
                 return rpproject.build_dual(cfg, args.target, args.manifest, args.name, args.apply, piece=args.piece,
                                             vertical_destination=args.vertical_dest, vertical_crops=args.vertical_crops)
             return rpproject.build(cfg, args.target, args.manifest, args.name, args.apply, piece=args.piece)
