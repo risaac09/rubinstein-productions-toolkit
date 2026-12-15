@@ -476,8 +476,27 @@ def _select_sfx_cuts(internal_cut_frames, seg_indices, want_count, opening_swell
 
 PORTRAIT_HOOK_MAX_S = 2.0
 PORTRAIT_QUIET_HOOK_MAX_S = 2.5
+PORTRAIT_TEXT_CAP = 0.09
+PORTRAIT_TEXT_K = 0.336
 _INDOOR_WORDS = ("indoor", "indoors", "interior", "kitchen", "bedroom", "bathroom", "office", "studio", "living room", "room", "cafe", "restaurant")
 _OUTDOOR_WORDS = ("outdoor", "outdoors", "park", "street", "forest", "trail", "mountain", "river", "stream", "lake", "beach", "road", "roadside", "campus", "rural", "urban", "city", "garden", "hill", "snow")
+_FOCUS_DEFECT_WORDS = ("out of focus", "out-of-focus", "defocused", "unfocused", "blurry", "bokeh")
+
+
+def _has_focus_defect(shot):
+    """True when caption/tags signal an out-of-focus or pure bokeh frame."""
+    parts = [str(shot.get("subject") or ""), str(shot.get("action") or ""),
+             str(shot.get("setting") or ""), str(shot.get("shot_size") or ""),
+             " ".join(str(t) for t in (shot.get("tags") or ()))]
+    blob = " ".join(parts).lower()
+    return any(w in blob for w in _FOCUS_DEFECT_WORDS)
+
+
+def _portrait_title_size(title):
+    """Fit Text1.Size for a 9:16 frame (~80% width for longest line, capped at 0.09)."""
+    lines = [line.strip() for line in str(title or "").splitlines() if line.strip()]
+    max_line = max((len(line) for line in lines), default=1) or 1
+    return round(min(PORTRAIT_TEXT_CAP, PORTRAIT_TEXT_K / max_line), 4)
 
 
 def _setting_family(shot):
@@ -510,14 +529,16 @@ def _scale_family(shot):
 
 
 def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion=0.03,
-                 max_tilt_deg=4.0, setting_filter=None):
+                 max_tilt_deg=4.0, setting_filter=None, min_sharpness=None,
+                 max_consecutive_faces=2):
     """Select and order footage-aware shot picks for a blueprint_v2.
 
-    Filters out derived renders, short handles (<0.5s), and excessive horizon tilt;
-    enforces dominant-setting coherence (unless setting_filter='any'); ranks slot 0
-    for scroll-stop hook quality (motion, faces, readable exposure, active subject);
-    and matches each blueprint pacing segment's scale preference without repeating
-    the same clip back-to-back.
+    Filters out derived renders, short handles (<0.5s), out-of-focus shots, and
+    excessive horizon tilt; enforces dominant-setting coherence (unless
+    setting_filter='any'); ranks slot 0 for scroll-stop hook quality (motion,
+    faces, readable exposure, active subject); matches each blueprint pacing
+    segment's scale preference; and alternates human close-ups with environment
+    shots so portrait cuts do not stack consecutive faces.
     """
     problems = decon_blueprint.validate(blueprint)
     if problems:
@@ -540,6 +561,11 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
             continue
         if str(raw.get("profile") or "").lower() == "derived":
             continue
+        if raw.get("blur") is True or raw.get("out_of_focus") is True:
+            continue
+        sharp = raw.get("sharpness")
+        if min_sharpness is not None and _num(sharp) and float(sharp) < float(min_sharpness):
+            continue
         tilt = raw.get("tilt_deg")
         if _num(tilt) and abs(float(tilt)) > float(max_tilt_deg):
             continue
@@ -557,6 +583,7 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
         item["_dur"] = p_out - p_in
         item["_setting"] = _setting_family(raw)
         item["_scale"] = _scale_family(raw)
+        item["_focus_defect"] = _has_focus_defect(raw)
         clean.append(item)
     if not clean:
         raise ValueError("no usable candidates survived defect/handle filtering")
@@ -583,7 +610,7 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
 
     segments = blueprint["pacing_segments"]
 
-    def _slot_score(c, slot_idx, seg, used_sources, last_subject):
+    def _slot_score(c, slot_idx, seg, used_sources, last_subject, consecutive_faces):
         score = 0.0
         mot = float(c.get("motion") or 0.0)
         faces = int(c.get("faces") or 0)
@@ -609,6 +636,20 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
         elif luma < 0.18 or luma > 0.85:
             score -= 1.5
 
+        # Focus & sharpness preference (push out-of-focus bokeh behind sharp shots)
+        if c["_focus_defect"]:
+            score -= 8.0 if slot_idx == 0 else 6.0
+        sharp = c.get("sharpness")
+        if _num(sharp):
+            sh = float(sharp)
+            if min_sharpness is not None:
+                if sh >= float(min_sharpness) * 1.5:
+                    score += 1.0
+            elif sh >= 0.5:
+                score += 1.0
+            elif sh < 0.2:
+                score -= 3.0
+
         # Motion & action energy
         static_action = any(w in action for w in ("static", "no action", "still", "empty"))
         if slot_idx == 0:
@@ -633,6 +674,11 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
             if static_action:
                 score -= 0.6
 
+        # Human/environment rhythm: avoid stacking consecutive face close-ups
+        if (max_consecutive_faces is not None and max_consecutive_faces > 0
+                and faces > 0 and consecutive_faces >= max_consecutive_faces):
+            score -= 4.5
+
         # Scale progression match
         if scale_pref == "close" and c["_scale"] in ("close", "medium"):
             score += 2.0
@@ -652,17 +698,19 @@ def select_picks(candidates, blueprint, count=None, aspect=None, min_hook_motion
     used_sources = set()
     used_indices = set()
     last_subject = ""
+    consecutive_faces = 0
     pick_count = min(target_n, len(clean))
     for i in range(pick_count):
         _, seg = _segment_for_index(segments, i, pick_count)
         best_j = max(
             (j for j in range(len(clean)) if j not in used_indices),
-            key=lambda j: _slot_score(clean[j], i, seg, used_sources, last_subject),
+            key=lambda j: _slot_score(clean[j], i, seg, used_sources, last_subject, consecutive_faces),
         )
         c = clean[best_j]
         used_indices.add(best_j)
         used_sources.add(c["source_path"])
         last_subject = str(c.get("subject") or "").lower()
+        consecutive_faces = consecutive_faces + 1 if int(c.get("faces") or 0) > 0 else 0
         chosen.append({
             "source_path": c["source_path"],
             "in": c["in"],
@@ -836,7 +884,11 @@ def compile_draft_manifest(picks, blueprint, note_times=None, music_path=None, s
     if "text-word" in resolved_prims and blueprint["hook"].get("has_title_hook"):
         entry = {"span_index": 0, "effect": "text-word"}
         if isinstance(hook_title, str) and hook_title.strip():
-            entry["params"] = {"text": hook_title.strip()[:80]}
+            title = hook_title.strip()[:80]
+            params = {"text": title}
+            if aspect_val == "9:16":
+                params["size"] = _portrait_title_size(title)
+            entry["params"] = params
         else:
             # Never copy the reference video's verbatim title text into a renderable manifest.
             entry["placeholder"] = True

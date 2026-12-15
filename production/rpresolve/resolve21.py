@@ -75,6 +75,18 @@ def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_
     return last
 
 
+def _settle_timeline(project, tl, attempts=4, pause_s=0.5, check_cancel=None):
+    """Verify Resolve accepts SetCurrentTimeline after an async UI job (e.g. SmartReframe)."""
+    for attempt in range(attempts):
+        if check_cancel:
+            check_cancel()
+        if project.SetCurrentTimeline(tl):
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(pause_s)
+    return False
+
+
 def smart_reframe(resolve, project_name, timeline_name, track=1, items=None, max_items=None,
                   dry_run=True, project_id=None, expect_sha=None, check_cancel=None):
     """Run Resolve 21.1+ TimelineItem.SmartReframe() on video items of a timeline."""
@@ -91,8 +103,8 @@ def smart_reframe(resolve, project_name, timeline_name, track=1, items=None, max
     out = {"project": {"name": pin.name, "id": pin.unique_id},
            "timeline": {"name": tl_name, "unique_id": tl.GetUniqueId(), "track": track},
            "targets": rows, "plan_sha": sha, "dry_run": dry_run,
-           "policy_warnings": policy_warnings, "results": [], "problems": [],
-           "ui_restore_problems": [], "exit_status": 0}
+           "policy_warnings": policy_warnings, "results": [], "failed_items": [],
+           "problems": [], "ui_restore_problems": [], "exit_status": 0}
     if dry_run:
         out["summary"] = (f"DRY RUN: would run SmartReframe on {len(rows)} item(s) of "
                           f"'{tl_name}' V{track} (plan_sha {sha})")
@@ -105,6 +117,7 @@ def smart_reframe(resolve, project_name, timeline_name, track=1, items=None, max
     snap = api.UISnapshot(resolve, project)
     with snap:
         pin.check(pm)
+        api._safe_call(resolve, "OpenPage", "edit")
         if not project.SetCurrentTimeline(tl):
             raise api.WriteNotApplied(f"could not make '{tl_name}' current for SmartReframe")
         for (idx, it), row in zip(chosen, rows):
@@ -117,14 +130,36 @@ def smart_reframe(resolve, project_name, timeline_name, track=1, items=None, max
             elapsed = round(time.monotonic() - t0, 3)
             res = {"index": idx, "name": row["name"], "ok": ok, "elapsed_s": elapsed, "status": st}
             if not ok:
+                out["failed_items"].append(idx)
                 out["problems"].append(f"item {idx} ({row['name']}): SmartReframe returned False")
             out["results"].append(res)
+        if any(r["ok"] for r in out["results"]):
+            if not _settle_timeline(project, tl, check_cancel=check_cancel):
+                out["problems"].append(
+                    f"Resolve did not release timeline focus on '{tl_name}' after SmartReframe")
     _REFRAMED_SHAS.add(sha)
     out["ui_restore_problems"] = snap.problems
     out["exit_status"] = 1 if out["problems"] else 0
     ok_n = sum(1 for r in out["results"] if r["ok"])
-    out["summary"] = f"SmartReframe ran on {ok_n} of {len(rows)} item(s) of '{tl_name}' V{track}"
+    tail = (f"; failed items {out['failed_items']} (pass to reframe_apply or vertical_apply for fallback)"
+            if out["failed_items"] else "")
+    out["summary"] = f"SmartReframe ran on {ok_n} of {len(rows)} item(s) of '{tl_name}' V{track}{tail}"
     return out
+
+
+def smart_reframe_fallback(resolve, project_name, timeline_name, smart_result, plan,
+                           track=1, allow_bars=False, dry_run=True, project_id=None,
+                           expect_sha=None, check_cancel=None):
+    """Apply reframe_apply only to items where smart_reframe returned False."""
+    failed = list((smart_result or {}).get("failed_items") or [])
+    if not failed:
+        return {"skipped": True, "failed_items": [], "dry_run": dry_run, "exit_status": 0,
+                "summary": "SmartReframe had no failed items; fallback reframe_apply not needed"}
+    return workflows.reframe_apply(
+        resolve, project_name, timeline_name, plan, track=track, items=failed,
+        allow_bars=allow_bars, dry_run=dry_run, project_id=project_id,
+        check_cancel=check_cancel, expect_sha=expect_sha,
+    )
 
 
 PEAK_NORMALIZE_MODES = ("Sample Peak Program", "True Peak")
