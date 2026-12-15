@@ -134,7 +134,7 @@ def add_arguments(p):
     mt.add_argument("--out", help="optional match report .json output, outside any git tree")
     sc = sub.add_parser("score", help="Editorial Readiness Scorecard for a rendered draft video or v2 manifest")
     sc.add_argument("target", help="path to a rendered draft video (.mp4/.mov) or a v2 cut manifest (.json)")
-    sc.add_argument("--manifest", help="optional v2 manifest matching a rendered draft video (gives exact cut times)")
+    sc.add_argument("--manifest", help="optional v2 manifest to compare with measured render timing")
     sc.add_argument("--blueprint", help="optional blueprint_v2 JSON to check pacing and hook fit")
     sc.add_argument("--notes", help="optional notes.json or beats.json on the draft's own music clock")
     sc.add_argument("--profile", help="optional footage_index.hand cut profile JSON for taste alignment")

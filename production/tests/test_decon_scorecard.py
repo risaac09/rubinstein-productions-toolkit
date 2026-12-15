@@ -116,7 +116,7 @@ class TestScorecard(unittest.TestCase):
                 [dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-y",
                  "-f", "lavfi", "-i", "testsrc2=s=180x320:r=25:d=8.0",
                  "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=8.0",
-                 "-filter_complex", "[0:v]format=yuv420p[v];[1:a]volume=-14dB[a]",
+                 "-filter_complex", "[0:v]negate=enable='between(n,50,99)+gte(n,150)',format=yuv420p[v];[1:a]volume=-14dB[a]",
                  "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
                  "-c:a", "aac", "-b:a", "128k", clean],
                 check=True, stdin=subprocess.DEVNULL,
@@ -132,6 +132,19 @@ class TestScorecard(unittest.TestCase):
             self.assertGreaterEqual(card["score"], 85.0, card)
             self.assertTrue(card["ready"], card)
 
+            self.assertEqual(card["timing"]["observed"]["cuts_s"], [2.0, 4.0, 6.0])
+            self.assertEqual(card["timing"]["issues"], [])
+            self.assertEqual(card["metrics"]["cuts_source"], "scdet")
+            self.assertIn("observed: 3 cuts", decon_scorecard.summary(card))
+
+            # Same render, wrong edit list: do not award its claimed cuts or clock.
+            wrong = decon_scorecard.score_video(clean, manifest=_make_manifest([1.0] * 7, fps=24))
+            self.assertFalse(wrong["ready"])
+            self.assertEqual(wrong["metrics"]["shots"], 4)
+            self.assertEqual(wrong["timing"]["observed"]["frames"], 200)
+            for text in ("frame rate:", "frames:", "duration:", "cuts:"):
+                self.assertTrue(any(i.startswith(text) for i in wrong["timing"]["issues"]), wrong)
+
             # Black-filled video fails QC -> ready must be False, grade == rebuild
             black = os.path.join(tmp, "black.mp4")
             subprocess.run(
@@ -145,6 +158,31 @@ class TestScorecard(unittest.TestCase):
             self.assertGreater(bad_card["metrics"]["qc_fail"], 0)
             self.assertFalse(bad_card["ready"])
             self.assertEqual(bad_card["grade"], "rebuild")
+
+
+    @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
+    def test_late_hold_and_off_beat_cut_use_presentation_times(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = os.path.join(tmp, "late.mp4")
+            # Leave a two-frame presentation interval at 5.92s. The last
+            # cut is at 6.12s, three frames late (only two by frame index).
+            subprocess.run(
+                [dc.FFMPEG, "-v", "error", "-nostdin", "-f", "lavfi",
+                 "-i", "testsrc2=s=180x320:r=25:d=8", "-vf",
+                 "negate=enable='between(n,50,99)+gte(n,153)',select='not(eq(n,149))'",
+                 "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", video], check=True)
+            card = decon_scorecard.score_video(video, manifest=_make_manifest([2.0] * 4),
+                                               note_times={"beats_s": [2.0, 4.0, 6.0]})
+            plan, seen = card["timing"]["planned"], card["timing"]["observed"]
+            self.assertEqual(plan["cuts_s"], [2.0, 4.0, 6.0])
+            self.assertEqual(plan["on_beat_2f"], 1.0)
+            self.assertEqual(seen["gaps_s"], [[5.92, 6.0]])
+            self.assertEqual(seen["frames"], 199)
+            self.assertEqual(seen["cuts_s"], [2.0, 4.0, 6.12])
+            self.assertEqual(card["metrics"]["on_beat_2f"], 0.667)
+            self.assertIn("cuts more than 2 frames from plan: 3", card["issues"])
+            self.assertIn("fewer observed cuts inside the two-frame beat window", card["issues"])
+            self.assertFalse(card["ready"])
 
 
 class TestTasteCalibrationAndCli(unittest.TestCase):

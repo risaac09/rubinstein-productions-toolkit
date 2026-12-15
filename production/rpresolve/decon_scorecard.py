@@ -18,6 +18,7 @@ Supports both rendered video files (`score_video`) and pre-render v2 manifests (
 import json
 import math
 import os
+import re
 import statistics
 from datetime import datetime, timezone
 
@@ -54,20 +55,70 @@ def _durs_from_manifest(manifest):
     return durs, fps, m
 
 
-def _durs_from_video(video, manifest=None):
-    if manifest is not None:
-        durs, fps, _ = _durs_from_manifest(manifest)
-        return durs, fps, "manifest"
+def _render_timing(video):
+    """Measure decoded frames, inter-frame gaps and likely hard cuts without a cut list."""
     info = dc.probe(video)
-    vs = next((s for s in info.get("streams") or () if s.get("codec_type") == "video"), None)
-    if not vs:
-        raise ValueError(f"{video} has no video stream")
-    num, _, den = str(vs.get("avg_frame_rate") or vs.get("r_frame_rate") or "25/1").partition("/")
-    fps = float(num) / float(den or 1) if float(den or 1) else 25.0
-    dur = float((info.get("format") or {}).get("duration") or 0.0)
-    # Use rhythm's scdet reader (stdlib ffmpeg pass)
-    durs, detected_fps = rhythm.from_render(video)
-    return durs, float(detected_fps or fps), "scdet"
+    stream = next((s for s in info.get("streams") or () if s.get("codec_type") == "video"), {})
+    fps = float(dc.rate(stream.get("r_frame_rate")) or dc.rate(stream.get("avg_frame_rate")) or 0)
+    duration = dc.duration(info, video)
+    if not fps or not duration:
+        raise ValueError("cannot determine video frame rate and duration")
+
+    # Read integer microsecond PTS before output resampling. A held frame must not
+    # disappear into an average rate or a synthetic constant-frame-rate decode.
+    scan = ("settb=AVTB,setpts=PTS-STARTPTS,scale=128:72,format=yuv420p,scdet,"
+            "metadata=mode=print:key=lavfi.scd.score:file=-")
+    proc = dc._run([dc.FFMPEG, "-v", "error", "-nostdin", "-xerror", "-i", dc._src(video),
+                    "-map", "0:v:0", "-vf", scan, "-f", "null", "-"], dc.READ_TIMEOUT_S)
+    if proc.returncode:
+        raise ValueError(f"could not measure rendered cuts: {proc.stderr.strip()[-200:]}")
+    cuts, gaps = [], []
+    lines = proc.stdout.splitlines()
+    if not lines or len(lines) % 2:
+        raise ValueError("incomplete frame metadata from ffmpeg")
+    prev = None
+    for i in range(0, len(lines), 2):
+        frame = re.match(r"frame:(\d+)\s+pts:(-?\d+)\s+", lines[i])
+        if not frame or int(frame[1]) != i // 2 or not lines[i + 1].startswith("lavfi.scd.score="):
+            raise ValueError("unreadable frame metadata from ffmpeg")
+        t = int(frame[2]) / 1_000_000
+        if prev is not None:
+            if t <= prev:
+                raise ValueError("non-increasing video timestamps")
+            if (t - prev) * fps > 1.5:
+                gaps.append([prev, t])
+            # A sensitive threshold on downscaled luma catches low-contrast edits.
+            # Treat disagreements as review flags, never as proof of a bad cut.
+            if float(lines[i + 1].split("=")[1]) >= 6.0:
+                cuts.append(t)
+        prev = t
+    if prev >= duration:
+        raise ValueError("video duration does not cover its decoded frames")
+    return {"cuts_s": cuts, "fps": fps, "frames": len(lines) // 2,
+            "duration_s": duration, "gaps_s": gaps}
+
+
+def _compare_timing(planned, observed):
+    issues = []
+    if not math.isclose(planned["fps"], observed["fps"], abs_tol=0.001):
+        issues.append(f"frame rate: planned {planned['fps']:g}, observed {observed['fps']:g}")
+    if planned["frames"] != observed["frames"]:
+        issues.append(f"frames: planned {planned['frames']}, observed {observed['frames']}")
+    # A fractional-frame plan can round either way when encoded.
+    if abs(planned["duration_s"] - observed["duration_s"]) * planned["fps"] > 0.5001:
+        issues.append(f"duration: planned {planned['duration_s']:.3f}s, observed {observed['duration_s']:.3f}s")
+    a, b = planned["cuts_s"], observed["cuts_s"]
+    if len(a) != len(b):
+        issues.append(f"cuts: planned {len(a)}, detected {len(b)}")
+    else:
+        late = [str(i) for i, (x, y) in enumerate(zip(a, b), 1)
+                if abs(y - x) * planned["fps"] > 2.0001]
+        if late:
+            issues.append("cuts more than 2 frames from plan: " + ", ".join(late))
+    if (planned["on_beat_2f"] is not None and observed["on_beat_2f"] is not None
+            and observed["on_beat_2f"] < planned["on_beat_2f"]):
+        issues.append("fewer observed cuts inside the two-frame beat window")
+    return issues
 
 
 def _row_map(qc_table):
@@ -341,15 +392,26 @@ def score_video(video, manifest=None, blueprint=None, note_times=None, hand_prof
         if _num(manifest_doc["music"].get("in")):
             music_in = float(manifest_doc["music"]["in"])
 
-    durs, fps, cuts_source = _durs_from_video(video, manifest=manifest_doc)
-    cut_times = rhythm.starts(durs)[1:] if len(durs) > 1 else None
-    qc_table = qc.run(video, dest=dest, shot_cut_times=cut_times)
+    plan = None
+    if manifest_doc is not None:
+        spans, rate, _ = _durs_from_manifest(manifest_doc)
+        music, _ = _score_musical(spans, rate, note_times, music_in)
+        plan = {"cuts_s": [round(t, 6) for t in rhythm.starts(spans)[1:]], "fps": rate,
+                "frames": round(sum(spans) * rate), "duration_s": round(sum(spans), 6),
+                "on_beat_2f": music["on_beat_2f"]}
+
+    observed = _render_timing(video)
+    edges = [0.0, *observed["cuts_s"], observed["duration_s"]]
+    durs = [end - start for start, end in zip(edges, edges[1:])]
+    qc_table = qc.run(video, dest=dest, shot_cut_times=observed["cuts_s"] or None)
     return _assemble_scorecard(
         target_name=os.path.basename(video),
         mode="video",
         durs=durs,
-        fps=fps,
-        cuts_source=cuts_source,
+        fps=observed["fps"],
+        cuts_source="scdet",
+        planned=plan,
+        observed=observed,
         qc_table=qc_table,
         blueprint=blueprint,
         note_times=note_times,
@@ -359,7 +421,7 @@ def score_video(video, manifest=None, blueprint=None, note_times=None, hand_prof
 
 
 def _assemble_scorecard(target_name, mode, durs, fps, cuts_source, qc_table, blueprint,
-                        note_times, hand_profile, music_in):
+                        note_times, hand_profile, music_in, planned=None, observed=None):
     c_hook, i_hook = _score_hook(durs, qc_table, blueprint)
     c_music, i_music = _score_musical(durs, fps, note_times, music_in=music_in)
     c_pace, i_pace = _score_pacing(durs, fps, blueprint)
@@ -368,7 +430,14 @@ def _assemble_scorecard(target_name, mode, durs, fps, cuts_source, qc_table, blu
 
     total = round(c_hook["score"] + c_music["score"] + c_pace["score"] + c_qc["score"] + c_taste["score"], 1)
     qc_fails = c_qc["fails"]
-    ready = qc_fails == 0 and total >= READY_FLOOR
+    timing_issues = []
+    if observed is not None:
+        observed["on_beat_2f"] = c_music["on_beat_2f"]
+        if observed["gaps_s"]:
+            timing_issues.append(f"video timestamp gaps: {len(observed['gaps_s'])}")
+        if planned is not None:
+            timing_issues.extend(_compare_timing(planned, observed))
+    ready = not timing_issues and qc_fails == 0 and total >= READY_FLOOR
     grade = "ready" if ready else ("tweak" if qc_fails == 0 and total >= TWEAK_FLOOR else "rebuild")
     st = rhythm.stats(durs, fps) if durs else {"shots": 0, "total": 0.0, "median": 0.0, "cv": 0.0}
     lufs, tp = _extract_audio_metrics(qc_table)
@@ -405,7 +474,8 @@ def _assemble_scorecard(target_name, mode, durs, fps, cuts_source, qc_table, blu
             "qc_warn": c_qc["warns"],
             "qc_fail": c_qc["fails"],
         },
-        "issues": i_qc + i_hook + i_music + i_pace + i_taste,
+        "timing": {"planned": planned, "observed": observed, "issues": timing_issues},
+        "issues": timing_issues + i_qc + i_hook + i_music + i_pace + i_taste,
     }
 
 
@@ -423,6 +493,14 @@ def summary(card):
         + (f", {m['lufs']} LUFS / {m['true_peak_dbtp']} dBTP" if m["lufs"] is not None else "")
         + (f", on-note {m['on_beat_2f']:.0%} ({m['lift_2f']:+.0%} vs chance)" if m["on_beat_2f"] is not None else ""),
     ]
+    for label in ("planned", "observed"):
+        row = card.get("timing", {}).get(label)
+        if row:
+            lines.append(f"  {label}: {len(row['cuts_s'])} cuts, {row['frames']} frames, "
+                         f"{row['fps']:.3f} fps, {row['duration_s']:.3f}s"
+                         + (f", on-note {row['on_beat_2f']:.0%}" if row["on_beat_2f"] is not None else ""))
+    if card["mode"] == "video":
+        lines.append("  Review detected cuts, title presence, colour and subject visibility by eye.")
     if card["issues"]:
         lines.append("  issues: " + "; ".join(card["issues"][:5]))
     return "\n".join(lines)
