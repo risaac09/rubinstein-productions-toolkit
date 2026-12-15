@@ -354,7 +354,10 @@ ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "D
                    "rpresolve/snapshot.py": (("project",), {"SaveProject", "ExportProject"}),
                    # create_captions removes the [BLANK_AUDIO] blocks its own run made (Isaac,
                    # 2026-12-12); it refuses a timeline that already has subtitle items.
-                   "rpresolve/workflows.py": (("_drop_blank_captions",), {"DeleteClips"})}
+                   "rpresolve/workflows.py": (("_drop_blank_captions",), {"DeleteClips"}),
+                   # create_project (personal/scratch mode only) is restricted
+                   # to personal_mode=True + explicit confirm_switch_from + non-existing project name.
+                   "rpresolve/resolve21.py": (("create_project",), {"CreateProject"})}
 
 
 def allowed_lines(path, funcs):

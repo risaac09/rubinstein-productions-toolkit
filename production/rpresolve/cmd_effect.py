@@ -37,6 +37,7 @@ WIRING = {
     "cross-dissolve-short": {"in": [("Merge1", "Foreground")], "out": "Merge1"},
     "dip-to-black": {"in": [("BrightnessContrast1", "Input")], "out": "BrightnessContrast1"},
     "exposure-flash": {"in": [("ColorCorrector1", "Input")], "out": "ColorCorrector1"},
+    "letterbox-close": {"in": [("Merge1", "Foreground")], "out": "Merge1"},
     # The subject goes over the text through the matte: MediaIn1 is the background of
     # the text merge and the foreground of the matted merge.
     "person-matte-text": {"in": [("Merge1", "Background"), ("Merge2", "Foreground")],
@@ -45,6 +46,8 @@ WIRING = {
     "retime": {"in": [("TimeStretcher1", "Input")], "out": "TimeStretcher1"},
     "scale-window": {"in": [("Transform1", "Input")], "out": "Transform1"},
     "text-word": {"in": [("Merge1", "Background")], "out": "Merge1"},
+    "whip-slide": {"in": [("Transform1", "Input")], "out": "DirectionalBlur1"},
+    "white-matte-flash": {"in": [("Merge1", "Background")], "out": "Merge1"},
     "zoom-push": {"in": [("Transform1", "Input")], "out": "Transform1"},
 }
 
@@ -55,11 +58,18 @@ END_ANCHORED = {"dip-to-black"}
 # The params apply_effect takes, per macro (fusion-macros.md). Anything else is refused.
 PARAMS = {
     "exposure-flash": {"gain"},
+    "letterbox-close": {"direction", "height"},
     "person-matte-text": {"text", "size"},
     "reframe-pan": {"pan_from", "pan_to", "pan_base", "fade_out"},
     "retime": {"speed", "speed_to"},
     "text-word": {"text", "size", "centre", "out"},
+    "whip-slide": {"direction"},
+    "white-matte-flash": {"opacity", "strip"},
     "zoom-push": {"centre"},
+}
+DIRECTIONS = {
+    "letterbox-close": ("close", "open"),
+    "whip-slide": ("left", "right"),
 }
 REQUIRED = {"reframe-pan": ("pan_from", "pan_to"), "retime": ("speed",)}
 # Macros whose keys depend on the item's length in source frames (Fusion comp time on an
@@ -280,6 +290,8 @@ def validate_params(effect, params):
     for k, v in params.items():
         if k == "text":
             ok = isinstance(v, str) and v.strip() != "" and len(v) <= 80
+        elif k == "direction":
+            ok = isinstance(v, str) and v in DIRECTIONS.get(effect, ())
         else:
             ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
             if ok and k in ("speed", "speed_to", "size"):
@@ -290,15 +302,19 @@ def validate_params(effect, params):
                 ok = 0 <= v <= 5  # seconds
             elif ok and k == "out":
                 ok = 0 < v <= 600  # seconds from the item's start
+            elif ok and k in ("opacity", "strip"):
+                ok = 0 < v <= 1
             elif ok:
-                ok = 0 <= v <= 1  # centre, pan_*: a fraction of the frame
+                ok = 0 <= v <= 1  # centre, pan_*, height: a fraction of the frame
         if not ok:
             raise Refused(f"param {k} is {v!r}: " + (
                 "a word of 1 to 80 characters" if k == "text" else
+                f"one of {', '.join(DIRECTIONS.get(effect, ()))}" if k == "direction" else
                 "a number above 0" if k in ("speed", "speed_to", "size") else
                 "a number from 1 to 20" if k == "gain" else
                 "seconds, from 0 to 5" if k == "fade_out" else
                 "seconds after the item's start, above 0 and at most 600" if k == "out" else
+                "a number above 0 and at most 1" if k in ("opacity", "strip") else
                 "a number from 0 to 1"))
     return dict(params)
 
@@ -348,6 +364,42 @@ def apply_params(parsed, effect, params, n, fade_frames=0, out_frames=0):
             first["RH"][2] = g  # the handle stays level with its key, as in the .setting
         checks.append({"param": "gain", "tool": "ColorCorrector1MasterRGBGain", "frame": 0,
                        "want": g})
+    if effect == "letterbox-close" and ("direction" in params or "height" in params):
+        h = params.get("height", 0.75)
+        d = params.get("direction", "close")
+        v0, v1 = (1.0, h) if d == "close" else (h, 1.0)
+        kf = tools["Rectangle1Height"]["KeyFrames"]
+        frames = sorted(f for f in kf if isinstance(f, int))
+        f0, f1 = frames[0], frames[-1]
+        kf[f0][1] = v0
+        if isinstance(kf[f0].get("RH"), dict):
+            kf[f0]["RH"][2] = v0
+        kf[f1][1] = v1
+        if isinstance(kf[f1].get("LH"), dict):
+            kf[f1]["LH"][2] = v1
+        checks.append({"param": "direction" if "direction" in params else "height",
+                       "tool": "Rectangle1Height", "frame": f0, "want": v0})
+        checks.append({"param": "height" if "height" in params else "direction",
+                       "tool": "Rectangle1Height", "frame": f1, "want": v1})
+    if effect == "whip-slide" and "direction" in params:
+        x0 = 1.35 if params["direction"] == "left" else -0.35
+        kf = tools["XYPath1X"]["KeyFrames"]
+        f0 = min(f for f in kf if isinstance(f, int))
+        kf[f0][1] = x0
+        if isinstance(kf[f0].get("RH"), dict):
+            kf[f0]["RH"][2] = x0
+        checks.append({"param": "direction", "tool": "XYPath1X", "frame": f0, "want": x0})
+    if effect == "white-matte-flash":
+        if "opacity" in params:
+            op = params["opacity"]
+            kf = tools["Merge1Blend"]["KeyFrames"]
+            f0 = min(f for f in kf if isinstance(f, int))
+            kf[f0][1] = op
+            if isinstance(kf[f0].get("RH"), dict):
+                kf[f0]["RH"][2] = op
+            checks.append({"param": "opacity", "tool": "Merge1Blend", "frame": f0, "want": op})
+        if "strip" in params:
+            put("Rectangle1", "Height", params["strip"], "strip")
     if effect == "retime":
         s0 = params["speed"]
         s1 = params.get("speed_to", s0)

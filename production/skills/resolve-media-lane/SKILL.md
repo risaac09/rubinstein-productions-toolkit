@@ -48,9 +48,9 @@ Call `resolve_status` first; Resolve is edited live by a person, so never assume
 
 Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items`, `media_pool`, `render_queue_status`.
 
-Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `balance`, `notes`, `shotlist`, `watch`.
+Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `balance`, `notes`, `shotlist`, `watch`, `music`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`, `save_powergrade`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `export_frame`, `save_powergrade`, `smart_reframe`, `normalize_audio`, `create_project`, `quick_export_review`.
 
 Which to reach for:
 
@@ -67,9 +67,9 @@ Which to reach for:
 ## Safety rules (the server enforces them; do not argue with them)
 
 1. **Dry run, then `plan_sha`.** Every write defaults to a dry run. Show the plan, then run for real with the `plan_sha` it returned. A changed plan is refused.
-2. **Name the project.** `project` must match the open project exactly, so switching projects mid-run stops the write.
+2. **Name the project.** For personal project creation, name the new project and confirm the current project before switching. For other writes, `project` must match the open project exactly, so switching projects mid-run stops the write.
 3. **Warn, snapshot, then write.** A write that reaches past what these tools made (a timeline not ending ` [auto]`, a project that is not fresh, a clip's other description or pixel aspect ratio, an online clip with `relink`'s `online`) is not refused for that alone: its dry run starts the summary with `WARNING`, so show those lines to the person before the real run. The real run duplicates the timeline as `<name> [snapshot <date time>]`, or exports the project as a `.drp`, before it writes, and writes nothing when the snapshot fails. `resolve-mcp.md` has the details.
-4. **Renders are queued, never started.** A person starts them. A timeline that is not `[auto]` is queued with a warning.
+4. **A person starts delivery renders.** In personal mode only, `quick_export_review` can render a local review file from a timeline ending in ` [auto]`. A timeline that is not `[auto]` is queued with a warning.
 5. **Outputs never go inside a git repository.** Most tools here refuse such a folder (`media-lane-quickstart.md`, "The lane in one page", lists which); give every one an output path outside any clone.
 6. **Tool results stay private.** They name media, people and transcripts. Never paste them into a commit, a pull request, an issue or anything public.
 7. **Numbers are not taste.** No tool here is an ear or eye check; hand those decisions to `media-review-loop.md`.

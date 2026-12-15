@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -1493,6 +1493,71 @@ def retag_input_space(args, ctx):
     return r
 
 
+def smart_reframe(args, ctx):
+    _require_sha(args)
+
+    def run():
+        return resolve21.smart_reframe(
+            ctx.session.get(), args["project"], args["timeline"],
+            track=args["track"], items=args.get("items"), max_items=args.get("max_items"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            expect_sha=args.get("plan_sha"), check_cancel=ctx.check_cancel)
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("smart_reframe", args, run, ctx)
+
+
+def normalize_audio(args, ctx):
+    _require_sha(args)
+
+    def run():
+        return resolve21.normalize_audio(
+            ctx.session.get(), args["project"], args["timeline"],
+            track=args["track"], items=args.get("items"),
+            normalization_mode=args["normalization_mode"],
+            target_level=args["target_level"],
+            set_level_mode=args["set_level_mode"],
+            true_peak=args["true_peak"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            expect_sha=args.get("plan_sha"), check_cancel=ctx.check_cancel)
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("normalize_audio", args, run, ctx)
+
+
+def quick_export_review(args, ctx):
+    _require_sha(args)
+
+    def run():
+        return resolve21.quick_export_review(
+            ctx.session.get(), args["project"], args["timeline"],
+            target_dir=args["target_dir"], custom_name=args["custom_name"],
+            preset=args["preset"], personal_mode=args["personal_mode"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            expect_sha=args.get("plan_sha"), check_cancel=ctx.check_cancel)
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("quick_export_review", args, run, ctx)
+
+
+def create_project(args, ctx):
+    _require_sha(args)
+
+    def run():
+        return resolve21.create_project(
+            ctx.session.get(), args["project"],
+            confirm_switch_from=args.get("confirm_switch_from"),
+            color_preset=args.get("color_preset"),
+            settings_preset=args.get("settings_preset"),
+            fps=args.get("fps"),
+            personal_mode=args["personal_mode"],
+            dry_run=args["dry_run"],
+            expect_sha=args.get("plan_sha"), check_cancel=ctx.check_cancel)
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("create_project", args, run, ctx)
+
+
 # ---------------------------------------------------------------------------
 # registration
 # ---------------------------------------------------------------------------
@@ -1806,7 +1871,11 @@ def register(registry):
                 "pan_to": {"type": "number", "minimum": 0, "maximum": 1},
                 "pan_base": {"type": "number", "minimum": 0, "maximum": 1},
                 "fade_out": {"type": "number", "minimum": 0, "maximum": 5},
-                "out": {"type": "number", "exclusiveMinimum": 0, "maximum": 600}},
+                "out": {"type": "number", "exclusiveMinimum": 0, "maximum": 600},
+                "direction": {"type": "string", "enum": ["left", "right", "close", "open"]},
+                "height": {"type": "number", "minimum": 0, "maximum": 1},
+                "opacity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                "strip": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}},
                 "description": "Macro settings: text, size (text-word, person-matte-text); "
                                "centre, 0 to 1 across the frame (zoom-push, text-word); gain, 1 to 20, default 2 "
                                "(exposure-flash); speed "
@@ -1815,7 +1884,9 @@ def register(registry):
                                "seconds, 0 to 5 (reframe-pan: the picture also fades to "
                                "black over the item's last fade_out seconds); optional out, "
                                "seconds after the item's start (text-word: the word fades off "
-                               "over 3 frames ending there)."},
+                               "over 3 frames ending there); direction ('close' or 'open') and "
+                               "height, 0 to 1 (letterbox-close); direction ('left' or 'right') "
+                               "(whip-slide); opacity and strip, above 0 to 1 (white-matte-flash)."},
             **DRY_RUN},
          "required": ["project", "timeline", "effect"], "additionalProperties": False},
         apply_effect, title="Apply a Fusion effect", annotations=WRITE))
@@ -2568,3 +2639,96 @@ def register(registry):
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
         retag_input_space, title="Retag pool clips' input colour space", annotations=WRITE))
+    registry.add(Tool(
+        "smart_reframe",
+        "Run DaVinci Resolve 21.1+ TimelineItem.SmartReframe() on video items of a timeline "
+        "to dynamically track and reposition subjects within the timeline's aspect ratio "
+        "(e.g. a 9:16 copy). On a non-[auto] timeline, warns and duplicates a snapshot first. "
+        "Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "Timeline name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "Video track index (default 1)."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "1-based video item indexes on the track (default all)."},
+            "max_items": {"type": "integer", "minimum": 1, "maxItems": 500,
+                          "description": "Cap to the first N items for a sample pass."},
+            **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        smart_reframe, title="Smart Reframe timeline items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "normalize_audio",
+        "Run DaVinci Resolve 21.1+ Timeline.NormalizeAudioLevel() on audio items of a track "
+        "and read back levels via AnalyzeAudioLevels when available. On a non-[auto] timeline, "
+        "warns and duplicates a snapshot first. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "Timeline name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1,
+                      "description": "Audio track index (default 1)."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "1-based audio item indexes on the track (default all)."},
+            "normalization_mode": {"type": "string", "default": "ITU-R BS.1770-4",
+                                   "description": "Resolve loudness standard (e.g. 'ITU-R BS.1770-4')."},
+            "target_level": {"type": "number", "minimum": -60, "maximum": 0, "default": -14.0,
+                             "description": "Target integrated loudness in LUFS (default -14.0)."},
+            "set_level_mode": {"type": "string", "enum": ["relative", "independent"],
+                               "default": "relative",
+                               "description": "Keep relative clip balance or normalize each item independently."},
+            "true_peak": {"type": "number", "minimum": -12, "maximum": 0, "default": -1.5,
+                          "description": "True peak limit in dBTP (default -1.5)."},
+            **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        normalize_audio, title="Normalize timeline audio levels", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "quick_export_review",
+        "Personal/scratch mode only: render an [auto] timeline via Resolve 21.1+ "
+        "Project.RenderWithQuickExport() into a local folder outside any git tree. Strictly "
+        "refused unless personal_mode is true, the timeline ends with ' [auto]', no render is "
+        "running, and the output file does not already exist. Client deliverables still use "
+        "queue_render and a human render start. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "Must end with ' [auto]'."},
+            "target_dir": {"type": "string", "minLength": 1,
+                           "description": "Existing absolute folder outside git and iCloud."},
+            "custom_name": {"type": "string", "minLength": 1,
+                            "description": "Output filename stem (never overwrites existing files)."},
+            "preset": {"type": "string", "minLength": 1, "default": "H.264 Master",
+                       "enum": list(resolve21.LOCAL_REVIEW_PRESETS),
+                       "description": "Local Quick Export preset installed in Resolve."},
+            "personal_mode": {"type": "boolean", "default": False,
+                              "description": "Must be explicitly true (personal/scratch projects only)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "target_dir", "custom_name"], "additionalProperties": False},
+        quick_export_review, title="Quick export a personal review cut", annotations=WRITE))
+    registry.add(Tool(
+        "create_project",
+        "Personal/scratch mode only: create a fresh Resolve project and apply colour management "
+        "(default preset managed-dwg) and optional Project Settings preset / frame rate, reading "
+        "every setting back. Strictly refused unless personal_mode is true, the project name does "
+        "not already exist, and confirm_switch_from matches the currently open project's exact name. "
+        "Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            "project": {"type": "string", "minLength": 1,
+                        "description": "Name of the new personal project to create."},
+            "confirm_switch_from": {"type": "string",
+                                    "description": "Exact name of the currently open project (required when a project is open)."},
+            "color_preset": {"type": "string", "enum": ["managed", "managed-dwg"],
+                             "default": "managed-dwg",
+                             "description": "Colour management preset to apply and verify."},
+            "settings_preset": {"type": "string",
+                                "description": "Optional Resolve Project Settings preset name to load first."},
+            "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?$",
+                    "description": "Optional project timelineFrameRate (e.g. '24', '23.976', '25', '30')."},
+            "personal_mode": {"type": "boolean", "default": False,
+                              "description": "Must be explicitly true (personal/scratch projects only)."},
+            **DRY_RUN},
+         "required": ["project"], "additionalProperties": False},
+        create_project, title="Create a personal Resolve project", annotations=WRITE))

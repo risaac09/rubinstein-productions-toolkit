@@ -22,12 +22,12 @@
 
 | Setting | Value | Who sets it |
 |---|---|---|
-| Color science | DaVinci YRGB Color Managed v2 (`davinciYRGBColorManagedv2`) | `set_color_management` on a fresh project, or by hand |
-| Timeline colour space | DaVinci WG/Intermediate | By hand, in Project Settings, Color Management |
-| Output colour space | Rec.709 Gamma 2.4 | By hand, same place |
-| Tone mapping, gamut mapping | None | By hand, same place |
+| Color science | DaVinci YRGB Color Managed v2 (`davinciYRGBColorManagedv2`) | `set_color_management` (`managed` or `managed-dwg`), or by hand |
+| Timeline colour space | DaVinci WG/Intermediate | `set_color_management` (`managed-dwg`), or by hand |
+| Output colour space | Rec.709 Gamma 2.4 | `set_color_management` (`managed-dwg`), or by hand |
+| Tone mapping, gamut mapping | None | By hand, in Project Settings, Color Management |
 
-A fresh colour-managed project starts with its timeline and output both at Rec.709 (Scene), so the last three rows are a hand step after `set_color_management`, which sets the first row only. Its preset gains a key only after that key has been set through the API on a live Resolve (see `rpresolve/colormgmt.py`), and the timeline and output keys have not been. Tone mapping stays off because the looks already compress the picture once.
+A fresh colour-managed project starts with its timeline and output both at Rec.709 (Scene); `set_color_management` with preset `managed-dwg` writes all three colour keys (`colorScienceMode`, `colorSpaceTimeline`, `colorSpaceOutput`) and reads each back (see `rpresolve/colormgmt.py`). Tone mapping stays off because the looks already compress the picture once.
 
 ### Per camera
 
@@ -252,7 +252,7 @@ paths, so `--out` is refused inside this repository.
 ### MCP server
 
 [`resolve_mcp.py`](resolve-mcp.md) serves the same library to Claude Code
-as 62 tools: reads of the open project, the offline checks (detect,
+as 67 tools: reads of the open project, the offline checks (detect,
 survey, measure, endcheck, selects, reframe_plan, deliver_check,
 sync_measure, trim_review, shoot_table, qc, pipeline_proof,
 deliver_manifest, perceive, audio_report, overlay_check, ograf_template_check, edit_methods, notes, shotlist, watch, sheets), the card record (card_show, card_check, card_set), the offline caption conversion and loudness fix (deliver_captions, deliver_fix_loudness), and

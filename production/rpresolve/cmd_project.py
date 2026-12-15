@@ -5,10 +5,11 @@ project: start a project from a camera card, resumable (production/project-start
                                   copy and verify (a card volume), record the project, identify,
                                   list open questions, index, contact sheets, then the Resolve colour
                                   step; stops at the first step that needs a person; run it again to resume
-    project answer SLUG [--squeeze F [--clip ID]... [--replace]] [--resolved] [--apply]
-                                  record a squeeze answer through `card set` (a clip that holds one
-                                  is refused without --replace), or that a person made the Resolve
-                                  project and set its colour
+    project answer SLUG --squeeze F [--clip ID]... [--replace] [--apply]
+                                  record a squeeze answer through `card set`
+    project answer SLUG [--resolved] [--resolve-project NAME [--resolve-project-id ID]] [--replace] [--apply]
+                                  pin the project by name offline, or capture the open name and id
+                                  with --resolved, which also confirms the colour setup
     project answer SLUG --profile P [--clip ID]... [--replace] [--apply]
                                   record the colour mode (Normal, D-Log M, HLG) of the clips detect
                                   sent to review, through `card set`; a clip detect pinned from its
@@ -41,7 +42,8 @@ State is <work root>/<slug>/project.json. Paths come from the JSON file named by
 $RP_PIPELINE_CONFIG (landing_root, work_root, indexer, offsite_remote, sheets_root;
 project.example.json); each can be given on the command line instead. Every step that writes is
 a dry run until --apply. A card inside <work root>/X/ belongs to project X; a different --project
-is refused unless --new-project. Progress goes to stderr. Only build connects to Resolve (the open project is pinned by name by each tool). Exit 0 done, 2 stopped for a person, 1 refused.
+is refused unless --new-project. Progress goes to stderr. Build checks the saved Resolve target.
+Exit 0 done (including a status report that says no), 2 stopped for a person, 1 refused.
 """
 
 import sys
@@ -50,7 +52,7 @@ from rpresolve import cli
 from rpresolve import project as rpproject
 
 NAME = "project"
-HELP = "Offline: start a project from a camera card, resumable; answer its questions; status"
+HELP = "Start a project from a camera card, resume, answer questions, check status or build in Resolve"
 
 
 def add_arguments(p):
@@ -63,9 +65,12 @@ def add_arguments(p):
     p.add_argument("--apply", action="store_true", help="write; without it the steps that write only say what they would do")
     p.add_argument("--squeeze", type=float, metavar="FACTOR", help="answer: the squeeze factor; 1 is spherical")
     p.add_argument("--clip", action="append", metavar="ID", help="answer: only this clip (repeatable)")
-    p.add_argument("--resolved", action="store_true", help="answer: a person created the Resolve project and set its colour")
+    p.add_argument("--resolved", action="store_true", help="answer: confirm colour setup and pin the open project unless named")
+    p.add_argument("--resolve-project", metavar="NAME", help="answer: pin the Resolve project by name offline")
+    p.add_argument("--resolve-project-id", metavar="ID", help="answer: also pin the unique id of --resolve-project")
     p.add_argument("--shape", metavar="WxH", help="answer: the delivery shape, such as 3840x1608")
-    p.add_argument("--look", metavar="LUT", help="answer: the look, a LUT path as apply_grade takes it")
+    p.add_argument("--look", metavar="GRADE", help="answer: PowerGrade .drx (grade of record), LUT .cube, or 'none'")
+    p.add_argument("--powergrade", metavar="DRX", help="answer: alias for --look with a PowerGrade .drx file")
     p.add_argument("--destination", metavar="KEY", help="answer: the delivery destination key")
     p.add_argument("--name-part", action="append", metavar="K=V",
                    help="answer: a naming field of the destination (client, slug, show, episode, guest, index); repeatable")
@@ -75,7 +80,7 @@ def add_arguments(p):
     p.add_argument("--clear-music", action="store_true", help="answer: forget the recorded music pick")
     p.add_argument("--profile", choices=rpproject.rpcard.PROFILES,
                    help="answer: the colour mode of the clips detect sent to review")
-    p.add_argument("--replace", action="store_true", help="answer: --squeeze or --profile may replace a clip's answer")
+    p.add_argument("--replace", action="store_true", help="answer: replace an existing squeeze, profile or Resolve pin")
     p.add_argument("--piece", help="answer, build: the piece (a slug) whose own answers lie over the project's")
     p.add_argument("--pick", metavar="MANIFEST", help="answer: the picked manifest")
     p.add_argument("--ledger", metavar="DRAFTS", help="answer: with --pick, the draft farm's drafts.json for it")
@@ -83,6 +88,8 @@ def add_arguments(p):
     p.add_argument("--exclude", metavar="LIST", help="answer: with --pick, the exclude list (JSON with takes)")
     p.add_argument("--manifest", help="build: the manifest (default the recorded pick)")
     p.add_argument("--name", help="build: the new timeline's name (default the slug; ' [auto]' is added)")
+    p.add_argument("--vertical-dest", metavar="KEY", help="build: also build and queue a 9:16 companion for this destination")
+    p.add_argument("--vertical-crops", metavar="CROPS", help="build: reviewed crops.json for vertical_apply on the 9:16 companion")
     p.add_argument("--config", help="the pipeline config (default $RP_PIPELINE_CONFIG)")
     p.add_argument("--landing", help="where a copied card lands")
     p.add_argument("--work-root", help="where project folders live")
@@ -93,6 +100,8 @@ def add_arguments(p):
 
 def run(args):
     try:
+        if args.action != "answer" and (args.resolved or args.resolve_project is not None or args.resolve_project_id is not None):
+            raise rpproject.ProjectError("pin the Resolve target with project answer SLUG --resolve-project NAME --apply")
         cfg = rpproject.load_config(args.config, {"landing_root": args.landing, "work_root": args.work_root,
                                                    "sheets_root": args.sheets_root, "indexer": args.indexer,
                                                    "offsite_remote": args.remote})
@@ -101,14 +110,18 @@ def run(args):
                                    say=lambda m: print(m, flush=True), new_project=args.new_project)
         if args.action == "answer":
             return rpproject.answer(cfg, args.target, args.apply, args.squeeze, args.clip or (), args.resolved,
-                                    shape=args.shape, look=args.look, destination=args.destination,
+                                    shape=args.shape, look=args.powergrade or args.look, destination=args.destination,
                                     name_parts=args.name_part or (),
                                     music=(args.music_key, args.music_pick, args.music_in) if args.music_key or args.music_pick else None,
                                     pick=(args.pick, args.ledger, args.exclude, args.draft)
                                     if args.pick or args.ledger or args.exclude or args.draft else None,
                                     piece=args.piece, replace=args.replace, clear_music=args.clear_music,
-                                    profile=args.profile)
+                                    profile=args.profile, resolve_project=args.resolve_project,
+                                    resolve_project_id=args.resolve_project_id)
         if args.action == "build":
+            if args.vertical_dest or args.vertical_crops:
+                return rpproject.build_dual(cfg, args.target, args.manifest, args.name, args.apply, piece=args.piece,
+                                            vertical_destination=args.vertical_dest, vertical_crops=args.vertical_crops)
             return rpproject.build(cfg, args.target, args.manifest, args.name, args.apply, piece=args.piece)
         return rpproject.status(cfg, args.target)
     except (rpproject.ProjectError, rpproject.rpcard.CardError) as e:

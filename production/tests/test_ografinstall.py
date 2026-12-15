@@ -123,6 +123,18 @@ class TestOgrafInstall(unittest.TestCase):
         self.assertEqual({x["status"] for x in r["rows"]}, {"missing"})
         self.assertIn("missing", r["summary"])
 
+    def test_repo_discovery_finds_all_shipped_templates(self):
+        r = ografinstall.check(installed_root=self.inst, started_at=lambda: None)
+        found = sorted({row["template"] for row in r["rows"]})
+        self.assertEqual(found, ["beat-word", "gap-reveal", "hook-card", "say-why-lower-third"])
+        for tid in found:
+            files = sorted(row["file"] for row in r["rows"] if row["template"] == tid)
+            self.assertEqual(files, [f"{tid}.js", f"{tid}.ograf.json"])
+            for row in r["rows"]:
+                if row["template"] == tid:
+                    self.assertEqual(len(row["repo_sha256"]), 64)
+                    self.assertEqual(row["status"], "missing")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -281,3 +281,42 @@ def test_held_and_wordless_beats_render_and_make_a_manifest(tmp_path):
     cmd_assemble = pytest.importorskip("rpresolve.cmd_assemble")
     plan = cmd_assemble.plan(doc)
     assert m["validated"] and [s["continues"] for s in plan["spans"]] == [False, True, False]
+
+
+def test_align_windows_splits_on_exact_word_boundaries_despite_midline_pause():
+    words = [
+        {"word": "Snow", "start": 0.2, "end": 0.5},
+        {"word": "fell", "start": 1.4, "end": 1.7},  # 0.9s dramatic pause inside line 1
+        {"word": "quietly.", "start": 1.8, "end": 2.2},
+        {"word": "Morning", "start": 2.8, "end": 3.2},
+        {"word": "light.", "start": 3.3, "end": 3.7},
+    ]
+    spans = N.align_windows(["Snow fell quietly.", "Morning light."], words, 4.5)
+    assert spans == [(0.0, 2.5), (2.5, 4.5)]
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg")
+def test_narrate_16x9_render_and_overlay_manifest(tmp_path):
+    for name, src in (("a.mp4", "testsrc=n=0"), ("b.mp4", "color=c=black")):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"{src}:s=640x360:r=25:d=8",
+                        "-pix_fmt", "yuv420p", str(tmp_path / name)], check=True)
+    piece = tmp_path / "winter"
+    piece.mkdir()
+    beats = N.parse_lines("First winter line. | wide\nSecond line. | close\n")
+    beats[0]["candidates"], beats[0]["pick"] = [{"shot": 1, "relpath": "a.mp4", "t": 4.0, "duration": 8.0, "thumb": None, "x": 0.3}], 0
+    beats[1]["candidates"], beats[1]["pick"] = [{"shot": 2, "relpath": "b.mp4", "t": 4.0, "duration": 8.0, "thumb": None, "x": 0.7}], 0
+    (piece / "picks.json").write_text(json.dumps(beats))
+    where = lambda rel: [str(tmp_path / rel)]
+    r16 = N.render(str(piece), tag="1", resolve=where, aspect="16x9")
+    assert os.path.basename(r16["file"]) == "winter_draft1_16x9.mp4"
+    assert r16["size"] == [1920, 1080]
+    assert Image.open(piece / "check-draft1.jpg").size == (960, 270)
+    m16 = N.manifest(str(piece), resolve=where, aspect="16x9", overlays=True)
+    assert os.path.basename(m16["file"]) == "manifest-16x9.json"
+    assert m16["overlays"] == 2
+    doc16 = json.loads((piece / "manifest-16x9.json").read_text())
+    assert len(doc16["overlays"]) == 2 and all(os.path.isfile(o["path"]) for o in doc16["overlays"])
+    m9 = N.manifest(str(piece), resolve=where, aspect="9x16", overlays=True)
+    assert m9["crops"] and os.path.isfile(m9["crops"])
+    crops = json.loads(open(m9["crops"]).read())
+    assert [it["cx"] for it in crops["items"]] == [0.3, 0.7]

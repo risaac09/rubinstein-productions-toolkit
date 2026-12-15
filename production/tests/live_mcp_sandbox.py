@@ -33,9 +33,8 @@ the camera file --sync imported (ingest already tagged its own clips). With
 --method-manifest, --reframe-plan and --crops are for the timeline
 assemble_timeline builds (vertical_apply copies it first, before
 reframe_apply moves its items); without it, for the copy of --timeline.
-set_color_management never runs for real: it needs a fresh, empty project,
-no tool makes one (a person does), and the sandbox holds work, so only its
-dry run is checked.
+The tools in NEVER get dry runs only. The harness keeps the current project
+open and avoids rendering or analyzing its contents for a new mix or crop.
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -96,8 +95,11 @@ EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "
              "cdl_apply", "copy_grade", "color_versions", "export_frame", "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
-NEVER = {"set_color_management": "it needs a fresh, empty project and no tool makes one (a person "
-         "does); the sandbox holds work, so only its dry run is checked"}
+NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
+         "normalize_audio": "this check only plans normalization on the copy, which can be silent",
+         "smart_reframe": "this check only plans reframing and does not start asynchronous analysis",
+         "create_project": "personal-mode project creation switches away from the sandbox; dry run only here",
+         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness"}
 
 
 def cases(a):
@@ -565,6 +567,17 @@ def main():
                                 manifest=a.manifest, words=words, audio=False)
                 check(not err and r["results"] and all(x["ok"] for x in r["results"]),
                       "trim_review_markers added each marker to the cut and read it back")
+        err, r = c.tool("smart_reframe", **P, timeline=dup_name, max_items=1, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "smart_reframe dry run planned on the copy")
+        err, r = c.tool("normalize_audio", **P, timeline=dup_name, dry_run=True)
+        silent = err and "audio track 1" in r.get("summary", "") and "has no items" in r.get("summary", "")
+        check((not err and bool(r.get("plan_sha"))) or silent, "normalize_audio planned or the copy is silent")
+        err, r = c.tool("quick_export_review", **P, timeline=dup_name, target_dir=tmp,
+                        custom_name=f"quick_{stamp}", personal_mode=True, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "quick_export_review personal-mode dry run planned")
+        err, r = c.tool("create_project", project=f"MCP live personal {stamp}",
+                        confirm_switch_from=a.project, personal_mode=True, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "create_project personal-mode dry run planned")
     finally:
         code = c.close()
         shutil.rmtree(tmp, ignore_errors=True)

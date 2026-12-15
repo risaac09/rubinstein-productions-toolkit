@@ -51,7 +51,11 @@ def add_arguments(p):
     r.add_argument("--title-min-h", type=float, default=0.0,
                    help="with --titles: ignore text shorter than this share of the frame height")
     r.add_argument("--title-drop-ui", action="store_true",
-                   help="with --titles: ignore text off the frame's centre (a screen recording's interface text)")
+                   help="with --titles: ignore interface text (off-centre chrome, outside viewport, or portrait HUD)")
+    r.add_argument("--title-viewport", metavar="X,Y,W,H",
+                   help="with --titles: active preview box (normalized 0..1 or pixels); text outside it is marked ui")
+    r.add_argument("--title-hud-mask", action="store_true",
+                   help="with --titles: mask portrait TikTok/Reels platform HUD zones as ui")
     r.add_argument("--effects", action="store_true",
                    help="also put flashes, freeze frames and speed ramps on the slots (one more decode)")
     r.add_argument("--screen", action="store_true",
@@ -83,7 +87,11 @@ def add_arguments(p):
     c.add_argument("--sheet", help="side-by-side PNG of the matched shots, outside any git tree")
     c.add_argument("--titles", action="store_true", help="also score title timing (macOS Vision)")
     c.add_argument("--title-drop-ui", action="store_true",
-                   help="with --titles: ignore text off the frame's centre in both videos")
+                   help="with --titles: ignore interface text in both videos")
+    c.add_argument("--title-viewport", metavar="X,Y,W,H",
+                   help="with --titles: active preview box (normalized 0..1 or pixels) for the reference")
+    c.add_argument("--title-hud-mask", action="store_true",
+                   help="with --titles: mask portrait TikTok/Reels platform HUD zones as ui")
     c.add_argument("--motion", action="store_true",
                    help="with --key: also count motion steps (a punch-in, pan or scale change inside one take, "
                    "rpresolve/decon_motion.py) as found")
@@ -94,6 +102,57 @@ def add_arguments(p):
     c.add_argument("--screen", action="store_true",
                    help="with --key: the reference is a screen recording, so its steps with no cut count as found too")
     _shots_flags(c)
+    tr = sub.add_parser("triage", help="classify one reference (or a URL list) into Type A/B/C/D before recipe building")
+    tr.add_argument("reference", nargs="?", help="path to a local reference video, or an http/https URL (with --fetch-dir)")
+    tr.add_argument("--urls", help="text file with one public reference URL per line (batch mode; writes shelf-index.json)")
+    tr.add_argument("--fetch-dir", help="folder outside any git tree for downloaded study references")
+    tr.add_argument("--out", help="single-clip triage .json, outside any git tree")
+    tr.add_argument("--out-dir", help="batch mode output folder outside any git tree")
+    tr.add_argument("--yt-dlp", help="path to yt-dlp (default: on PATH)")
+    tr.add_argument("--no-titles", action="store_true", help="skip macOS Vision title/UI scan")
+    tr.add_argument("--no-sound", action="store_true", help="skip audio hit/swell analysis")
+    tr.add_argument("--kinds", help="optional <name>.kinds.json sidecar for single-clip triage")
+    tr.add_argument("--viewport", metavar="X,Y,W,H", help="explicit preview viewport (normalized 0..1 or pixels)")
+    tr.add_argument("--vlm", choices=("none", "gemini"), default="none",
+                    help="optional multimodal enrichment on public references only (default: none / offline)")
+    tr.add_argument("--vlm-model", default="gemini-4-hydrogen", help="model name for --vlm gemini")
+    _shots_flags(tr)
+    bp = sub.add_parser("blueprint", help="compile triage JSON (or a triage folder) into blueprint_v2 JSON")
+    bp.add_argument("triage_json", nargs="?", help="path to one .triage.json file")
+    bp.add_argument("--out", help="single blueprint .json output, outside any git tree")
+    bp.add_argument("--id", dest="bp_id", help="override blueprint id (lowercase words and hyphens)")
+    bp.add_argument("--force", action="store_true", help="allow compiling a Type D tutorial/grade triage JSON")
+    bp.add_argument("--triage-dir", help="folder of *.triage.json files (batch mode; writes blueprint-index.json)")
+    bp.add_argument("--out-dir", help="batch mode output folder, outside any git tree")
+    mt = sub.add_parser("match", help="rank blueprint_v2 candidates against a shoot profile or story report")
+    mt.add_argument("--shoot", required=True, help="path to a profile_shoot or story.find JSON file")
+    mt.add_argument("--blueprints", required=True, help="path to one blueprint .json or a folder of *.blueprint.json")
+    mt.add_argument("--top", type=int, default=3, help="number of top-ranked blueprints to show (default: 3)")
+    mt.add_argument("--archetype", help="filter blueprints by archetype before scoring (e.g. A, B, or A,B)")
+    mt.add_argument("--music", help="optional music library.json or candidate track list JSON")
+    mt.add_argument("--taste", help="optional taste calibration JSON (decon taste) or hand.py cut profile JSON")
+    mt.add_argument("--out", help="optional match report .json output, outside any git tree")
+    sc = sub.add_parser("score", help="Editorial Readiness Scorecard for a rendered draft video or v2 manifest")
+    sc.add_argument("target", help="path to a rendered draft video (.mp4/.mov) or a v2 cut manifest (.json)")
+    sc.add_argument("--manifest", help="optional v2 manifest to compare with measured render timing")
+    sc.add_argument("--blueprint", help="optional blueprint_v2 JSON to check pacing and hook fit")
+    sc.add_argument("--notes", help="optional notes.json or beats.json on the draft's own music clock")
+    sc.add_argument("--profile", help="optional footage_index.hand cut profile JSON for taste alignment")
+    sc.add_argument("--dest", help="optional delivery destination key for qc checks")
+    sc.add_argument("--out", help="optional scorecard .json output, outside any git tree")
+    ts = sub.add_parser("taste", help="record review outcomes and build a bounded taste calibration JSON")
+    ts.add_argument("--events", help="JSONL event log path outside any git tree (e.g. review/events.jsonl)")
+    ts.add_argument("--record", action="store_true", help="append one review event (--blueprint and --verdict required)")
+    ts.add_argument("--blueprint", help="with --record: blueprint id")
+    ts.add_argument("--verdict", choices=("picked", "tweaked", "rejected"), help="with --record: review outcome")
+    ts.add_argument("--kind", choices=("hand-cut", "draft-accepted"), default="draft-accepted",
+                    help="with --record: keep hand-cut pieces separated from draft-accepted machine drafts")
+    ts.add_argument("--shoot", help="with --record: optional shoot id or folder label")
+    ts.add_argument("--scorecard", help="with --record: optional decon score JSON to attach score and grade")
+    ts.add_argument("--notes", help="with --record: optional short review note")
+    ts.add_argument("--hand-profile", help="optional hand.py cut profile JSON learned from hand-cut pieces")
+    ts.add_argument("--draft-profile", help="optional hand.py cut profile JSON learned from machine drafts")
+    ts.add_argument("--out", help="optional taste calibration .json output, outside any git tree")
 
 
 def _fetch(args):
@@ -121,15 +180,262 @@ def _steps(args, ref):
     return None if out is None else sorted(out)
 
 
-def _titles(report, video, min_h=0.0, drop_ui=False):
+def _triage(args):
+    from rpresolve import decon_fetch, decon_triage, delivercheck as dc, paths
+    try:
+        dissolves = not getattr(args, "no_dissolves", False)
+        read_titles = not getattr(args, "no_titles", False)
+        read_sound = not getattr(args, "no_sound", False)
+        backend = getattr(args, "backend", "scdet")
+        vlm = getattr(args, "vlm", "none")
+        vlm_model = getattr(args, "vlm_model", decon_triage.VLM_DEFAULT_MODEL)
+        if getattr(args, "urls", None):
+            if not getattr(args, "fetch_dir", None) or not getattr(args, "out_dir", None):
+                raise ValueError("triage --urls requires --fetch-dir and --out-dir")
+            with open(args.urls, encoding="utf-8") as f:
+                urls = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+            shelf = decon_triage.triage_batch(
+                urls, args.fetch_dir, args.out_dir, yt_dlp=getattr(args, "yt_dlp", None),
+                backend=backend, dissolves=dissolves, read_titles=read_titles, read_sound=read_sound,
+                vlm=vlm, vlm_model=vlm_model,
+            )
+            c = shelf["counts"]
+            print(f"triaged {shelf['total']} reference(s): A={c['A']} montage, B={c['B']} narrative, "
+                  f"C={c['C']} vfx_trick, D={c['D']} tutorial_grade; {len(shelf['errors'])} error(s)")
+            for item in shelf["items"]:
+                print(f"  [{item['archetype']}] {item['id']} ({item['uploader'] or '?'}) "
+                      f"{item['shots']} shots/{item['duration_s']}s ui={item['ui_count']} "
+                      f"kept={item['kept_titles']} swells={item['swells']} -> {item['route']}")
+            print(f"Wrote {os.path.join(args.out_dir, 'shelf-index.json')}", file=sys.stderr)
+            return 0
+        if not getattr(args, "reference", None) or not getattr(args, "out", None):
+            raise ValueError("triage needs REFERENCE and --out (or --urls with --fetch-dir and --out-dir)")
+        problem = paths.out_problem(args.out, any_git_tree=True)
+        if problem:
+            raise paths.OutputRefused(problem)
+        ref = args.reference
+        if ref.startswith(("http://", "https://")):
+            if not getattr(args, "fetch_dir", None):
+                raise ValueError("triage with a URL requires --fetch-dir outside any git tree")
+            media = decon_triage.find_fetched_media(args.fetch_dir, ref)
+            if media is None:
+                rec = decon_fetch.fetch(ref, args.fetch_dir, yt_dlp=getattr(args, "yt_dlp", None))
+                media = os.path.join(args.fetch_dir, rec["file"])
+            ref = media
+        doc = decon_triage.triage(
+            ref, backend=backend, dissolves=dissolves, read_titles=read_titles, read_sound=read_sound,
+            kinds=getattr(args, "kinds", None), viewport=getattr(args, "viewport", None),
+            vlm=vlm, vlm_model=vlm_model,
+        )
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=1)
+        print(decon_triage.summary(doc))
+        print(f"Wrote {args.out}", file=sys.stderr)
+        return 0
+    except (dc.ToolMissing, dc.CheckError, paths.OutputRefused, OSError, ValueError, ImportError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _blueprint(args):
+    from rpresolve import decon_blueprint, paths
+    try:
+        triage_dir = getattr(args, "triage_dir", None)
+        out_dir = getattr(args, "out_dir", None)
+        if triage_dir or out_dir:
+            if not triage_dir or not out_dir:
+                raise ValueError("blueprint batch mode requires both --triage-dir and --out-dir")
+            index = decon_blueprint.build_shelf_blueprints(triage_dir, out_dir)
+            c = index["counts"]
+            print(
+                f"compiled {c['blueprints']} blueprint(s) (A={c['A']}, B={c['B']}), "
+                f"{c['primitives_C']} Type C primitive(s), skipped {c['skipped_D']} Type D, "
+                f"{c['errors']} error(s)"
+            )
+            print(f"Wrote {os.path.join(out_dir, 'blueprint-index.json')}", file=sys.stderr)
+            return 0
+        triage_json = getattr(args, "triage_json", None)
+        out_path = getattr(args, "out", None)
+        if not triage_json or not out_path:
+            raise ValueError("blueprint needs TRIAGE_JSON and --out (or --triage-dir and --out-dir)")
+        problem = paths.out_problem(out_path, any_git_tree=True)
+        if problem:
+            raise paths.OutputRefused(problem)
+        with open(triage_json, encoding="utf-8") as f:
+            doc = json.load(f)
+        bp = decon_blueprint.from_triage(doc, ident=getattr(args, "bp_id", None), force=bool(getattr(args, "force", False)))
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(bp, f, indent=1)
+        print(decon_blueprint.summary(bp))
+        print(f"Wrote {out_path}", file=sys.stderr)
+        return 0
+    except (paths.OutputRefused, OSError, ValueError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _match(args):
+    from rpresolve import decon_match, paths
+    try:
+        out_path = getattr(args, "out", None)
+        if out_path:
+            problem = paths.out_problem(out_path, any_git_tree=True)
+            if problem:
+                raise paths.OutputRefused(problem)
+        with open(args.shoot, encoding="utf-8") as f:
+            shoot_profile = json.load(f)
+        music_candidates = None
+        music_path = getattr(args, "music", None)
+        if music_path:
+            with open(music_path, encoding="utf-8") as f:
+                music_candidates = json.load(f)
+        taste = None
+        taste_path = getattr(args, "taste", None)
+        if taste_path:
+            with open(taste_path, encoding="utf-8") as f:
+                taste = json.load(f)
+        bps = decon_match.load_blueprints(args.blueprints)
+        arch_arg = getattr(args, "archetype", None)
+        archetypes = [x.strip().upper() for x in arch_arg.split(",") if x.strip()] if arch_arg else None
+        if archetypes:
+            bps = [bp for bp in bps if str(bp.get("archetype", "")).upper() in set(archetypes)]
+        top_k = getattr(args, "top", 3)
+        ranked = decon_match.rank_blueprints(
+            shoot_profile, bps, top_k=top_k, music_candidates=music_candidates, taste=taste,
+        )
+        report = {
+            "shoot": os.path.basename(args.shoot),
+            "archetypes": archetypes,
+            "taste_applied": taste is not None,
+            "blueprints_scored": len(bps),
+            "top_k": top_k,
+            "matches": ranked,
+        }
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(report, f, indent=1)
+            print(f"Wrote {out_path}", file=sys.stderr)
+        print(decon_match.summary(ranked))
+        return 0
+    except (paths.OutputRefused, OSError, ValueError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _score(args):
+    from rpresolve import decon_scorecard, deliver, delivercheck as dc, paths
+    try:
+        out_path = getattr(args, "out", None)
+        if out_path:
+            problem = paths.out_problem(out_path, any_git_tree=True)
+            if problem:
+                raise paths.OutputRefused(problem)
+        note_times = None
+        notes_path = getattr(args, "notes", None)
+        if notes_path:
+            with open(notes_path, encoding="utf-8") as f:
+                note_times = json.load(f)
+        dest_obj = None
+        dest_key = getattr(args, "dest", None)
+        if dest_key:
+            dest_obj = deliver.destination(dest_key)
+        target = args.target
+        if target.lower().endswith(".json"):
+            card = decon_scorecard.score_manifest(
+                target,
+                blueprint=getattr(args, "blueprint", None),
+                note_times=note_times,
+                hand_profile=getattr(args, "profile", None),
+            )
+        else:
+            card = decon_scorecard.score_video(
+                target,
+                manifest=getattr(args, "manifest", None),
+                blueprint=getattr(args, "blueprint", None),
+                note_times=note_times,
+                hand_profile=getattr(args, "profile", None),
+                dest=dest_obj,
+            )
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(card, f, indent=1)
+            print(f"Wrote {out_path}", file=sys.stderr)
+        print(decon_scorecard.summary(card))
+        return 0
+    except (dc.ToolMissing, dc.CheckError, paths.OutputRefused, OSError, ValueError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _taste(args):
+    from rpresolve import decon_taste, paths
+    try:
+        out_path = getattr(args, "out", None)
+        if out_path:
+            problem = paths.out_problem(out_path, any_git_tree=True)
+            if problem:
+                raise paths.OutputRefused(problem)
+        events_path = getattr(args, "events", None)
+        if getattr(args, "record", False):
+            if not events_path:
+                raise ValueError("taste --record requires --events PATH outside any git tree")
+            if not getattr(args, "blueprint", None) or not getattr(args, "verdict", None):
+                raise ValueError("taste --record requires --blueprint ID and --verdict")
+            sc_doc = None
+            if getattr(args, "scorecard", None):
+                with open(args.scorecard, encoding="utf-8") as f:
+                    sc_doc = json.load(f)
+            rec = decon_taste.record_event(
+                events_path, args.blueprint, args.verdict,
+                source_kind=getattr(args, "kind", "draft-accepted"),
+                shoot_id=getattr(args, "shoot", None),
+                scorecard=sc_doc,
+                notes=getattr(args, "notes", None),
+            )
+            print(f"recorded {rec['verdict']} ({rec['source_kind']}) for {rec['blueprint_id']}")
+        cal = decon_taste.build_calibration(
+            events=events_path,
+            hand_profile=getattr(args, "hand_profile", None),
+            draft_profile=getattr(args, "draft_profile", None),
+        )
+        if out_path:
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(cal, f, indent=1)
+            print(f"Wrote {out_path}", file=sys.stderr)
+        print(decon_taste.summary(cal))
+        return 0
+    except (paths.OutputRefused, OSError, ValueError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _titles(report, video, min_h=0.0, drop_ui=False, viewport=None, hud_mask=False):
     from rpresolve import decon, decon_titles
     fps = report.get("fps")
-    return decon_titles.detect(video, fps, round(report["duration_s"] * fps) if fps else 0, decon._dims(video), min_h, drop_ui)
+    dims = decon._dims(video)
+    vp = decon_titles.parse_viewport(viewport, dims) if isinstance(viewport, str) else viewport
+    return decon_titles.detect(video, fps, round(report["duration_s"] * fps) if fps else 0, dims, min_h, drop_ui,
+                               viewport=vp, platform_hud=hud_mask)
 
 
 def run(args):
     if args.action == "fetch":
         return _fetch(args)
+    if args.action == "triage":
+        return _triage(args)
+    if args.action == "blueprint":
+        return _blueprint(args)
+    if args.action == "match":
+        return _match(args)
+    if args.action == "score":
+        return _score(args)
+    if args.action == "taste":
+        return _taste(args)
     from rpresolve import delivercheck as dc, paths
     try:
         from rpresolve import audioreport, cutlist, decon, decon_sound, methods, shots
@@ -148,7 +454,9 @@ def run(args):
         ref = shots.build(args.reference, dissolves=dissolves, backend=args.backend, adaptive=True)
         if args.action == "recipe":
             fits = [f.strip() for f in args.fits.split(",") if f.strip()]
-            titles = _titles(ref, args.reference, args.title_min_h, args.title_drop_ui) if args.titles else None
+            titles = (_titles(ref, args.reference, args.title_min_h, args.title_drop_ui,
+                              getattr(args, "title_viewport", None), getattr(args, "title_hud_mask", False))
+                      if args.titles else None)
             found = None
             if args.effects:
                 from rpresolve import decon_effects
@@ -213,7 +521,10 @@ def run(args):
                 raise ValueError("compare --key takes no rebuild and no --sheet")
             with open(args.key) as f:
                 key = json.load(f)
-            titles = _titles(ref, args.reference, drop_ui=args.title_drop_ui) if args.titles else None
+            titles = (_titles(ref, args.reference, drop_ui=args.title_drop_ui,
+                              viewport=getattr(args, "title_viewport", None),
+                              hud_mask=getattr(args, "title_hud_mask", False))
+                      if args.titles else None)
             if args.roi or args.rebuild_roi:
                 raise ValueError("compare --roi and --rebuild-roi work with a rebuild, not --key")
             steps = _steps(args, ref) or ()
@@ -227,8 +538,11 @@ def run(args):
             if args.rebuild_roi and not args.roi:
                 raise ValueError("compare --rebuild-roi needs --roi")
             rb = shots.build(args.rebuild, dissolves=dissolves, backend=args.backend, adaptive=True)
-            titles = (_titles(ref, args.reference, drop_ui=args.title_drop_ui),
-                      _titles(rb, args.rebuild, drop_ui=args.title_drop_ui)) if args.titles else None
+            titles = (_titles(ref, args.reference, drop_ui=args.title_drop_ui,
+                              viewport=getattr(args, "title_viewport", None),
+                              hud_mask=getattr(args, "title_hud_mask", False)),
+                      _titles(rb, args.rebuild, drop_ui=args.title_drop_ui,
+                              hud_mask=getattr(args, "title_hud_mask", False))) if args.titles else None
             doc = decon.compare(ref, rb, args.reference, args.rebuild, args.sheet, titles)
             msg, ok = decon.summary_compare(doc), True
             if args.roi:

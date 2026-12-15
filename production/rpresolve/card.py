@@ -104,8 +104,11 @@ def cards(root, depth=6):
 def listing(folder):
     """[(relpath, size)] of the files on a card copy, sorted bytewise, OS junk left out,
     as offload.sh lists a card."""
+    def unreadable(error):
+        raise error  # os.walk otherwise treats an unreadable subtree as empty
+
     out = []
-    for d, dirs, files in os.walk(folder):
+    for d, dirs, files in os.walk(folder, onerror=unreadable):
         dirs[:] = [n for n in dirs if n not in JUNK_DIRS]
         for f in files:
             full = os.path.join(d, f)
@@ -479,7 +482,7 @@ def _record_newer(root, checked_utc):
     try:
         return os.stat(root + RECORD).st_mtime > at.timestamp()
     except OSError:
-        return False
+        return True  # freshness cannot be established
 
 
 def _open(card):

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json",
+  "id": "beat-word",
+  "version": "1.0.0",
+  "name": "Beat Word",
+  "description": "Beat-synced single-word pop adapting font scale and safe margins across 16:9, 9:16 and 1:1.",
+  "main": "beat-word.js",
+  "supportsRealTime": false,
+  "supportsNonRealTime": true,
+  "stepCount": 1,
+  "actionDurations": [
+    { "type": "playAction", "duration": 166 },
+    { "type": "updateAction", "duration": 0 },
+    { "type": "stopAction", "duration": 166 }
+  ],
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "word": { "type": "string", "title": "Word", "gddType": "single-line", "default": "NOW" },
+      "accentColor": {
+        "type": "string", "title": "Accent Color", "gddType": "color-rrggbb",
+        "pattern": "^#[0-9a-f]{6}$", "default": "#c8923a"
+      },
+      "showPlate": { "type": "boolean", "title": "Show backing plate", "default": true }
+    },
+    "required": ["word"]
+  },
+  "renderRequirements": [
+    { "resolution": { "width": { "ideal": 1080 }, "height": { "ideal": 1920 } }, "frameRate": { "ideal": 24 } }
+  ],
+  "v_bmd": { "duration": 1.5 }
+}

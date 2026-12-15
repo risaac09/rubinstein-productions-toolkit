@@ -68,9 +68,27 @@ CENTRED = 0.05        # box centre this near the frame's vertical midline (share
 BAND = 0.02           # centre heights within this of the caption band (share of height) are captions
 CAPTION_MIN = 3       # centred boxes a band needs before it counts as the caption band
 LIST = 4              # this many lines appearing in one sample are a menu or panel, not titles
-SMALL = 0.012         # a line under this high (share of the frame) is interface text: social text runs 0.02 to 0.06
+SMALL = 0.012         # a line under this high near edges or off-centre is interface text
+SMALL_CENTRED = 0.008 # subtle centred real titles inside SAFE_TOP..SAFE_BOT down to this height stay kept
+SAFE_TOP = 0.14       # central safe vertical band where small centred titles live
+SAFE_BOT = 0.78
 EDGE = 0.005          # a line starting this near the frame's left edge runs off it: a truncated interface label
 TALL = 0.04           # a line this high (share of the frame) is a title wherever it sits
+# Portrait social HUD chrome zones (TikTok / Reels right action stack, top bar, bottom nav, bottom-left handle/caption)
+HUD_TOP = 0.08
+HUD_BOT_BAR = 0.92
+HUD_RIGHT_X = 0.84
+HUD_RIGHT_Y = 0.35
+HUD_CAP_Y = 0.80
+HUD_CAP_CX = 0.42
+HUD_MAX_H = 0.04
+# Preview-viewport estimator for screen recordings (active moving preview inside static app chrome)
+VIEWPORT_GRID = 64
+VIEWPORT_SAMPLES = 24
+VIEWPORT_STD = 5.0
+VIEWPORT_MIN_AREA = 0.06
+VIEWPORT_MAX_AREA = 0.78
+VIEWPORT_STATIC_OUTER = 0.80
 MERGE_IOU = 0.5       # box overlap that makes two titles one place on screen
 MERGE_SIMILAR = 0.5   # difflib ratio of folded text that makes two reads one word
 MERGE_GAP_S = 0.5     # titles this close in time can merge
@@ -250,11 +268,104 @@ def _fold(t):
     return "".join(c for c in _norm(t).upper().translate(_GLYPHS) if c.isalnum())
 
 
-def roles(boxes, starts=None):
+def in_platform_hud(box):
+    """True when a box sits inside portrait TikTok / Reels platform chrome (top bar, right engagement stack,
+    bottom nav bar, or bottom-left handle/caption strip). Never matches centred mid-frame titles."""
+    cx, cy = _centre(box)
+    h = box["h"]
+    if cy <= HUD_TOP and h < HUD_MAX_H:
+        return True
+    if cy >= HUD_BOT_BAR:
+        return True
+    if cx >= HUD_RIGHT_X and cy >= HUD_RIGHT_Y:
+        return True
+    if box["y"] >= HUD_CAP_Y and cx <= HUD_CAP_CX and h < HUD_MAX_H:
+        return True
+    return False
+
+
+def in_viewport(box, viewport):
+    """True when box's centre falls inside viewport {x, y, w, h} (normalized 0..1)."""
+    cx, cy = _centre(box)
+    return (viewport["x"] <= cx <= viewport["x"] + viewport["w"]
+            and viewport["y"] <= cy <= viewport["y"] + viewport["h"])
+
+
+def parse_viewport(spec, dims=None):
+    """Parse 'x,y,w,h' (normalized 0..1, or pixels when any number > 1 and dims=(W, H) is given)."""
+    parts = [p.strip() for p in str(spec).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"viewport must be x,y,w,h, got {spec!r}")
+    try:
+        x, y, w, h = [float(p) for p in parts]
+    except ValueError as e:
+        raise ValueError(f"viewport must be four numbers, got {spec!r}") from e
+    if max(x, y, w, h) > 1.0:
+        if not dims or dims[0] <= 0 or dims[1] <= 0:
+            raise ValueError(f"pixel viewport {spec!r} needs video dimensions")
+        x, y, w, h = x / dims[0], y / dims[1], w / dims[0], h / dims[1]
+    if not (0.0 <= x < 1.0 and 0.0 <= y < 1.0 and w > 0.0 and h > 0.0 and x + w <= 1.001 and y + h <= 1.001):
+        raise ValueError(f"viewport outside frame: {spec!r}")
+    return {"x": round(x, 4), "y": round(y, 4), "w": round(min(w, 1.0 - x), 4), "h": round(min(h, 1.0 - y), 4)}
+
+
+def estimate_viewport(video, duration_s, dims=None):
+    """Estimate an inner active preview box for a screen recording from temporal pixel variance on a
+    coarse greyscale grid. Returns {x, y, w, h, area, static_outer} when a moving preview sits inside
+    predominantly static UI chrome, else None (full-frame video or still clip)."""
+    import numpy as np
+    if not duration_s or duration_s <= 0:
+        return None
+    rate = VIEWPORT_SAMPLES / max(duration_s, 1.0)
+    cmd = [dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-i", dc._src(video), "-map", "0:v:0",
+           "-vf", f"fps={rate:.4f},scale={VIEWPORT_GRID}:{VIEWPORT_GRID},format=gray",
+           "-frames:v", str(VIEWPORT_SAMPLES), "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=dc.READ_TIMEOUT_S)
+    cell = VIEWPORT_GRID * VIEWPORT_GRID
+    if p.returncode != 0 or len(p.stdout) < cell * 4:
+        return None
+    n = len(p.stdout) // cell
+    arr = np.frombuffer(p.stdout[:n * cell], dtype=np.uint8).reshape(n, VIEWPORT_GRID, VIEWPORT_GRID).astype(np.float32)
+    std = arr.std(axis=0)
+    active = std >= VIEWPORT_STD
+    if not active.any():
+        return None
+    # Keep rows/columns with meaningful active coverage (drops isolated blinking cursors or single-cell timers)
+    ys = np.where(active.sum(axis=1) >= 3)[0]
+    xs = np.where(active.sum(axis=0) >= 3)[0]
+    if len(ys) < 3 or len(xs) < 3:
+        return None
+    x0, x1 = max(0, int(xs[0]) - 1), min(VIEWPORT_GRID, int(xs[-1]) + 2)
+    y0, y1 = max(0, int(ys[0]) - 1), min(VIEWPORT_GRID, int(ys[-1]) + 2)
+    area = ((x1 - x0) * (y1 - y0)) / float(cell)
+    if not (VIEWPORT_MIN_AREA <= area <= VIEWPORT_MAX_AREA):
+        return None
+    mask = np.zeros((VIEWPORT_GRID, VIEWPORT_GRID), dtype=bool)
+    mask[y0:y1, x0:x1] = True
+    outer = std[~mask]
+    if outer.size == 0:
+        return None
+    static_outer = float((outer < VIEWPORT_STD).mean())
+    if static_outer < VIEWPORT_STATIC_OUTER:
+        return None
+    return {"x": round(x0 / VIEWPORT_GRID, 4), "y": round(y0 / VIEWPORT_GRID, 4),
+            "w": round((x1 - x0) / VIEWPORT_GRID, 4), "h": round((y1 - y0) / VIEWPORT_GRID, 4),
+            "area": round(area, 3), "static_outer": round(static_outer, 3)}
+
+
+def roles(boxes, starts=None, viewport=None, platform_hud=False):
     """[role] for a list of boxes, one of ROLES each (see the module docstring); starts, when given,
-    is each line's first sample frame."""
+    is each line's first sample frame. viewport ({x, y, w, h}) marks everything outside the preview box
+    as ui and centres title checks on the preview box; platform_hud=True marks portrait TikTok / Reels
+    HUD chrome as ui. Small centred titles inside SAFE_TOP..SAFE_BOT down to SMALL_CENTRED are kept."""
     cy = [b["y"] + b["h"] / 2 for b in boxes]
-    centred = [abs(b["x"] + b["w"] / 2 - 0.5) <= CENTRED for b in boxes]
+    cx = [b["x"] + b["w"] / 2 for b in boxes]
+    mid_x = (viewport["x"] + viewport["w"] / 2) if viewport else 0.5
+    tol_x = CENTRED * (viewport["w"] if viewport else 1.0)
+    outside = [(viewport is not None and not in_viewport(b, viewport))
+               or (platform_hud and in_platform_hud(b))
+               for b in boxes]
+    centred = [not out and abs(x - mid_x) <= tol_x for x, out in zip(cx, outside)]
     band, best = None, 0
     for c in (y for y, k in zip(cy, centred) if k):
         n = sum(1 for y, k in zip(cy, centred) if k and abs(y - c) <= BAND)
@@ -263,10 +374,20 @@ def roles(boxes, starts=None):
     if best < CAPTION_MIN:
         band = None
     crowd = [starts.count(f) >= LIST for f in starts] if starts else [False] * len(boxes)
-    crowd = [c or b["h"] < SMALL or b["x"] <= EDGE for c, b in zip(crowd, boxes)]
-    return ["ui" if c else "caption" if k and band is not None and abs(y - band) <= BAND
+
+    def _small_ui(b, y, k):
+        if b["h"] >= SMALL:
+            return False
+        # Keep genuine subtle centred titles inside the middle safe band, drop tiny edge/timecode chrome
+        if k and SAFE_TOP <= y <= SAFE_BOT and b["h"] >= SMALL_CENTRED and b["w"] >= b["h"] * 2.5:
+            return False
+        return True
+
+    ui_flag = [out or c or _small_ui(b, y, k) or (viewport is None and b["x"] <= EDGE)
+               for out, c, b, y, k in zip(outside, crowd, boxes, cy, centred)]
+    return ["ui" if u else "caption" if k and band is not None and abs(y - band) <= BAND
             else "title" if k or (b["h"] >= TALL and b["w"] > b["h"]) else "ui"   # w > h: a ruler's digit column is no title
-            for b, y, k, c in zip(boxes, cy, centred, crowd)]
+            for b, y, k, u in zip(boxes, cy, centred, ui_flag)]
 
 
 def merge(titles):
@@ -289,10 +410,12 @@ def merge(titles):
     return [{k: v for k, v in t.items() if k != "_long"} for t in out]
 
 
-def detect(video, fps, nframes, dims, min_h=0.0, drop_ui=False):
+def detect(video, fps, nframes, dims, min_h=0.0, drop_ui=False, viewport=None, platform_hud=False,
+           fast=False, stats=None):
     """[title] for video (fps, frame count, (width, height)), sorted by in time. min_h drops lines whose box is
-    shorter than that share of the frame; drop_ui drops lines off the frame's centre (a screen recording's
-    interface text reads as hundreds of titles). Each title carries its role; OCR variants are merged."""
+    shorter than that share of the frame; drop_ui drops lines classified as ui (off-centre chrome, outside
+    viewport, or inside portrait social platform HUD). fast=True skips per-track edge refinement decodes
+    (gives STRIDE-frame timing for triage); stats, when a dict, receives raw/ui/kept counts."""
     if not fps or not nframes:
         raise TitlesUnavailable(f"{video} has no frame rate or frame count")
     if vision.vision_binary(vision.TEXT_SOURCE) is None:
@@ -313,20 +436,35 @@ def detect(video, fps, nframes, dims, min_h=0.0, drop_ui=False):
             rest = _inside({k: statistics.median(ln[k] for ln in full_hits) for k in ("x", "y", "w", "h")})
             if rest["h"] >= min_h:   # before the reads: each kept track costs several decodes
                 cands.append((t, texts, words, final, rest))
-        for (t, texts, words, final, rest), role in zip(cands, roles([c[4] for c in cands], [c[0]["hits"][0][0] for c in cands])):
+        track_roles = roles([c[4] for c in cands], [c[0]["hits"][0][0] for c in cands],
+                            viewport=viewport, platform_hud=platform_hud)
+        if stats is not None:
+            stats.update({
+                "raw_tracks": len(cands),
+                "ui_tracks": sum(1 for r in track_roles if r == "ui"),
+                "kept_tracks": sum(1 for r in track_roles if r != "ui"),
+            })
+        for (t, texts, words, final, rest), role in zip(cands, track_roles):
             if drop_ui and role == "ui":
                 continue
-            mid_f = [f for f, ln in t["hits"] if ln["text"] == final]
-            mid_f = mid_f[len(mid_f) // 2]
-            # the settled title against an empty frame either side (the sample before, else after)
-            empty_f = next((f for f in (t["hits"][0][0] - STRIDE, t["hits"][-1][0] + STRIDE) if 0 <= f < nframes), None)
-            full = 0.0
-            if empty_f is not None:
-                two = _read(video, [mid_f, empty_f], size, tmp, f"full{mid_f}", fps=fps)
-                if mid_f in two and empty_f in two:
-                    full = _diff(two[mid_f][1], two[empty_f][1], rest)
-            fin, a_in = _edge(video, size, tmp, t, "in", nframes, rest, full, fps)
-            fout, a_out = _edge(video, size, tmp, t, "out", nframes, rest, full, fps)
+            if fast:
+                fin, fout = t["hits"][0][0], t["hits"][-1][0]
+                moved_in = max(abs(a - b) for a, b in zip(_centre(t["hits"][0][1]), _centre(rest))) > MOVED
+                moved_out = max(abs(a - b) for a, b in zip(_centre(t["hits"][-1][1]), _centre(rest))) > MOVED
+                a_in = "slide" if moved_in else "cut"
+                a_out = "slide" if moved_out else "cut"
+            else:
+                mid_f = [f for f, ln in t["hits"] if ln["text"] == final]
+                mid_f = mid_f[len(mid_f) // 2]
+                # the settled title against an empty frame either side (the sample before, else after)
+                empty_f = next((f for f in (t["hits"][0][0] - STRIDE, t["hits"][-1][0] + STRIDE) if 0 <= f < nframes), None)
+                full = 0.0
+                if empty_f is not None:
+                    two = _read(video, [mid_f, empty_f], size, tmp, f"full{mid_f}", fps=fps)
+                    if mid_f in two and empty_f in two:
+                        full = _diff(two[mid_f][1], two[empty_f][1], rest)
+                fin, a_in = _edge(video, size, tmp, t, "in", nframes, rest, full, fps)
+                fout, a_out = _edge(video, size, tmp, t, "out", nframes, rest, full, fps)
             # word by word: the count only rises, at least twice over, and the first read is a word prefix of the final
             if len(set(words)) > 1 and words == sorted(words) and final.lower().split()[:words[0]] == texts[0].lower().split():
                 a_in = "word"

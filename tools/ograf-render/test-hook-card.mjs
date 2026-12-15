@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { findChrome } from "./find-chrome.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIR = join(HERE, "templates", "hook-card");
@@ -19,8 +20,7 @@ const SCRIPT = join(HERE, "ograf-render.mjs");
 const PRODUCTION = join(HERE, "..", "..", "production");
 
 const have = (cmd, args) => spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
-const chrome = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
-  .concat(process.env.CHROME || []).some((c) => (c.includes("/") ? existsSync(c) : have("which", [c])));
+const chrome = findChrome();
 const skip = !chrome ? "Chrome not found" : !have("ffmpeg", ["-version"]) ? "ffmpeg not found" : false;
 const py = (code) => spawnSync("python3", ["-c", code], { cwd: PRODUCTION, encoding: "utf8", env: { ...process.env, PYTHONPATH: PRODUCTION } });
 
@@ -28,15 +28,22 @@ const spec = JSON.parse(readFileSync(join(DIR, "motion.json"), "utf8"));
 const FRAME_MS = 1001 / 24;
 const INK = [0x1a, 0x14, 0x12];
 
-// Widest legal lines: 16 characters on 9:16, 24 on 1:1 (rpresolve.hooklint). "W" is the widest capital.
+// Widest legal lines: 16 characters on 9:16, 24 on 1:1 and 16:9 (rpresolve.hooklint). "W" is the widest capital.
 const DATA = {
   placeholder: {},
+  seekEyebrow: { line1: "WINTER", line2: "LIGHT", eyebrow: "SANDBOX" },
   oneLine: { line1: "HOOK LINE ONE", line2: "" },
+  withEyebrow: { line1: "HOOK LINE ONE", line2: "HOOK LINE TWO", eyebrow: "FIELD NOTE" },
   widePortrait: { line1: "W".repeat(16), line2: "W".repeat(16) },
   wideSquare: { line1: "W".repeat(24), line2: "W".repeat(24) },
 };
-// [data set, width, height]. 360x640 is 9:16, 540x540 is 1:1.
-const RUNS = [["placeholder", 360, 640], ["oneLine", 360, 640], ["widePortrait", 360, 640], ["placeholder", 540, 540], ["wideSquare", 540, 540]];
+// [data set, width, height]. 360x640 is 9:16, 480x270 is 16:9, 540x540 is 1:1.
+const RUNS = [
+  ["placeholder", 360, 640], ["oneLine", 360, 640], ["withEyebrow", 360, 640], ["widePortrait", 360, 640],
+  ["placeholder", 480, 270], ["withEyebrow", 480, 270],
+  ["seekEyebrow", 1280, 720],
+  ["placeholder", 540, 540], ["wideSquare", 540, 540],
+];
 
 // CSS cubic-bezier, solved by bisection (the same maths as the template, written separately).
 function bezier([x1, y1, x2, y2], x) {
@@ -72,7 +79,7 @@ describe("Hook card", () => {
     const m = JSON.parse(readFileSync(MANIFEST, "utf8"));
     assert.equal(m.id, "hook-card");
     assert.equal(m.supportsNonRealTime, true);
-    assert.deepEqual(Object.keys(m.schema.properties), ["line1", "line2", "accentColor"]);
+    assert.deepEqual(Object.keys(m.schema.properties), ["line1", "line2", "eyebrow", "accentColor"]);
     for (const p of Object.values(m.schema.properties)) assert.ok(p.title && "default" in p);
     assert.match(m.schema.properties.line1.default, /^HOOK LINE ONE$/);
     assert.match(m.schema.properties.line2.default, /^HOOK LINE TWO$/);
@@ -98,7 +105,7 @@ describe("Hook card", () => {
     const out = new Map();
     before(() => {
       // The margins come from rpresolve.safezone, the one place they are written.
-      const r = py("import json; from rpresolve import safezone as z; print(json.dumps({'tall': z.margins(1080, 1920), 'square': z.margins(1080, 1080)}))");
+      const r = py("import json; from rpresolve import safezone as z; print(json.dumps({'tall': z.margins(1080, 1920), 'wide': z.margins(1920, 1080), 'square': z.margins(1080, 1080)}))");
       assert.equal(r.status, 0, "rpresolve.safezone must import: " + r.stderr);
       margins = JSON.parse(r.stdout);
       work = mkdtempSync(join(tmpdir(), "hook-card-"));
@@ -162,6 +169,8 @@ describe("Hook card", () => {
           const l = layer(run, f, name);
           if (l && l.w > 0) near(l.opacity, Math.min(bezier(spec.curves.out, (t(f) - 42 - i * 42) / 208), fade), name, f);
         }
+        const eb = layer(run, f, "eyebrow");
+        if (eb && eb.w > 0) near(eb.opacity, Math.min(bezier(spec.curves.out, (t(f) - 42) / 208), fade), "eyebrow", f);
       }
       assert.equal(layer(run, spec.cues.stop - 5, "plate").opacity, 1, "the hold is steady until the stop");
       for (let f = 0; f < spec.length; f++) {
@@ -169,8 +178,18 @@ describe("Hook card", () => {
       }
     }));
 
-    it("keeps every opaque pixel inside the safe-zone margins at both shapes", each((run) => {
-      const [top, bottom, side] = run.h >= 1.5 * run.w ? margins.tall : margins.square;
+    it("renders optional eyebrow pill when given and hides it when omitted", () => {
+      const hold = spec.cues.hold + 4;
+      for (const size of ["360x640", "480x270"]) {
+        const ebOn = layer(out.get(`withEyebrow-${size}`), hold, "eyebrow");
+        const ebOff = layer(out.get(`placeholder-${size}`), hold, "eyebrow");
+        assert.ok(ebOn && ebOn.w > 10 && ebOn.h > 4 && ebOn.opacity === 1, `eyebrow visible at ${size}`);
+        assert.ok(!ebOff || ebOff.w === 0, `eyebrow hidden when omitted at ${size}`);
+      }
+    });
+
+    it("keeps every opaque pixel inside the safe-zone margins at all shapes (9:16, 16:9, 1:1)", each((run) => {
+      const [top, bottom, side] = run.h >= 1.5 * run.w ? margins.tall : run.w > run.h ? margins.wide : margins.square;
       let seen = 0;
       for (let f = 0; f < spec.length; f += 2) {
         const b = bbox(run, f);

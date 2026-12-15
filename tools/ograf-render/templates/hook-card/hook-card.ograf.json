@@ -3,7 +3,7 @@
   "id": "hook-card",
   "version": "1.0.0",
   "name": "Hook Card",
-  "description": "Two-line hook card for the first frames of a 1080x1920 or 1080x1080 clip, inside the platform safe zones.",
+  "description": "Bold Frame-0 hook card (1 to 2 lines plus optional accent eyebrow pill) adapting cleanly to 16:9, 9:16 and 1:1 inside safe zones.",
   "main": "hook-card.js",
   "supportsRealTime": false,
   "supportsNonRealTime": true,
@@ -19,6 +19,7 @@
     "properties": {
       "line1": { "type": "string", "title": "Hook line 1", "gddType": "single-line", "default": "HOOK LINE ONE" },
       "line2": { "type": "string", "title": "Hook line 2 (optional)", "gddType": "single-line", "default": "HOOK LINE TWO" },
+      "eyebrow": { "type": "string", "title": "Eyebrow pill (optional)", "gddType": "single-line", "default": "" },
       "accentColor": {
         "type": "string", "title": "Accent Color", "gddType": "color-rrggbb",
         "pattern": "^#[0-9a-f]{6}$", "default": "#c8923a"

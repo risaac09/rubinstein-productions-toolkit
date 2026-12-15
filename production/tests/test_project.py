@@ -44,6 +44,7 @@ class Chain(unittest.TestCase):
         real([sys.executable, "-m", "rpresolve.cmd_card", "init", "--retrofit", self.card,
               "--cam", "CAMA", "--apply"])
         self.calls, self.ticks = [], []
+        self.profiles = {}
         self.cfg = project.load_config(None, {
             "work_root": os.path.join(self.dir, "work"), "sheets_root": os.path.join(self.dir, "sheets"),
             "indexer": "indexer-bin --flag"})
@@ -64,8 +65,8 @@ class Chain(unittest.TestCase):
         if "rpresolve.cmd_card" in argv:
             return project.run_cmd(argv, **kw)
         if "rpresolve.cmd_detect" in argv:
-            return 2, json.dumps([{"path": os.path.join(self.card, "DCIM", "A001.mov"), "profile": "ok"},
-                                  {"path": os.path.join(self.card, "DCIM", "A002.mov"), "profile": "review"}]), ""
+            return 2, json.dumps([{"path": p, "profile": self.profiles.get(
+                p, "review" if p.endswith("A002.mov") else "ok")} for p in argv[3:-1]]), ""
         if "rpresolve.cmd_sheets" in argv:
             return 0, "6 cell(s) from 2 clip(s) on 1 sheet(s)", ""
         return 0, "", ""
@@ -106,7 +107,7 @@ class Chain(unittest.TestCase):
         self.assertIn("managed-dwg", out)
         self.assertEqual(self.ran("indexer-bin")[0][-3:], ["index", "--card", self.card])
         self.assertEqual(len(self.ran("rpresolve.cmd_detect")), 1)  # identify is done: not run again
-        project.answer(self.cfg, "demo", True, resolved=True, say=lambda m: None)
+        project.answer(self.cfg, "demo", True, resolved=True, resolve_project="Demo", say=lambda m: None)
         rc, out = self.go(apply=True)
         self.assertEqual(rc, 0)
         self.assertIn("the shot list is by hand; then project build", out)
@@ -310,6 +311,122 @@ class Chain(unittest.TestCase):
                 shutil.copy(self.card + ext, other + ext)
         return other
 
+    def format_line(self):
+        lines = []
+        self.assertEqual(project.status(self.cfg, "demo", say=lines.append), 0)
+        return next(line for line in lines if line.startswith("may the card be formatted:"))
+
+    def test_status_rehashes_a_proved_copy_and_refuses_changes_loss_and_unreadable_media(self):
+        self.go(apply=True)
+        self._offsite(self.card)
+        clip = Path(self.card, "DCIM", "A001.mov")
+        self.assertIn(": yes", self.format_line())
+        with mock.patch.object(project.rpcard, "sha256_file", side_effect=PermissionError("read denied")):
+            self.assertIn("no, ", self.format_line())
+        with mock.patch("os.scandir", side_effect=PermissionError("folder denied")):
+            self.assertIn("folder denied", self.format_line())
+        clip.write_bytes(b"y" * clip.stat().st_size)
+        self.assertIn("differ from SHA256SUMS", self.format_line())
+        clip.unlink()
+        self.assertIn("listed but missing", self.format_line())
+
+    def test_status_refuses_missing_empty_or_malformed_sums_and_invalid_record(self):
+        self.go(apply=True)
+        self._offsite(self.card)
+        sums = Path(self.card + ".SHA256SUMS")
+        original = sums.read_bytes()
+        sums.unlink()
+        self.assertIn(": no,", self.format_line())
+        for data in (b"", original + b"bad line\n"):
+            sums.write_bytes(data)
+            self.assertIn(": no,", self.format_line())
+        sums.write_bytes(original)
+        rec = self.record()
+        rec["cam"] = "!"
+        Path(self.card + ".card.json").write_text(json.dumps(rec))
+        self.assertIn("cam must be", self.format_line())
+        rec["clips"] = [None]
+        Path(self.card + ".card.json").write_text(json.dumps(rec))
+        self.assertIn(": no,", self.format_line())
+
+    def test_an_earlier_card_is_rechecked_even_when_the_last_card_is_clean(self):
+        other = self._second_card()
+        self.go(apply=True)
+        self._offsite(self.card)
+        self.assertEqual(project.run_cmd(project.module("card", "set", other, "--squeeze", "1", "--apply"))[0], 0)
+        self.go(card=other, apply=True)
+        self._offsite(other)
+        self.assertEqual(self.state()["steps"]["ask"]["status"], "waiting")
+        self.assertIn(": yes", self.format_line())
+        Path(self.card, "DCIM", "A002.mov").unlink()
+        self.assertIn("listed but missing", self.format_line())
+
+    def test_detect_must_finish_before_status_can_say_yes(self):
+        real = self.fake
+
+        def incomplete(argv, **kw):
+            if "rpresolve.cmd_detect" in argv:
+                return 0, json.dumps([{"path": argv[3], "profile": "ok"}]), ""
+            return real(argv, **kw)
+
+        with mock.patch.object(project, "RUN", incomplete):
+            self.assertIn("did not report every", self.go(apply=True)[1])
+        self._offsite(self.card)
+        self.assertIn("no, identify incomplete", self.format_line())
+        self.go(apply=True)
+        self.assertIn(": yes", self.format_line())
+
+    def test_second_card_and_resuming_either_card_keep_first_cards_corruption_and_questions(self):
+        other = self._second_card()
+        bad = os.path.join(self.card, "DCIM", "A001.mov")
+        self.profiles[bad] = "corrupt"
+        self.profiles[os.path.join(other, "DCIM", "A002.mov")] = "ok"
+        self.go(apply=True)
+        first = self.state()["open"]
+        self._offsite(self.card)
+        self.assertIn("corrupt", self.format_line())
+        for card in (other, self.card, other):
+            self.go(card=card, apply=True)
+            self._offsite(other)
+            st = self.state()
+            self.assertEqual(st["card_state"][self.card]["open"], first)
+            self.assertEqual(st["card_state"][other]["detect_review"], [])
+            self.assertEqual(st["detect_corrupt"], [bad])
+            self.assertIn("profile A002.mov", st["open"])
+            self.assertIn("corrupt A001.mov", st["open"])
+            self.assertEqual(sum(q.startswith("squeeze ") for q in st["open"]), 4)
+            self.assertIn(bad, self.format_line())
+        with self.assertRaisesRegex(project.ProjectError, "corrupt"):
+            project.answer(self.cfg, "demo", True, profile="HLG", clips=("A001.mov",))
+        project.answer(self.cfg, "demo", True, profile="Normal", say=lambda m: None)
+        self.go(apply=True)
+        self.assertNotIn("profile A002.mov", self.state()["open"])
+        self.assertIn("corrupt A001.mov", self.state()["open"])
+        self.assertNotIn("profile", project.rpcard.load(other)["answers"])
+
+    def test_legacy_detection_is_preserved_for_one_card_and_rechecked_for_several(self):
+        other = self._second_card()
+        self.profiles[os.path.join(self.card, "DCIM", "A001.mov")] = "corrupt"
+        self.go(apply=True)
+        self._offsite(self.card)
+        path = project.state_path(self.cfg, "demo")
+        st = self.state()
+        del st["card_state"]
+        project.write_state(path, st)
+        self.assertIn("corrupt", self.format_line())
+        self.go(card=other, apply=True)
+        self.assertIn("corrupt A001.mov", self.state()["open"])
+        st = self.state()
+        st.update(st.pop("card_state")[other])  # simulate a last-card-only project file
+        project.write_state(path, st)
+        self._offsite(other)
+        self.assertIn("no, identify incomplete", self.format_line())
+        self.go(card=other, apply=True)
+        self.assertIn("no, identify incomplete", self.format_line())
+        self.go(apply=True)
+        self.assertIn("corrupt", self.format_line())
+        self.assertNotIn("legacy_open", self.state())
+
     def test_status_formats_only_when_every_card_is_safe(self):
         self._offsite(self.card)
         self.assertTrue(self._formattable(self.card))
@@ -378,8 +495,14 @@ class Build(unittest.TestCase):
         Path(overlay).write_text(json.dumps({"destinations": {"client_master": {"target_dir": self.dir}}}))
         mock.patch.dict(os.environ, {"RPRESOLVE_CONFIG": overlay}).start()
         mock.patch.object(project, "CALL", self.fake).start()
-        mock.patch.object(project, "OPEN_NAME", lambda: "Demo Project").start()
-        mock.patch.object(project, "_SESSION", object()).start()
+        from rpresolve.mcp.session import ResolveSession
+        self.resolve = mock.Mock()
+        self.live = self.resolve.GetProjectManager.return_value.GetCurrentProject.return_value
+        self.live.GetName.return_value = "Demo Project"
+        self.live.GetUniqueId.return_value = "id-1"
+        mock.patch.dict(os.environ, {"RPRESOLVE_MCP_NO_RESOLVE": "0"}).start()
+        mock.patch.object(project, "_SESSION", ResolveSession(connect=lambda: self.resolve)).start()
+        self.path = Path(project.state_path(self.cfg, "demo"))
         self.out = []
 
     def fake(self, tool, args):
@@ -400,7 +523,7 @@ class Build(unittest.TestCase):
         project.answer(self.cfg, "demo", True, say=self.out.append, **kw)
 
     def answers(self):
-        self.answer(shape="3840x1608")
+        self.answer(shape="3840x1608", resolve_project="Demo Project")
         self.answer(look="/luts/look.cube")
         self.answer(destination="client_master", name_parts=["client=Acme", "slug=demo-cut"])
 
@@ -417,6 +540,184 @@ class Build(unittest.TestCase):
 
     def renders(self):
         return os.path.join(self.dir, "demo", "renders")
+
+    def test_resolved_captures_the_live_project_and_rejects_a_same_name_different_id(self):
+        self.answer(resolved=True)
+        self.answers()  # repeating the name must keep the id
+        st = json.loads(self.path.read_text())
+        self.assertEqual(st["resolve_project"], {"name": "Demo Project", "id": "id-1"})
+        self.assertEqual(st["steps"]["resolve"]["status"], "done")
+        self.live.GetUniqueId.return_value = "another"
+        for apply in (False, True):
+            with self.assertRaisesRegex(project.ProjectError, "expected id-1"):
+                self.build(apply=apply)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(st, json.loads(self.path.read_text()))
+
+    def test_wrong_name_stops_before_a_folder_music_copy_or_tool_call(self):
+        self.answers()
+        packet, _ = self.packet()
+        self.answer(music=(packet, "B", None))
+        os.environ.pop("RPRESOLVE_CONFIG")
+        self.live.GetName.return_value = "Unrelated"
+        with self.assertRaisesRegex(project.ProjectError, "Unrelated.*expected 'Demo Project'"):
+            self.build(apply=True)
+        self.assertFalse(os.path.exists(self.renders()))
+        self.assertFalse((self.path.parent / "builds").exists())
+        self.assertEqual(self.calls, [])
+
+    def test_offline_pin_dry_run_replace_and_unpinned_legacy_build(self):
+        with mock.patch.dict(os.environ, {"RPRESOLVE_MCP_NO_RESOLVE": "1"}):
+            with self.assertRaisesRegex(project.ProjectError, "--resolve-project"):
+                self.answer(resolved=True)
+            with self.assertRaisesRegex(project.ProjectError, "nonempty"):
+                self.answer(resolve_project="   ")
+            with self.assertRaisesRegex(project.ProjectError, "needs --resolve-project"):
+                self.answer(resolve_project_id="id-1")
+            project.answer(self.cfg, "demo", False, resolve_project="Other", say=self.out.append)
+            self.assertFalse(self.path.exists())
+            self.answer(resolve_project="Other")
+            with self.assertRaisesRegex(project.ProjectError, "--replace"):
+                self.answer(resolve_project="Demo Project")
+            self.answer(resolve_project="Demo Project", resolve_project_id="id-1", replace=True)
+            self.answers()
+            self.assertIn("Demo Project (id id-1)", self.status())
+        st = json.loads(self.path.read_text())
+        del st["resolve_project"]
+        self.path.write_text(json.dumps(st))
+        with self.assertRaisesRegex(project.ProjectError, "--resolve-project"):
+            self.build(apply=True)
+        self.assertEqual(self.calls, [])
+        self.resolve.GetProjectManager.assert_not_called()
+
+    def test_cli_explicit_name_and_id_are_recorded_only_by_answer(self):
+        env = {project.CONFIG_ENV: "", "RPRESOLVE_MCP_NO_RESOLVE": "1"}
+        args = ["demo", "--work-root", self.dir, "--resolve-project", "Demo Project",
+                "--resolve-project-id", "id-1", "--apply"]
+        for action, rc in (("answer", 0), ("build", 1)):
+            got, _, err = project.run_cmd(project.module("project", action, *args), env=env)
+            self.assertEqual(got, rc, err)
+            if rc:
+                self.assertIn("pin the Resolve target with project answer", err)
+        self.assertEqual(json.loads(self.path.read_text())["resolve_project"], {"name": "Demo Project", "id": "id-1"})
+
+    def test_two_pieces_keep_separate_manifests_timelines_and_jobs_even_on_a_failed_rebuild(self):
+        self.answers()
+        packet, _ = self.packet()
+        for piece, shape, start in (("horizontal", "1920x1080", 1), ("vertical", "1080x1920", 9)):
+            self.answer(piece=piece, shape=shape, music=(packet, "B", start),
+                        destination="client_master", name_parts=["client=Acme", "slug=" + piece])
+
+        def queue(tool, args):
+            r = self.fake(tool, args)
+            if tool == "queue_render":
+                r["job"]["JobId"] = args["name"]["slug"] + "-job"
+            return r
+
+        with mock.patch.object(project, "CALL", queue):
+            for piece in ("horizontal", "vertical"):
+                self.build(piece=piece, apply=True)
+        built = json.loads(self.path.read_text())["built"]
+        sent = [a["manifest"] for t, a in self.calls if t == "assemble_timeline" and not a["dry_run"]]
+        for i, piece in enumerate(("horizontal", "vertical")):
+            self.assertEqual(built[piece], {"timeline": piece + " [auto]", "job": piece + "-job"})
+            self.assertEqual(Path(sent[i]), self.path.parent / "builds" / piece / "build-manifest.json")
+            self.assertEqual(json.loads(Path(sent[i]).read_text())["music"]["in"], (1, 9)[i])
+            self.assertIn(piece + "-job", self.status())
+
+        def fail(tool, args):
+            if tool == "queue_render":
+                raise ValueError("queue failed")
+            return self.fake(tool, args)
+
+        with mock.patch.object(project, "CALL", fail), self.assertRaisesRegex(project.ProjectError, "queue failed"):
+            self.build(piece="vertical", apply=True)
+        after = json.loads(self.path.read_text())["built"]
+        self.assertEqual(after["horizontal"], built["horizontal"])
+        self.assertEqual(after["vertical"], {"timeline": "vertical [auto]"})
+        self.assertIn("vertical [auto], job not queued", self.status())
+
+    def test_dual_preserves_music_checks_effects_and_each_job(self):
+        self.answers()
+        ledger, exclude = self.picked()
+        packet, _ = self.packet()
+        self.answer(piece="teaser", music=(packet, "B", 7))
+
+        def queue(tool, args):
+            r = self.fake(tool, args)
+            if tool == "queue_render":
+                r["job"]["JobId"] = args["destination"] + "-job"
+            return r
+
+        with mock.patch.object(project, "CALL", queue):
+            project.build_dual(self.cfg, "demo", piece="teaser", vertical_destination="social_9x16_music",
+                               apply=True, say=self.out.append)
+        built = json.loads(self.path.read_text())["built"]
+        real = [(t, a) for t, a in self.calls if not a["dry_run"]]
+        self.assertEqual({a["project_id"] for t, a in real}, {"id-1"})
+        self.assertEqual([t for t, a in real].count("apply_effect"), 2)
+        assembled = [a for t, a in real if t == "assemble_timeline"]
+        self.assertEqual([(a["width"], a["height"]) for a in assembled], [(3840, 1608), (1080, 1920)])
+        for i, key in enumerate(("teaser", "teaser@9x16")):
+            a = assembled[i]
+            self.assertEqual((a["ledger"], a["exclude"]), (ledger, exclude))
+            path = self.path.parent / "builds" / key / "build-manifest.json"
+            self.assertEqual(Path(a["manifest"]), path)
+            self.assertEqual(json.loads(path.read_text())["music"]["in"], 7)
+            self.assertEqual(built[key], {"timeline": a["name"],
+                                         "job": ("client_master-job", "social_9x16_music-job")[i]})
+        self.assertNotIn("music", json.loads(Path(self.manifest).read_text()))
+        self.assertIn("social_9x16_music-job", self.status())
+
+    def test_dual_checks_vertical_before_any_resolve_write(self):
+        self.answers()
+        for dest, crops in (("unknown", None), ("client_master", None), ("social_9x16_music", "absent"),
+                            (None, "absent")):
+            with self.subTest(dest=dest), self.assertRaises(project.ProjectError):
+                project.build_dual(self.cfg, "demo", self.manifest, apply=True, say=self.out.append,
+                                   vertical_destination=dest, vertical_crops=crops)
+        self.assertFalse(self.calls)
+        self.assertNotIn("built", json.loads(self.path.read_text()))
+
+    def test_dual_crops_duplicate_the_montage_and_preserve_master_on_companion_queue_failure(self):
+        self.answers()
+        crops = self.path.parent / "crops.json"
+        crops.write_text("{}")
+
+        def apply(tool, args):
+            r = self.fake(tool, args)
+            if tool == "vertical_apply":
+                r["create"] = True
+            if tool == "queue_render" and args["destination"] == "social_9x16_music":
+                raise ValueError("queue failed")
+            return r
+
+        with mock.patch.object(project, "CALL", apply), self.assertRaisesRegex(project.ProjectError, "queue failed"):
+            project.build_dual(self.cfg, "demo", self.manifest, apply=True, say=self.out.append,
+                               vertical_destination="social_9x16_music", vertical_crops=str(crops))
+        built = json.loads(self.path.read_text())["built"]
+        self.assertEqual(built["@project"], {"timeline": "demo [auto]", "job": "j1"})
+        self.assertEqual(built["@project@9x16"], {"timeline": "demo 9x16 [auto]"})
+        real = [(t, a) for t, a in self.calls if not a["dry_run"]]
+        self.assertEqual([t for t, a in real].count("apply_effect"), 1)
+        self.assertEqual(real[-1][0], "vertical_apply")
+        self.assertEqual(real[-1][1]["track"], 2)
+        self.assertEqual(real[-1][1]["source_timeline"], "demo [auto]")
+
+    def test_unscoped_legacy_build_survives_and_piece_paths_are_validated(self):
+        self.answers()
+        st = json.loads(self.path.read_text())
+        st["built"] = {"timeline": "old", "job": "old-id"}
+        st["pieces"] = {"../escape": {}}
+        self.path.write_text(json.dumps(st))
+        with self.assertRaisesRegex(project.ProjectError, "a piece is a slug"):
+            self.build(piece="../escape", apply=True)
+        del st["pieces"]
+        self.path.write_text(json.dumps(st))
+        self.build(apply=True)
+        built = json.loads(self.path.read_text())["built"]
+        self.assertEqual(built["@legacy"], st["built"])
+        self.assertEqual(built["@project"], {"timeline": "demo [auto]", "job": "j1"})
 
     def test_a_destination_with_no_target_dir_renders_under_the_work_root(self):
         self.answers()
@@ -517,7 +818,7 @@ class Build(unittest.TestCase):
         self.assertIn("music (optional)", self.status())
         self.answer(look="/luts/look.cube")
         self.answer(destination="client_master", name_parts=["client=Acme", "slug=demo-cut"])
-        self.answer(music=(pk, "B", None))
+        self.answer(music=(pk, "B", None), resolve_project="Demo Project")
         text = self.status()
         self.assertIn('recorded: shape: {"width": 3840, "height": 1608}', text)
         self.assertNotIn("open: ", text)
@@ -571,6 +872,8 @@ class Build(unittest.TestCase):
     def test_apply_runs_in_order_each_with_its_own_sha_and_records_the_job(self):
         self.answers()
         self.build(apply=True)
+        for _, args in self.calls:
+            self.assertEqual((args["project"], args["project_id"]), ("Demo Project", "id-1"))
         real = [(t, a) for t, a in self.calls if not a["dry_run"]]
         self.assertEqual([t for t, _ in real], ["assemble_timeline", "apply_effect", "apply_grade",
                                                 "apply_grade", "queue_render"])
@@ -604,7 +907,7 @@ class Build(unittest.TestCase):
             self.answer(music=(pk, "B", None))
         text = self.build(apply=True)
         sent = self.calls[0][1]["manifest"]
-        self.assertEqual(sent, os.path.join(self.dir, "demo", "build-manifest.json"))
+        self.assertEqual(sent, os.path.join(self.dir, "demo", "builds", "@project", "build-manifest.json"))
         self.assertEqual(json.load(open(sent))["music"], {"path": os.path.join(root, "a", "tone one.wav"), "in": 4.0})
         self.assertNotIn("music", json.load(open(self.manifest)))  # the picked manifest is untouched
         self.assertIn("music:", text)
@@ -670,7 +973,7 @@ class Build(unittest.TestCase):
         pk, _ = self.packet()
         self.answer(music=(pk, "B", None))
         self.build()
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "demo", "build-manifest.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "demo", "builds")))
         self.assertFalse(os.path.exists(os.path.dirname(self.calls[0][1]["manifest"])))  # temp copy removed
 
     def test_a_letter_the_packet_does_not_hold_is_refused(self):

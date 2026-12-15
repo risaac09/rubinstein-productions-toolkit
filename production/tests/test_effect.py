@@ -998,3 +998,111 @@ class TestLedgerAtBuild(Base):
             self.fx(ledger=bad)
         with self.assertRaisesRegex(workflows.Refused, "no effects ledger"):
             self.fx(ledger=self.write("none.json", [{"plan": "a"}]))
+
+
+class TestMotionKitMacros(Base):
+    def setUp(self):
+        super().setUp()
+        self.auto = self.make_auto()
+        self.items = self.auto.tracks["video"][0]
+        for it in self.items:
+            give_fusion(it)
+        rf.CALLS.clear()
+
+    def run_fx(self, effect, params=None, items=(1,)):
+        args = {"timeline": "Edit [auto]", "effect": effect, "items": list(items)}
+        if params is not None:
+            args["params"] = params
+        return run_twice("apply_effect", args, self.resolve)
+
+    def comp(self, effect, i=0):
+        return self.items[i].comps["rp-fx " + effect]
+
+    def test_letterbox_close_default_and_open_params(self):
+        _, real = self.run_fx("letterbox-close")
+        self.assertTrue(real["results"][0]["ok"], real["results"])
+        comp = self.comp("letterbox-close")
+        self.assertIs(comp.FindTool("Merge1").links["Foreground"], comp.FindTool("MediaIn1"))
+        self.assertIs(comp.FindTool("Merge1").links["Background"], comp.FindTool("Background1"))
+        self.assertIs(comp.FindTool("Merge1").links["EffectMask"], comp.FindTool("Rectangle1"))
+        self.assertIs(comp.FindTool("MediaOut1").links["Input"], comp.FindTool("Merge1"))
+        keys = comp.FindTool("Rectangle1Height").keys
+        self.assertEqual(sorted(keys), [0, 18])
+        self.assertEqual((keys[0][1], keys[18][1]), (1, 0.75))
+        _, real2 = self.run_fx("letterbox-close", {"direction": "open", "height": 0.6}, items=(2,))
+        self.assertTrue(real2["results"][0]["ok"], real2["results"])
+        keys2 = self.comp("letterbox-close", 1).FindTool("Rectangle1Height").keys
+        self.assertEqual((keys2[0][1], keys2[18][1]), (0.6, 1.0))
+        self.assertEqual(keys2[0]["RH"][2], 0)
+        self.assertEqual(keys2[18]["LH"][2], 0)
+
+    def test_whip_slide_default_and_right_direction(self):
+        _, real = self.run_fx("whip-slide")
+        self.assertTrue(real["results"][0]["ok"], real["results"])
+        comp = self.comp("whip-slide")
+        self.assertIs(comp.FindTool("Transform1").links["Input"], comp.FindTool("MediaIn1"))
+        self.assertIs(comp.FindTool("DirectionalBlur1").links["Input"], comp.FindTool("Transform1"))
+        self.assertIs(comp.FindTool("MediaOut1").links["Input"], comp.FindTool("DirectionalBlur1"))
+        self.assertEqual(comp.FindTool("Transform1").values["Edges"], 3)
+        self.assertEqual(comp.FindTool("Transform1").values["MotionBlur"], 1)
+        xkeys = comp.FindTool("XYPath1X").keys
+        self.assertEqual(sorted(xkeys), [0, 7])
+        self.assertEqual((xkeys[0][1], xkeys[7][1]), (1.35, 0.5))
+        bkeys = comp.FindTool("DirectionalBlur1Length").keys
+        self.assertEqual(sorted(bkeys), [0, 7])
+        self.assertEqual((bkeys[0][1], bkeys[7][1]), (0.06, 0))
+        _, real2 = self.run_fx("whip-slide", {"direction": "right"}, items=(2,))
+        self.assertTrue(real2["results"][0]["ok"], real2["results"])
+        xkeys2 = self.comp("whip-slide", 1).FindTool("XYPath1X").keys
+        self.assertEqual((xkeys2[0][1], xkeys2[7][1]), (-0.35, 0.5))
+        self.assertEqual(real2["results"][0]["params"]["XYPath1X@0"], -0.35)
+
+    def test_white_matte_flash_default_and_strip_opacity_params(self):
+        _, real = self.run_fx("white-matte-flash")
+        self.assertTrue(real["results"][0]["ok"], real["results"])
+        comp = self.comp("white-matte-flash")
+        self.assertIs(comp.FindTool("Merge1").links["Background"], comp.FindTool("MediaIn1"))
+        self.assertIs(comp.FindTool("Merge1").links["Foreground"], comp.FindTool("Background1"))
+        self.assertIs(comp.FindTool("Merge1").links["EffectMask"], comp.FindTool("Rectangle1"))
+        self.assertIs(comp.FindTool("MediaOut1").links["Input"], comp.FindTool("Merge1"))
+        bg = comp.FindTool("Background1").values
+        self.assertEqual((bg["TopLeftRed"], bg["TopLeftGreen"], bg["TopLeftBlue"]), (1, 1, 1))
+        keys = comp.FindTool("Merge1Blend").keys
+        self.assertEqual(sorted(keys), [0, 7])
+        self.assertEqual((keys[0][1], keys[7][1]), (0.85, 0))
+        _, real2 = self.run_fx("white-matte-flash", {"opacity": 0.6, "strip": 0.2}, items=(2,))
+        self.assertTrue(real2["results"][0]["ok"], real2["results"])
+        comp2 = self.comp("white-matte-flash", 1)
+        self.assertEqual(comp2.FindTool("Merge1Blend").keys[0][1], 0.6)
+        self.assertEqual(comp2.FindTool("Rectangle1").values["Height"], 0.2)
+        self.assertEqual(real2["results"][0]["params"],
+                         {"Merge1Blend@0": 0.6, "Rectangle1.Height": 0.2})
+
+    def test_motion_kit_param_validation_and_schema(self):
+        v = cmd_effect.validate_params
+        self.assertEqual(v("letterbox-close", {"direction": "close", "height": 0}),
+                         {"direction": "close", "height": 0})
+        self.assertEqual(v("whip-slide", {"direction": "right"}), {"direction": "right"})
+        self.assertEqual(v("white-matte-flash", {"opacity": 1, "strip": 0.25}),
+                         {"opacity": 1, "strip": 0.25})
+        bad = [
+            ("letterbox-close", {"direction": "left"}),
+            ("letterbox-close", {"height": -0.1}),
+            ("letterbox-close", {"height": 1.2}),
+            ("whip-slide", {"direction": "close"}),
+            ("whip-slide", {"height": 0.5}),
+            ("white-matte-flash", {"opacity": 0}),
+            ("white-matte-flash", {"opacity": 1.5}),
+            ("white-matte-flash", {"strip": 0}),
+            ("white-matte-flash", {"strip": -0.2}),
+            ("white-matte-flash", {"direction": "left"}),
+        ]
+        for effect, params in bad:
+            with self.assertRaises(workflows.Refused, msg=(effect, params)):
+                v(effect, params)
+        tool = REG.get("apply_effect")
+        for effect in ("letterbox-close", "whip-slide", "white-matte-flash"):
+            self.assertEqual(schema.validate(tool.input_schema,
+                                             {"project": "P", "timeline": "T", "effect": effect}),
+                             [])
+        self.assertEqual(len(cmd_effect.WIRING), 13)
