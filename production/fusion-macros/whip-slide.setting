@@ -1,0 +1,63 @@
+{
+	Tools = ordered() {
+		Transform1 = Transform {
+			ViewInfo = OperatorInfo { Pos = { 0, 0 } },
+			CtrlWZoom = false,
+			Inputs = {
+				Edges = Input { Value = 3 },
+				MotionBlur = Input { Value = 1 },
+				Quality = Input { Value = 6 },
+				ShutterAngle = Input { Value = 270 },
+				Center = Input {
+					Source = "Value",
+					SourceOp = "XYPath1"
+				}
+			}
+		},
+		XYPath1 = XYPath {
+			DrawMode = "ModifyOnly",
+			Inputs = {
+				X = Input {
+					Source = "Value",
+					SourceOp = "XYPath1X"
+				},
+				Y = Input { Value = 0.5 }
+			},
+			ShowKeyPoints = false
+		},
+		XYPath1X = BezierSpline {
+			SplineColor = { Blue = 0, Green = 0, Red = 255 },
+			CtrlWZoom = false,
+			NameSet = true,
+			KeyFrames = {
+				[0] = { 1.35, RH = { 2.33333333333333, 1.35 } },
+				[7] = { 0.5, LH = { 4.66666666666667, 0.5 } }
+			}
+		},
+		DirectionalBlur1 = DirectionalBlur {
+			ViewInfo = OperatorInfo { Pos = { 0, 0 } },
+			CtrlWZoom = false,
+			Inputs = {
+				Input = Input {
+					SourceOp = "Transform1",
+					Source = "Output"
+				},
+				Type = Input { Value = 0 },
+				Angle = Input { Value = 0 },
+				Length = Input {
+					SourceOp = "DirectionalBlur1Length",
+					Source = "Value"
+				}
+			}
+		},
+		DirectionalBlur1Length = BezierSpline {
+			SplineColor = { Blue = 219, Green = 243, Red = 153 },
+			CtrlWZoom = false,
+			NameSet = true,
+			KeyFrames = {
+				[0] = { 0.06, RH = { 2.33333333333333, 0.06 } },
+				[7] = { 0, LH = { 4.66666666666667, 0 } }
+			}
+		}
+	}
+}

@@ -45,6 +45,7 @@ TITLE_ANIMATIONS = ("cut", "fade", "slide", "word")
 TITLE_OPTIONAL = {"role"}   # decon_titles.ROLES; recipes from before roles have none
 TITLE_ROLES = ("caption", "title", "ui")
 SOUND_KINDS = ("speech", "sung", "music", "hallucination", "uncertain")
+SWELL_KINDS = ("whoosh", "riser")
 RULES = {"reuse", "min_shot_s", "snap_to_beat", "end"}
 SLOT = {"role", "seconds", "query", "move", "speed", "transition_out", "effect", "scale", "text"}
 SLOT_OPTIONAL = {"secondaries", "ramp", "freeze"}
@@ -225,11 +226,12 @@ def _title_problems(titles):
 
 
 def _sound_problems(sd, n_slots):
-    """sound: {integrated_lufs, lra_lu, curve_db, spans, hits} from decon's sound map."""
+    """sound: {integrated_lufs, lra_lu, curve_db, spans, hits[, swells]} from decon's sound map."""
     if not isinstance(sd, dict):
         return ["sound must be an object"]
     keys = {"integrated_lufs", "lra_lu", "curve_db", "spans", "hits"}
-    p = [f"sound: unknown field '{k}'" for k in sorted(set(sd) - keys)]
+    optional = {"swells"}
+    p = [f"sound: unknown field '{k}'" for k in sorted(set(sd) - keys - optional)]
     p += [f"sound: missing field '{k}'" for k in sorted(keys - set(sd))]
     for k in ("integrated_lufs", "lra_lu"):
         if k in sd and sd[k] is not None and not _num(sd[k]):
@@ -252,6 +254,20 @@ def _sound_problems(sd, n_slots):
                 and isinstance(x["slot"], int) and not isinstance(x["slot"], bool)
                 and 2 <= x["slot"] <= n_slots):
             p.append(f"sound.hits {j}: {{slot, offset_frames}}, slot a whole number from 2 to {n_slots}")
+    if "swells" in sd:
+        sw = sd["swells"]
+        if not isinstance(sw, list):
+            p.append("sound.swells must be a list")
+        else:
+            for j, x in enumerate(sw, 1):
+                if not (isinstance(x, dict)
+                        and set(x) == {"slot", "offset_frames", "rise_s", "rise_db", "kind"}
+                        and isinstance(x["slot"], int) and not isinstance(x["slot"], bool)
+                        and 2 <= x["slot"] <= n_slots
+                        and _num(x["offset_frames"]) and _num(x["rise_s"]) and x["rise_s"] > 0
+                        and _num(x["rise_db"]) and x["rise_db"] > 0 and x["kind"] in SWELL_KINDS):
+                    p.append(f"sound.swells {j}: {{slot, offset_frames, rise_s, rise_db, kind}}, "
+                             f"slot 2..{n_slots}, kind one of {', '.join(SWELL_KINDS)}")
     return p
 
 

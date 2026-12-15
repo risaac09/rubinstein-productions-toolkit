@@ -125,8 +125,22 @@ def review_log_path(cfg, slug):
 
 
 def new_state(slug):
-    return {"schema": 1, "slug": slug, "cards": [], "open": [],
+    return {"schema": 1, "slug": slug, "cards": [], "open": [], "card_state": {},
             "steps": {k: {"status": "pending", "note": ""} for k, _ in STEPS}}
+
+
+CARD_FIELDS = ("detect_review", "detect_corrupt", "open")
+
+
+def _summarize_cards(st):
+    """Keep the original flat lists readable. Two cards may have the same clip names."""
+    rows = [st["card_state"].get(card, {}) for card in st["cards"]]
+    for field in CARD_FIELDS:
+        st[field] = [item for row in rows for item in row.get(field, [])]
+    if all("open" in row for row in rows):
+        st.pop("legacy_open", None)
+    else:
+        st["open"].extend(st.get("legacy_open", []))
 
 
 def read_state(path, slug):
@@ -140,6 +154,23 @@ def read_state(path, slug):
         raise ProjectError(f"{path}: not a readable project state")
     for k, _ in STEPS:
         st["steps"].setdefault(k, {"status": "pending", "note": ""})
+    if "card_state" not in st:
+        # The old writer kept only the last detect run. Its results are attributable
+        # for one card. With several, keep the warnings until each has been rescanned.
+        st["card_state"] = {}
+        if len(st["cards"]) == 1:
+            st["card_state"][st["cards"][0]] = {k: st[k] for k in CARD_FIELDS if k in st}
+            if st["steps"]["identify"]["status"] == "done":
+                st.setdefault("card_done", {}).setdefault("identify", st["cards"][:])
+        elif st["cards"]:
+            st["legacy_open"] = st.get("open", [])
+            for card in st["cards"]:
+                st["card_state"][card] = {
+                    k: [p for p in st.get(k, []) if p.startswith(card + os.sep)]
+                    for k in ("detect_review", "detect_corrupt")}
+            st.setdefault("card_done", {})["identify"] = []
+    if isinstance(st.get("built", {}).get("timeline"), str):
+        st["built"] = {"@legacy": st["built"]}  # the old writer didn't record which piece
     return st
 
 
@@ -230,6 +261,8 @@ class Chain:
         """A per-card step is done for the card in hand; a state from before cards were tracked
         counts its done steps for the first card."""
         if key in PER_CARD:
+            if key == "identify":
+                return _identified(self.st, self.card)
             held = self.st.get("card_done", {}).get(key)
             if held is None and self.st["steps"][key]["status"] in ("done", "skipped"):
                 held = self.st["cards"][:1]
@@ -289,6 +322,12 @@ def step_copy(ch, target, cam):
     return dest
 
 
+def _identified(st, card):
+    row = st["card_state"].get(card, {})
+    return all(isinstance(row.get(k), list) for k in ("detect_review", "detect_corrupt")) and (
+        card in st.get("card_done", {}).get("identify", []))
+
+
 def step_identify(ch, card):
     c = rpcard.load(card)
     if (c["record"] or {}).get("project") == ch.slug:
@@ -303,17 +342,25 @@ def step_identify(ch, card):
     with Ticker(ch.tick, "detect", lambda: f"{done} of {len(files)} clips"):
         for i in range(0, len(files), BATCH):
             rc, out, err = RUN(module("detect", *files[i:i + BATCH], "--json"))
-            if rc == 1:
+            if rc not in (0, 2):
                 raise Stop(f"detect failed: {(err or out).strip()[-200:]}")
             try:
-                rows += json.loads(out)
+                batch = json.loads(out)
             except ValueError:
                 raise Stop("detect printed no JSON")
+            if not isinstance(batch, list) or not batch or not all(
+                    isinstance(r, dict) and r.get("profile") and isinstance(r.get("path"), str) for r in batch):
+                raise Stop("detect returned no usable clip results")
+            if c["clips"] and set(files[i:i + BATCH]) - {r["path"] for r in batch}:
+                raise Stop("detect did not report every recorded clip")
+            rows += batch
             done = min(i + BATCH, len(files))
             ch.tick(f"  detect: {done} of {len(files)} clips")
     review = sorted(r["path"] for r in rows if r.get("profile") in ("review", "corrupt"))
-    ch.st["detect_review"] = review
-    ch.st["detect_corrupt"] = sorted(r["path"] for r in rows if r.get("profile") == "corrupt")
+    ch.st["card_state"][card] = {
+        "detect_review": review,
+        "detect_corrupt": sorted(r["path"] for r in rows if r.get("profile") == "corrupt")}
+    _summarize_cards(ch.st)
     ch.say(f"  detect: {len(rows)} clip(s), {len(review)} for review")
     ch.mark("identify", "done", f"{len(rows)} clips, {len(review)} for review")
 
@@ -322,14 +369,21 @@ def step_ask(ch, card):
     c = rpcard.load(card)
     squeeze = [o for o in c["open"] if o.startswith("squeeze ")]
     # a review row leaves open once a person recorded the clip's colour mode on the card
-    corrupt = ch.st.get("detect_corrupt", [])  # stays open: no answer makes a corrupt file whole
-    profile = [p for p in ch.st.get("detect_review", []) if p in corrupt
+    row = ch.st["card_state"][card]
+    corrupt = row["detect_corrupt"]  # stays open: no answer makes a corrupt file whole
+    profile = [p for p in row["detect_review"] if p in corrupt
                or not (rpcard.clip_for(c, p)[0] and rpcard.profile_answer(c, rpcard.clip_for(c, p)[0]))]
-    ch.st["open"] = squeeze + [f"{'corrupt' if p in corrupt else 'profile'} {os.path.basename(p)}" for p in profile]
+    row["open"] = squeeze + [f"{'corrupt' if p in corrupt else 'profile'} {os.path.basename(p)}" for p in profile]
+    _summarize_cards(ch.st)
     if not squeeze:
-        ch.mark("ask", "done", "squeeze answered for every clip"
-                + (f"; {len(profile)} detect review row(s) listed in open: project answer {ch.slug} "
-                   "--profile P [--clip ID ...] --apply" if profile else ""))
+        pending = sum(o.startswith("squeeze ") for o in ch.st["open"])
+        if pending:
+            ch.mark("ask", "waiting", f"{pending} squeeze question(s) on other cards")
+        else:
+            reviews = sum(o.startswith("profile ") for o in ch.st["open"])
+            ch.mark("ask", "done", "squeeze answered for every clip"
+                    + (f"; {reviews} detect review row(s) listed in open: project answer {ch.slug} "
+                       "--profile P [--clip ID ...] --apply" if reviews else ""))
         return
     names = [next((k["relpath"] for k in c["clips"] if k["clip_id"] == o[len("squeeze "):]), None) for o in squeeze]
     only = [os.path.join(card, n) for n in names if n]
@@ -384,7 +438,7 @@ def resolve_call(slug):
 def step_resolve(ch):
     if ch.st["steps"]["resolve"]["status"] == "done":
         return
-    ch.say("  a person creates the empty project in Resolve (the API cannot); then: " + resolve_call(ch.slug))
+    ch.say("  a person creates the empty project in Resolve, then: " + resolve_call(ch.slug))
     ch.mark("resolve", "waiting", "waits on a person creating the project")
     raise Stop(f"needs a person to create the Resolve project, then run set_color_management; "
                f"project answer {ch.slug} --resolved --apply records it")
@@ -518,10 +572,12 @@ def _profile_plan(st, profile, clips, replace):
     `replace`, a clip that holds an answer."""
     if profile not in rpcard.PROFILES:
         raise ProjectError(rpcard.profile_problem(profile))
-    corrupt = set(st.get("detect_corrupt") or [])
-    review, plan, seen = [p for p in st.get("detect_review") or [] if p not in corrupt], [], set()
+    plan, seen = [], set()
     for card in st["cards"]:
         c = rpcard.load(card)
+        row = st["card_state"].get(card, {})
+        corrupt = set(row.get("detect_corrupt", []))
+        review = [p for p in row.get("detect_review", []) if p not in corrupt]
         asked = [k for k in (rpcard.clip_for(c, p)[0] for p in review) if k]
         if clips:
             hit = [k for k in c["clips"] if k["clip_id"] in clips or os.path.basename(k["relpath"]) in clips]
@@ -568,15 +624,43 @@ def _music_pick(cfg, key_dir, letter, start=None):
     return {"path": path, "in": float(key.get("in", 0) if start is None else start), "letter": letter.upper()}
 
 
+def _resolve_pin(name, unique_id, previous, replace):
+    """An explicit name works offline. Otherwise capture the open project once, at answer time."""
+    from . import api
+    if name is None:
+        if unique_id is not None:
+            raise ProjectError("--resolve-project-id needs --resolve-project NAME")
+        try:
+            pin = api.ProjectPin(_session().project()[2])
+        except api.ResolveAPIError as e:
+            raise ProjectError(f"cannot pin Resolve ({e}), give --resolve-project NAME to record it offline")
+        name, unique_id = pin.name, pin.unique_id
+    if not isinstance(name, str) or not name.strip():
+        raise ProjectError("--resolve-project needs a nonempty name")
+    if unique_id is not None and (not isinstance(unique_id, str) or not unique_id.strip()):
+        raise ProjectError("--resolve-project-id needs a nonempty id")
+    if previous and previous["name"] == name and unique_id is None:
+        return previous  # repeating the name must not weaken a pin
+    if previous and not replace and (previous["name"] != name or
+                                     (previous.get("id") and previous["id"] != unique_id)):
+        raise ProjectError(f"Resolve project already pinned to {previous['name']!r}, give --replace to change it")
+    return {"name": name, **({"id": unique_id} if unique_id else {})}
+
+
 def answer(cfg, slug, apply, squeeze=None, clips=(), resolved=False, say=print,
            shape=None, look=None, destination=None, name_parts=(), music=None, pick=None, piece=None,
-           replace=False, clear_music=False, profile=None):
+           replace=False, clear_music=False, profile=None, resolve_project=None, resolve_project_id=None):
     """Record an answer through `card set` (squeeze, or the colour mode of detect review clips), that the Resolve project is set up, or one of the
     build answers (shape, look, destination, music, the picked manifest) in the project state:
     the project's, or with `piece` that piece's own, which a build of it reads over the project's."""
     ch = Chain(cfg, slug, apply, say)
-    if piece and not SLUG.match(piece):
+    if piece is not None and not SLUG.fullmatch(piece):
         raise ProjectError(f"--piece {piece!r}: a piece is a slug (lower-case words joined by hyphens)")
+    pin = None
+    if resolved or resolve_project is not None or resolve_project_id is not None:
+        if piece or clear_music:
+            raise ProjectError("record the Resolve project separately from --piece or --clear-music")
+        pin = _resolve_pin(resolve_project, resolve_project_id, ch.st.get("resolve_project"), replace)
     where = ch.st.setdefault("pieces", {}).setdefault(piece, {}) if piece else ch.st.setdefault("answers", {})
     if clear_music:
         real = lambda m: m and not m.get("none")  # a piece's "no music" marker is not a pick
@@ -601,24 +685,36 @@ def answer(cfg, slug, apply, squeeze=None, clips=(), resolved=False, say=print,
             raise ProjectError(f"--shape {shape!r}: use WIDTHxHEIGHT, such as 1920x1080")
         todo.append(("shape", {"width": int(m[1]), "height": int(m[2])}))
     if look:
-        todo.append(("look", {"lut": look}))
+        if look.strip().lower() == "none":
+            todo.append(("look", {"none": True}))
+        elif look.lower().endswith(".drx"):
+            todo.append(("look", {"drx": look}))
+        else:
+            todo.append(("look", {"lut": look}))
     if destination:
         todo.append(("destination", {"key": destination, "name": _name_parts(name_parts)}))
     if music:
         todo.append(("music", _music_pick(cfg, *music)))
     if pick:
         todo.append(("pick", _pick(*pick)))
+    if pin:
+        if resolved:
+            ch.st["steps"]["resolve"] = {"status": "done", "note": "project created and colour set by a person"}
+        elif pin != ch.st.get("resolve_project"):
+            ch.st["steps"]["resolve"] = {"status": "pending", "note": "confirm colour with --resolved"}
+        ch.st["resolve_project"] = pin
     for key, value in todo:
         _record(ch, key, value, say, where)
-    if todo:
+    if pin:
+        say(f"resolve: {pin['name']!r}" + ("" if apply else " (dry run: not written)"))
+    if todo or (pin and squeeze is None and profile is None):
+        if pin and not todo:
+            ch.save()
         return 0
     if piece:
         raise ProjectError("--piece goes with the build answers (shape, look, destination, music, pick)")
     if not ch.st["cards"]:
         raise ProjectError(f"{slug}: no card in {ch.path}; run project start first")
-    if resolved:
-        ch.mark("resolve", "done", "project created and colour set by a person")
-        say("resolve: recorded" + ("" if apply else " (dry run: not written)"))
     profiles = _profile_plan(ch.st, profile, set(clips), replace) if profile is not None else []
     if squeeze is not None:
         for card in ch.st["cards"] if not replace else ():
@@ -641,32 +737,58 @@ def answer(cfg, slug, apply, squeeze=None, clips=(), resolved=False, say=print,
             return 1
     if profiles and apply:
         say(f"open is refreshed by the next run: project start {profiles[0][0]} --apply")
+    if pin:
+        ch.save()
     return 0
 
 
-def unsafe_to_format(cards):
-    """Why the cards may not be formatted, or "" when every one may: each must load, carry an offsite.txt
-    that names it, and have no record changed since that check. Fails closed on no cards or an unreadable one."""
+def unsafe_to_format(cards, detect_corrupt=()):
+    """Return a refusal unless every local copy verifies now and has a current offsite proof."""
     if not cards:
         return "this project holds no card"
+    if detect_corrupt:
+        return f"detect flagged corrupt footage: {next(iter(detect_corrupt))}"
     for card in cards:
         try:
-            c = rpcard.load(card)
-        except (rpcard.CardError, OSError) as e:
+            c = rpcard.load(card, check_open=False)
+            if c["root"] != os.path.abspath(card):
+                return f"{card}: missing card folder or sidecars"
+            if c["problems"]:
+                return f"{card}: {c['problems'][0]}"
+            if not c["offsite"]["ok"]:
+                return f"no offsite.txt names {card}"
+            if rpcard._record_newer(c["root"], c["offsite"]["checked_utc"]):
+                return f"{card}: offsite record is stale or unreadable"
+            listed = c["sums"]["files"]
+            if not listed:
+                return f"{card}: missing or empty SHA256SUMS"
+            for clip in c["clips"]:
+                for rel in (clip["relpath"], clip.get("proxy")):
+                    if rel is not None and os.path.normpath(rel) not in listed:
+                        return f"{card}: recorded clip {rel} missing from SHA256SUMS"
+            problems = rpcard.verify_sums(c, full=True)
+            if problems:
+                return f"{card}: {problems[0]}"
+        except (rpcard.CardError, OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError) as e:
             return f"{card} cannot be read ({e})"
-        if not c["offsite"]["ok"]:
-            return f"no offsite.txt names {card}"
-        stale = [o for o in c["open"] if o.startswith("offsite record")]
-        if stale:
-            return f"{card}: {stale[0]}"
     return ""
+
+
+def _format_refusal(st):
+    corrupt = list(st.get("detect_corrupt", []))
+    for card in st["cards"]:
+        if not _identified(st, card):
+            return f"identify incomplete for {card}, run project start on that card with --apply"
+        corrupt.extend(st["card_state"][card]["detect_corrupt"])
+    corrupt.extend(o for o in st["open"] if o.startswith("corrupt "))
+    return unsafe_to_format(st["cards"], corrupt)
 
 
 def status(cfg, slug, say=print):
     """The nine steps with their state; for 7 to 9 the next command (none for 7 once a pick is
     recorded, only the build for 8 once its answers are); each answer as recorded and those still
     open; a recorded destination with no render folder; whether the card may be formatted (true
-    only when every card has an offsite.txt that names it and no changed record)."""
+    only after checking detection, the current copies and their offsite records)."""
     ch = Chain(cfg, slug, False, say)
     if not os.path.isfile(ch.path):
         raise ProjectError(f"{slug}: no {ch.path}; run project start first")
@@ -678,8 +800,18 @@ def status(cfg, slug, say=print):
         say(f"{i}. {title}: {s['status']}" + (f" ({s['note']})" if s["note"] else ""))
         if key in NEXT and s["status"] != "done" and not (key == "shotlist" and any("pick" in a for a in levels)):
             say(f"   next: {BUILD_NEXT if key == 'build' and ready else NEXT[key]}")
-    for o in ch.st.get("open", []):
-        say(f"open: {o}")
+    for card in ch.st["cards"]:
+        for o in ch.st["card_state"].get(card, {}).get("open", []):
+            say(f"open: {o} ({card})")
+    for o in ch.st.get("legacy_open", []):
+        say(f"open: {o} (before per-card detection)")
+    pin = ch.st.get("resolve_project")
+    if pin:
+        say(f"Resolve project: {pin['name']}" + (f" (id {pin['id']})" if pin.get("id") else ""))
+    else:
+        say(f"open: Resolve project: project answer {slug} --resolve-project NAME --apply")
+    for piece, built in sorted(ch.st.get("built", {}).items()):
+        say(f"built for {piece}: {built['timeline']}, job {built.get('job') or 'not queued'}")
 
     def shown(v):
         return json.dumps({k: x for k, x in v.items() if k not in ("by", "at")}) + f" ({v['by']}, {v['at']})"
@@ -694,9 +826,9 @@ def status(cfg, slug, say=print):
     for key in sorted({a["destination"]["key"] for a in levels if "destination" in a}):
         _, folder, problem, _ = render_folder(cfg, slug, key)
         say(f"open: render folder: {problem}" if problem else f"render folder for '{key}': {folder}")
-    why = unsafe_to_format(ch.st["cards"])
+    why = _format_refusal(ch.st)
     say("may the card be formatted: " + (f"no, {why}" if why
-        else "yes, every card has an offsite.txt that names it"))
+        else "yes, every copy passed SHA256SUMS and has a current offsite record"))
     if not any("music" in a for a in levels) and cfg.get("music_root") \
             and os.path.isfile(os.path.join(cfg["music_root"], "library.json")):
         say(f"music (optional): python3 resolve_workflow.py music candidates {cfg['music_root']} --manifest M --out DIR; "
@@ -710,7 +842,6 @@ def call_tool(name, args):
     """Run one MCP tool's own handler in this process, args checked against its schema."""
     from .mcp import schema, server
     from .mcp.registry import ToolContext
-    from .mcp.session import ResolveSession
     tool = server.build_registry().get(name)
     args = schema.with_defaults(tool.input_schema, args)
     problems = schema.validate(tool.input_schema, args)
@@ -719,19 +850,31 @@ def call_tool(name, args):
     return tool.handler(args, ToolContext(session=_SESSION))
 
 
-def open_project_name():
-    from . import api
-    return api.current_project(_SESSION.get())[1].GetName()
-
-
 def _session():
     from .mcp.session import ResolveSession
-    return ResolveSession()
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = ResolveSession()
+    return _SESSION
 
 
 _SESSION = None
 CALL = call_tool
-OPEN_NAME = open_project_name
+
+
+def _build_target(st):
+    """Check the saved identity before any output. Keep that ID through every tool call."""
+    from . import api
+    pin = st.get("resolve_project")
+    if not isinstance(pin, dict) or not isinstance(pin.get("name"), str) or not pin["name"].strip():
+        raise ProjectError(f"no Resolve project pinned: project answer {st['slug']} --resolve-project NAME --apply")
+    if "id" in pin and (not isinstance(pin["id"], str) or not pin["id"].strip()):
+        raise ProjectError("invalid Resolve project id in project.json")
+    try:
+        live = _session().pin_for_write(pin["name"], pin.get("id"))[3]
+    except api.ResolveAPIError as e:
+        raise ProjectError(f"nothing was built: {e}")
+    return {"project": pin["name"], "project_id": live.unique_id}
 
 
 def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=None):
@@ -744,8 +887,10 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
     music when a music pick is recorded. A dry
     run prints every step's dry run (a step after the assemble that needs the timeline to exist
     says so); --apply runs each for real with the plan_sha of its own dry run."""
-    global _SESSION
     ch = Chain(cfg, slug, apply, say)
+    if piece is not None and not SLUG.fullmatch(piece):
+        raise ProjectError(f"--piece {piece!r}: a piece is a slug (lower-case words joined by hyphens)")
+    build_key = piece or "@project"
     if piece and piece not in ch.st.get("pieces", {}):
         raise ProjectError(f"no answers recorded for piece {piece!r}: project answer {slug} --piece {piece} ... --apply")
     ans = _answers(ch.st, piece)
@@ -763,6 +908,7 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
             if render_folder(cfg, slug, o["key"], o["name"])[3] == out_file:
                 raise ProjectError(f"nothing was built: piece {p!r} renders to the same file ({out_file}); "
                                    "give one of them other name parts")
+    base = _build_target(ch.st)
     if target and apply:  # before the assemble, so a folder that cannot be made stops it all
         try:
             os.makedirs(target, exist_ok=True)
@@ -795,16 +941,15 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
                 f"project answer {slug}{piece_flag} --clear-music --apply")
         elif not own:  # the picked manifest is never edited: build from a copy that holds the pick
             doc["music"] = {"path": music["path"], "in": music["in"]}
-            # beside the state on --apply; a dry run needs a real file for the tool's dry run, so a temp one
+            # Only validated piece slugs enter paths. Timeline display names can contain slashes.
             scratch = None if apply else tempfile.mkdtemp(prefix="build-")
-            manifest = os.path.join(scratch or os.path.dirname(ch.path), "build-manifest.json")
+            folder_for_copy = scratch or os.path.join(os.path.dirname(ch.path), "builds", build_key)
+            manifest = os.path.join(folder_for_copy, "build-manifest.json")
             write_state(manifest, doc)
             say(f"music: the recorded pick goes in as {manifest}")
     try:
         tl = name or piece or slug
         tl = tl if tl.endswith(" [auto]") else tl + " [auto]"
-        _SESSION = _SESSION or _session()
-        base = {"project": OPEN_NAME()}
         say(f"build {slug} ({'apply' if apply else 'dry run'}): '{tl}' in Resolve project '{base['project']}'")
         say(f"render folder: {folder}")
 
@@ -836,11 +981,13 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
                                        **checks})
         tl = r["timeline"] if isinstance(r.get("timeline"), str) else tl
         track = r["plan"]["track"]
+        built = {"timeline": tl}
         if apply:
-            ch.st["built"] = {"timeline": tl}
+            ch.st.setdefault("built", {})[build_key] = built
+            ch.st["steps"]["deliver"] = {"status": "pending", "note": f"'{tl}' has no job yet"}
             ch.mark("build", "done", f"built '{tl}'")
         try:
-            _rest(step, ch, ans, effects, tl, track, apply, say, target)
+            _rest(step, ch, ans, effects, built, track, apply, say, target)
         except ProjectError as e:
             if apply:
                 raise ProjectError(f"{e}; '{tl}' is built and stays in Resolve: finish the remaining steps by "
@@ -852,12 +999,26 @@ def build(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=Non
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _rest(step, ch, ans, effects, tl, track, apply, say, target=None):
+def _grade_args(look_ans, tl, track):
+    """apply_grade arguments for the recorded look: PowerGrade .drx (grade of record), LUT, or None."""
+    if not look_ans or look_ans.get("none"):
+        return None
+    if look_ans.get("drx"):
+        return {"timeline": tl, "track": track, "drx": {"path": look_ans["drx"]}, "overwrite": True}
+    if look_ans.get("lut"):
+        return {"timeline": tl, "track": track, "lut": {"path": look_ans["lut"]}}
+    return None
+
+
+def _rest(step, ch, ans, effects, built, track, apply, say, target=None):
+    tl = built["timeline"]
     for e in effects:
         step("apply_effect", {"timeline": tl, "effect": e["effect"], "track": track, "spans": [e["span_index"]],
                               **({"params": e["params"]} if e.get("params") else {})}, after=True)
     for t in sorted({1, track}):
-        step("apply_grade", {"timeline": tl, "track": t, "lut": {"path": ans["look"]["lut"]}}, after=True)
+        g_args = _grade_args(ans.get("look"), tl, t)
+        if g_args:
+            step("apply_grade", g_args, after=True)
     d = ans["destination"]
     args = {"timeline": tl, "destination": d["key"], "name": d["name"], **({"target_dir": target} if target else {})}
     if target and not apply and not os.path.isdir(target):  # queue_render wants the folder to exist; a dry run makes none
@@ -866,6 +1027,68 @@ def _rest(step, ch, ans, effects, tl, track, apply, say, target=None):
     r = step("queue_render", args, after=True)
     if apply:
         job = (r.get("job") or {}).get("JobId")
-        ch.st["built"]["job"] = job
+        built["job"] = job
         ch.mark("deliver", "queued", f"job {job}, waiting for a person to start the render")
         say("queued, not started: a person starts the render")
+
+
+def build_dual(cfg, slug, manifest=None, name=None, apply=False, say=print, piece=None,
+               vertical_destination=None, vertical_crops=None, vertical_name=None):
+    """Build the horizontal master via build(), then build a companion 1080x1920 vertical timeline
+    (from the same manifest or vertical_crops via vertical_apply) and queue its destination."""
+    rc = build(cfg, slug, manifest=manifest, name=name, apply=apply, say=say, piece=piece)
+    if rc != 0:
+        return rc
+    if not vertical_destination:
+        return 0
+    ch = Chain(cfg, slug, apply, say)
+    ans = _answers(ch.st, piece)
+    base_name = ans["destination"]["name"]
+    target, folder, problem, _ = render_folder(cfg, slug, vertical_destination, base_name)
+    if problem:
+        raise ProjectError(f"vertical companion refused: {problem}")
+    if target and apply:
+        os.makedirs(target, exist_ok=True)
+    src_tl = name or piece or slug
+    src_tl = src_tl if src_tl.endswith(" [auto]") else src_tl + " [auto]"
+    v_tl = vertical_name or (src_tl[:-len(" [auto]")] + " 9x16 [auto]")
+    v_tl = v_tl if v_tl.endswith(" [auto]") else v_tl + " [auto]"
+    base = _build_target(ch.st)
+
+    def vstep(tool, args, after=False):
+        try:
+            r = CALL(tool, {**base, **args, "dry_run": True})
+        except Exception as e:
+            if after and not apply and re.search(r"no (such )?timeline", str(e)):
+                say(f"  {tool}: not checkable until '{v_tl}' is built ({e}); would run with {json.dumps(args)}")
+                return None
+            raise ProjectError(f"{tool}: {e}")
+        say(f"  {tool}: {r['summary']}")
+        if not apply:
+            return r
+        r = CALL(tool, {**base, **args, "dry_run": False, "plan_sha": r["plan_sha"]})
+        say(f"  {tool}: {r['summary']}")
+        bad = [x for x in r.get("results", []) if not x.get("ok", True)]
+        if r.get("problems") or r.get("leaks") or bad or r.get("exit_status", 0):
+            raise ProjectError(f"{tool}: the vertical companion did not come out clean")
+        return r
+
+    if vertical_crops:
+        vstep("vertical_apply", {"timeline": v_tl, "source_timeline": src_tl,
+                                 "crops": os.path.abspath(os.path.expanduser(vertical_crops))}, after=True)
+    else:
+        pick = ans.get("pick") or {}
+        m_path = os.path.abspath(os.path.expanduser(manifest or pick["manifest"]))
+        r = vstep("assemble_timeline", {"manifest": m_path, "name": v_tl, "width": 1080, "height": 1920})
+        v_track = r["plan"]["track"] if r and r.get("plan") else 1
+        for t in sorted({1, v_track}):
+            g_args = _grade_args(ans.get("look"), v_tl, t)
+            if g_args:
+                vstep("apply_grade", g_args, after=True)
+    q_args = {"timeline": v_tl, "destination": vertical_destination, "name": base_name,
+              **({"target_dir": target} if target else {})}
+    if target and not apply and not os.path.isdir(target):
+        say(f"  queue_render: not checkable until {target} is made on --apply; would run with {json.dumps(q_args)}")
+        return 0
+    vstep("queue_render", q_args, after=True)
+    return 0

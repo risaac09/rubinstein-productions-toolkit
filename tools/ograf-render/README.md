@@ -60,4 +60,4 @@ node --test tools/ograf-render/test.mjs
 
 The fixture template is written by the test. The tests skip with a message where Chrome or ffmpeg is missing; the `overlay-check` case also skips until that command and numpy are present.
 
-Two shipped templates live in `templates/`: `say-why-lower-third/` (see `production/say-why-lower-third.md`), tested by `node --test tools/ograf-render/test-say-why-lower-third.mjs`, and `hook-card/`, tested by `node --test tools/ograf-render/test-hook-card.mjs`.
+Four shipped templates live in `templates/`: `say-why-lower-third/` (see `production/say-why-lower-third.md`), tested by `node --test tools/ograf-render/test-say-why-lower-third.mjs`; `hook-card/`, tested by `node --test tools/ograf-render/test-hook-card.mjs`; `beat-word/`, tested by `node --test tools/ograf-render/test-beat-word.mjs`; and `gap-reveal/`, tested by `node --test tools/ograf-render/test-gap-reveal.mjs`.

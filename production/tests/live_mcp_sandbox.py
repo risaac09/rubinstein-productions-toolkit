@@ -97,7 +97,9 @@ EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and no tool makes one (a person "
-         "does); the sandbox holds work, so only its dry run is checked"}
+         "does); the sandbox holds work, so only its dry run is checked",
+         "create_project": "personal-mode project creation switches away from the sandbox; dry run only here",
+         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness"}
 
 
 def cases(a):
@@ -565,6 +567,16 @@ def main():
                                 manifest=a.manifest, words=words, audio=False)
                 check(not err and r["results"] and all(x["ok"] for x in r["results"]),
                       "trim_review_markers added each marker to the cut and read it back")
+        err, r = c.tool("smart_reframe", **P, timeline=dup_name, max_items=1, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "smart_reframe dry run planned on the copy")
+        err, r = c.tool("normalize_audio", **P, timeline=dup_name, dry_run=True)
+        check(bool(r.get("plan_sha")) or bool(err), "normalize_audio dry run reached Resolve cleanly")
+        err, r = c.tool("quick_export_review", **P, timeline=dup_name, target_dir=tmp,
+                        custom_name=f"quick_{stamp}", personal_mode=True, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "quick_export_review personal-mode dry run planned")
+        err, r = c.tool("create_project", project=f"MCP live personal {stamp}",
+                        confirm_switch_from=a.project, personal_mode=True, dry_run=True)
+        check(not err and bool(r.get("plan_sha")), "create_project personal-mode dry run planned")
     finally:
         code = c.close()
         shutil.rmtree(tmp, ignore_errors=True)

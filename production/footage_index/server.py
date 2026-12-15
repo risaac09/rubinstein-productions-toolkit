@@ -130,28 +130,32 @@ def narrate_find(piece_dir: str, prefix: str, k: int = 3, gate: bool = True, str
 
 @mcp.tool()
 def narrate_render(piece_dir: str, tag: str = "1", font: str | None = None, lut: str | None = None, music: str | None = None,
-                   size: int | None = None, place: bool = False) -> dict:
-    """Render the 9:16 draft of a piece from its picks.json: each line on screen over its shot, a voice guide, an .srt
-    and a check sheet (one frame a beat; look at it). Refuses, naming the beat, on a repeated take, a clip shorter than
-    its line or text outside the safe zone."""
+                   size: int | None = None, place: bool = False, aspect: str = "9x16", auto_crop: bool = False) -> dict:
+    """Render a draft of a piece from its picks.json at 9x16 or 16x9: each line on screen over its shot, a voice guide,
+    an .srt and a check sheet (one frame a beat; look at it). auto_crop uses macOS Vision saliency for 9x16 picks that
+    carry no manual x. Refuses, naming the beat, on a repeated take, a clip shorter than its line or text outside the safe zone."""
     from . import narrate
-    return narrate.render(piece_dir, tag, font, lut, music=music, size=size, place=place)
+    return narrate.render(piece_dir, tag, font, lut, music=music, size=size, place=place,
+                          aspect=aspect, auto_crop=auto_crop)
 
 
 @mcp.tool()
-def narrate_manifest(piece_dir: str, fps: float = 30, music: str | None = None) -> dict:
+def narrate_manifest(piece_dir: str, fps: float = 30, music: str | None = None,
+                     aspect: str = "9x16", overlays: bool = False, font: str | None = None) -> dict:
     """Write a piece's manifest.json (a span a beat, the draft's own times) for the resolve server's assemble_timeline
-    to build as a 1080 x 1920 [auto] timeline, with a read and music mixed to bed.wav as its bed. The lines go to
-    captions.srt for the editor's subtitle import."""
+    to build as an [auto] timeline (1080x1920 for 9x16, 1920x1080 for 16x9), with a read and sidechain-ducked music
+    mixed to bed.wav. Writes crops.json for 9x16 and, when overlays=True, renders transparent text PNG cards into
+    manifest['overlays'] so assemble_timeline places the typography directly on the Resolve timeline."""
     from . import narrate
-    return narrate.manifest(piece_dir, fps, music)
+    return narrate.manifest(piece_dir, fps, music, aspect=aspect, overlays=overlays, font=font)
 
 
 @mcp.tool()
-def narrate_voice(piece_dir: str, take: str) -> dict:
-    """Retime a piece's beats to the pauses in a recording of its lines read aloud; the next narrate_render carries the read."""
+def narrate_voice(piece_dir: str, take: str, words: str | None = None) -> dict:
+    """Retime a piece's beats to a recording of its lines read aloud; pass words (a Whisper/wordalign JSON) for exact
+    word-boundary alignment, else falls back to pause detection. The next narrate_render carries the read."""
     from . import narrate
-    beats, problems = narrate.voice(piece_dir, take)
+    beats, problems = narrate.voice(piece_dir, take, words=words)
     return {"seconds": [narrate.hold_s(beats, i) for i in range(len(beats))], "problems": problems}
 
 

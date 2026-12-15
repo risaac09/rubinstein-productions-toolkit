@@ -13,12 +13,14 @@
       {"targets": ["rule"], "prop": "height", "ease": "out", "frames": 6},
       {"targets": ["plate"], "prop": "opacity", "ease": "inOut", "frames": 4},
       {"targets": ["line1", "line2"], "prop": "opacity", "ease": "out", "frames": 5, "stagger": 1, "start": 1},
-      {"targets": ["line1", "line2"], "prop": "y", "ease": "out", "frames": 5, "stagger": 1, "start": 1}
+      {"targets": ["line1", "line2"], "prop": "y", "ease": "out", "frames": 5, "stagger": 1, "start": 1},
+      {"targets": ["eyebrow"], "prop": "opacity", "ease": "out", "frames": 5, "start": 1},
+      {"targets": ["eyebrow"], "prop": "y", "ease": "out", "frames": 5, "start": 1}
     ]},
     {"kind": "hold", "frames": 75},
     {"kind": "resolve", "frames": 13, "tweens": [
       {"targets": ["rule"], "prop": "height", "ease": "exhale", "frames": 12},
-      {"targets": ["plate", "line1", "line2"], "prop": "opacity", "ease": "inOut", "frames": 12}
+      {"targets": ["plate", "eyebrow", "line1", "line2"], "prop": "opacity", "ease": "inOut", "frames": 12}
     ]}
   ],
   "cues": {"play": 0, "hold": 8, "stop": 83}

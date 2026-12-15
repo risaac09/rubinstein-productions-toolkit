@@ -28,6 +28,9 @@ TEXT_IN_S = 0.3   # the picture arrives before the words
 W, H = 1080, 1920
 SAFE = {"top": 270, "bottom": 670, "side": 65}  # where platform furniture leaves a 9:16 frame clear
 FONT_PX, ROW_PX, WRAP = 62, 80, 24
+ASPECTS = ("9x16", "16x9")
+SAFE_16X9 = {"top": 90, "bottom": 130, "side": 140}
+FONT_16X9, ROW_16X9, WRAP_16X9 = 52, 68, 44
 SILENCE_DB, SILENCE_S = -35, 0.3
 TEXTURE_SD = 38   # brightness spread (0 to 255) under the text past which the frame is blurred there
 BAND_FEATHER = 55  # px the band behind the text fades over, above and below
@@ -90,9 +93,22 @@ def run_s(beats, i):
     return round(sum(hold_s(beats, k) for k in range(i, j)), 2)
 
 
-def wrap(line, width=None):
+def _geom(aspect="9x16"):
+    """(w, h, safe, font_px, row_px, wrap_chars) for 9x16 or 16x9."""
+    if aspect == "9x16":
+        return W, H, SAFE, FONT_PX, ROW_PX, WRAP
+    if aspect == "16x9":
+        scale = FONT_PX / 62.0
+        fpx = round(FONT_16X9 * scale)
+        rpx = round(fpx * ROW_16X9 / FONT_16X9)
+        wch = max(16, round(WRAP_16X9 * FONT_16X9 / fpx))
+        return 1920, 1080, SAFE_16X9, fpx, rpx, wch
+    raise ValueError(f"aspect is one of {', '.join(ASPECTS)}, not {aspect!r}")
+
+
+def wrap(line, width=None, aspect="9x16"):
     """The narrowest wrap that keeps the row count, so no word sits alone on the last row."""
-    width = width or WRAP
+    width = width or _geom(aspect)[5]
     best = textwrap.wrap(line, width)
     for w in range(width - 1, 9, -1):
         rows = textwrap.wrap(line, w)
@@ -182,16 +198,17 @@ def chosen(beat):
     return beat["candidates"][beat.get("pick", 0)]
 
 
-def check(beats):
+def check(beats, aspect="9x16"):
     """Every reason these picks cannot be rendered, in words. Empty means go."""
+    _, h, safe, _, row_px, _ = _geom(aspect)
     bad, seen = [], {}
     for i, b in enumerate(beats):
         n, hold = b["beat"], hold_s(beats, i)
         if b["line"]:
             if hold < read_s(b["line"]) - 0.05:
                 bad.append(f"beat {n}: {hold:.1f} s is less than the {read_s(b['line']):.1f} s the line takes to read")
-            if len(wrap(b["line"])) * ROW_PX > H - SAFE["top"] - SAFE["bottom"]:
-                bad.append(f"beat {n}: {len(wrap(b['line']))} rows of text do not fit the safe zone; split the line")
+            if len(wrap(b["line"], aspect=aspect)) * row_px > h - safe["top"] - safe["bottom"]:
+                bad.append(f"beat {n}: {len(wrap(b['line'], aspect=aspect))} rows of text do not fit the safe zone; split the line")
         if b.get("hold"):
             if i == 0:
                 bad.append("beat 1: there is no shot before it to hold")
@@ -212,24 +229,47 @@ LETTERS = "ABCDEFGH"  # candidates a beat, at most
 PLACES = ("high", "centre", "low")  # where in the safe zone a line sits
 
 
-def text_box(rows, where="centre"):
+def text_box(rows, where="centre", aspect="9x16"):
     if where not in PLACES:
         raise ValueError(f"a beat's text is one of {', '.join(PLACES)}, not {where!r}")
-    tall, top, bottom = len(rows) * ROW_PX, SAFE["top"] + 40, H - SAFE["bottom"] - 40
+    w, h, safe, _, row_px, _ = _geom(aspect)
+    pad = 24 if aspect == "16x9" else 40
+    tall, top, bottom = len(rows) * row_px, safe["top"] + pad, h - safe["bottom"] - pad
     y0 = {"high": top, "centre": (top + bottom - tall) // 2, "low": bottom - tall}[where]
-    return SAFE["side"], y0 - 30, W - SAFE["side"], y0 + len(rows) * ROW_PX + 30
+    return safe["side"], y0 - 30, w - safe["side"], y0 + len(rows) * row_px + 30
 
 
-def _band(box):
-    return -200, box[1] - 40, W + 200, box[3] + 40
+def _band(box, w=W):
+    return -200, box[1] - 40, w + 200, box[3] + 40
 
 
-def crop(p):
-    """The 9:16 crop of a pick: centred, or placed by its "x" (0 keeps the left edge, 1 the right)."""
+def crop(p, aspect="9x16"):
+    """The aspect crop of a pick: centred, or placed by its "x" (0 keeps the left edge, 1 the right)."""
     x = p.get("x", 0.5)
-    if not isinstance(x, (int, float)) or not 0 <= x <= 1:
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not 0 <= x <= 1:
         raise ValueError(f"a pick's x is a number from 0 (left) to 1 (right), not {x!r}")
-    return f"crop='min(iw,ih*9/16)':ih:'(iw-ow)*{x}':0"
+    if aspect == "16x9":
+        return f"crop='min(iw,ih*16/9)':'min(ih,iw*9/16)':'(iw-ow)*{x}':'(ih-oh)/2'"
+    if aspect == "9x16":
+        return f"crop='min(iw,ih*9/16)':ih:'(iw-ow)*{x}':0"
+    raise ValueError(f"aspect is one of {', '.join(ASPECTS)}, not {aspect!r}")
+
+
+def saliency_x(image_path):
+    """Horizontal attention centre (0..1) from macOS Vision saliency via rpresolve.scene, else None."""
+    if not image_path or not os.path.isfile(image_path):
+        return None
+    try:
+        from rpresolve import scene as rpscene
+        res = rpscene.saliency(image_path)
+    except Exception:
+        return None
+    boxes = (res or {}).get("attention") or (res or {}).get("objectness") or []
+    if not boxes:
+        return None
+    cx = sum((b["x"] + b["w"] / 2.0) * max(b["w"] * b["h"], 1e-6) for b in boxes)
+    wt = sum(max(b["w"] * b["h"], 1e-6) for b in boxes)
+    return round(min(max(cx / wt, 0.0), 1.0), 4) if wt > 0 else None
 
 
 def backing(luma):
@@ -237,33 +277,35 @@ def backing(luma):
     return max(0.0, min(0.6, (luma - 50) / 150))
 
 
-def card(line, luma, font_path=None, floor=0.0, where="centre"):
-    """The line as a transparent 1080 x 1920 picture: white type, a soft shadow, a dark patch scaled to the frame."""
-    font = ImageFont.truetype(font_path, FONT_PX) if font_path else ImageFont.load_default(FONT_PX)
-    rows = wrap(line)
-    box = text_box(rows, where)
-    back = Image.new("RGBA", (W, H), (0, 0, 0, 0))  # a band the width of the frame, so only its top and bottom feather
-    ImageDraw.Draw(back).rectangle(_band(box), fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
-    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+def card(line, luma, font_path=None, floor=0.0, where="centre", aspect="9x16"):
+    """The line as a transparent frame picture: white type, a soft shadow, a dark patch scaled to the frame."""
+    w, h, safe, font_px, row_px, _ = _geom(aspect)
+    font = ImageFont.truetype(font_path, font_px) if font_path else ImageFont.load_default(font_px)
+    rows = wrap(line, aspect=aspect)
+    box = text_box(rows, where, aspect=aspect)
+    back = Image.new("RGBA", (w, h), (0, 0, 0, 0))  # a band the width of the frame, so only its top and bottom feather
+    ImageDraw.Draw(back).rectangle(_band(box, w), fill=(0, 0, 0, int(max(floor, backing(luma)) * 255)))
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(shadow)
     xs = []
     for i, row in enumerate(rows):
-        w = d.textlength(row, font=font)
-        if w > W - 2 * SAFE["side"]:
+        tw = d.textlength(row, font=font)
+        if tw > w - 2 * safe["side"]:
             raise ValueError(f"this row is wider than the safe zone: {row}")
-        xs.append((W - w) / 2)
-        d.text((xs[i], box[1] + 30 + i * ROW_PX + 3), row, font=font, fill=(0, 0, 0, 150))
+        xs.append((w - tw) / 2)
+        d.text((xs[i], box[1] + 30 + i * row_px + 3), row, font=font, fill=(0, 0, 0, 150))
     im = Image.alpha_composite(back.filter(ImageFilter.GaussianBlur(BAND_FEATHER)), shadow.filter(ImageFilter.GaussianBlur(4)))
     d = ImageDraw.Draw(im)
     for i, row in enumerate(rows):
-        d.text((xs[i], box[1] + 30 + i * ROW_PX), row, font=font, fill=(255, 255, 255, 255))
+        d.text((xs[i], box[1] + 30 + i * row_px), row, font=font, fill=(255, 255, 255, 255))
     return im
 
 
-def blur_mask(line, where="centre"):
+def blur_mask(line, where="centre", aspect="9x16"):
     """White where the frame is blurred behind the text, feathered to black."""
-    m = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(m).rectangle(_band(text_box(wrap(line), where)), fill=255)
+    w, h, _, _, _, _ = _geom(aspect)
+    m = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(m).rectangle(_band(text_box(wrap(line, aspect=aspect), where, aspect=aspect), w), fill=255)
     return m.filter(ImageFilter.GaussianBlur(BAND_FEATHER)).convert("RGB")
 
 
@@ -351,17 +393,68 @@ def find(c, piece, prefix, k=3, finder=None, gate=True, strict=False):
     return beats
 
 
-def voice(piece, take):
-    """Set each beat's seconds from the pauses in a read of the lines, and note the take for the render."""
+def _norm_tokens(text):
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def align_windows(lines, words, total):
+    """Map spoken lines onto word-level timestamps [{word, start, end}], placing each cut at the
+    midpoint of the pause between the last word of line i and the first word of line i + 1.
+    Returns [(a, b), ...] or raises ValueError when the transcript cannot cover the lines."""
+    stream = [(tok, float(w["start"]), float(w["end"]))
+              for w in words
+              for tok in _norm_tokens(str(w.get("word") or ""))]
+    if not stream:
+        raise ValueError("transcript has no timed words for alignment")
+    spans, pos = [], 0
+    for line in lines:
+        need = _norm_tokens(line)
+        if not need:
+            raise ValueError("spoken line has no words to align")
+        best_i = None
+        # Search forward for the first word of the line within a reasonable lookahead.
+        for i in range(pos, len(stream)):
+            if stream[i][0] == need[0]:
+                best_i = i
+                break
+        if best_i is None:
+            raise ValueError(f"could not align line starting with {need[0]!r} in transcript")
+        end_i = best_i
+        k = 1
+        j = best_i + 1
+        while k < len(need) and j < len(stream):
+            if stream[j][0] == need[k]:
+                end_i = j
+                k += 1
+            j += 1
+        spans.append((stream[best_i][1], stream[end_i][2]))
+        pos = end_i + 1
+    cuts = [0.0] + [(spans[i][1] + spans[i + 1][0]) / 2.0 for i in range(len(spans) - 1)] + [total]
+    return [(round(a, 2), round(b, 2)) for a, b in zip(cuts, cuts[1:])]
+
+
+def voice(piece, take, words=None):
+    """Set each beat's seconds from a read of the lines, and note the take for the render.
+    When `words` (a word-level transcript JSON path or list) is given, cuts land on the exact
+    word boundaries between lines; otherwise falls back to ffmpeg silencedetect pauses."""
     beats = _load(piece)
     said = [b for b in beats if b["line"]]
     total, has_a = _probe(take)
     if not has_a:
         raise ValueError(f"{take} has no audio")
-    err = _run(["ffmpeg", "-hide_banner", "-i", take, "-af", f"silencedetect=noise={SILENCE_DB}dB:d={SILENCE_S}", "-f", "null", "-"]).stderr
-    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", err)]
-    ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", err)]
-    spans = windows(speech_spans(list(zip(starts, ends + [total] * (len(starts) - len(ends)))), total), len(said), total)
+    if words is not None:
+        if isinstance(words, str):
+            with open(words, encoding="utf-8") as f:
+                raw = json.load(f)
+            wlist = raw["words"] if isinstance(raw, dict) and "words" in raw else raw
+        else:
+            wlist = words
+        spans = align_windows([b["line"] for b in said], wlist, total)
+    else:
+        err = _run(["ffmpeg", "-hide_banner", "-i", take, "-af", f"silencedetect=noise={SILENCE_DB}dB:d={SILENCE_S}", "-f", "null", "-"]).stderr
+        starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", err)]
+        ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", err)]
+        spans = windows(speech_spans(list(zip(starts, ends + [total] * (len(starts) - len(ends)))), total), len(said), total)
     for b, (a, z) in zip(said, spans):
         b["seconds"] = round(z - a, 2)
     take = os.path.abspath(take)
@@ -380,13 +473,13 @@ def voice(piece, take):
     return beats, bad
 
 
-def _spans(beats, resolve):
+def _spans(beats, resolve, aspect="9x16"):
     """One {beat, pick, path, ss, seg, has_a} a beat: where in which file it plays. A held beat carries on from where
     the beat before it stopped."""
     if resolve is None:
         from . import roots
         resolve = roots.local_paths
-    bad = check(beats)
+    bad = check(beats, aspect=aspect)
     if bad:
         raise ValueError("not built:\n  " + "\n  ".join(bad))
     out = []
@@ -418,9 +511,20 @@ def _srt(path, cues):
         f.write("".join(f"{k}\n{stamp(a)} --> {stamp(z)}\n{line}\n\n" for k, (a, z, line) in enumerate(cues, 1)))
 
 
-def _mix(inputs, out_args, t_end, bed_db):
-    """ffmpeg arguments that mix input 0's sound (at bed_db) with the (path, dB, fade) sources after it."""
+def _mix(inputs, out_args, t_end, bed_db, duck_voice=False):
+    """ffmpeg arguments that mix input 0's sound (at bed_db) with the (path, dB, fade) sources after it.
+    When duck_voice is True and two inputs are given (voice + music), sidechain-ducks music under speech."""
     cmd, parts, ins = [], [f"[0:a]volume={bed_db}dB[a0]"], ["[a0]"]
+    if duck_voice and len(inputs) == 2:
+        (v_src, v_db, _), (m_src, m_db, m_fade) = inputs
+        cmd += ["-i", v_src, "-i", m_src]
+        parts.append(f"[1:a]aresample=48000,volume={v_db}dB,asplit=2[vk][vm]")
+        fade = f",afade=t=out:st={max(0.0, t_end - 1.5):.2f}:d=1.5" if m_fade else ""
+        parts.append(f"[2:a]aresample=48000,volume={m_db}dB{fade}[mraw]")
+        parts.append("[mraw][vk]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=350[md]")
+        ins = ["[a0]", "[vm]", "[md]"]
+        return cmd + ["-filter_complex", ";".join(parts) + f";{''.join(ins)}amix=inputs=3:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
+                      "-map", "[a]"] + out_args
     for src, db, fade in inputs:
         cmd += ["-i", src]
         k = len(ins)
@@ -430,47 +534,55 @@ def _mix(inputs, out_args, t_end, bed_db):
                   "-map", "[a]"] + out_args
 
 
-def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None, place=False):
-    """The draft: each beat's shot held for its seconds, cropped to 9:16, its line on screen a moment after the cut;
-    then a voice guide, an .srt and a check sheet with one frame a beat. Where the frame under a line is busy it is
-    blurred there. A pick's own "lut" and "full_range" win over the arguments, and its "x" (0 to 1) places the crop. A beat's "text" (high, centre, low) places its line; with place, a
-    beat that does not say goes where the frame is calmest."""
+def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=None, place=False,
+           aspect="9x16", auto_crop=False):
+    """The draft: each beat's shot held for its seconds, cropped to aspect (9x16 or 16x9), its line on screen a moment
+    after the cut; then a voice guide, an .srt and a check sheet with one frame a beat. Where the frame under a line is
+    busy it is blurred there. A pick's own "lut" and "full_range" win over the arguments, and its "x" (0 to 1) places
+    the crop (auto_crop uses macOS Vision saliency when x is omitted). A beat's "text" (high, centre, low) places its
+    line; with place, a beat that does not say goes where the frame is calmest."""
+    w, h, _, _, _, _ = _geom(aspect)
     if size:
         set_size(size)
+        w, h, _, _, _, _ = _geom(aspect)
     if music and not os.path.exists(music):
         raise ValueError(f"no music file at {music}")
     beats = _load(piece)
-    spans = _spans(beats, resolve)
+    spans = _spans(beats, resolve, aspect=aspect)
     work = os.path.join(piece, "work")
     os.makedirs(work, exist_ok=True)
     frame = os.path.join(work, "frame.png")
     segs, guide, t0 = [], [], 0.0
     for s in spans:
-        b, p, path, ss, seg = s["beat"], s["pick"], s["path"], s["ss"], s["seg"]
+        b, p, path, ss, seg = s["beat"], dict(s["pick"]), s["path"], s["ss"], s["seg"]
         n, line = b["beat"], b["line"]
+        if auto_crop and aspect == "9x16" and "x" not in p:
+            sx = saliency_x(p.get("thumb"))
+            if sx is not None:
+                p["x"] = sx
         cube = p.get("lut") or lut
         grade = ("scale=in_range=full:out_range=tv," if p.get("full_range") else "") + (f"lut3d='{cube}'," if cube else "")
         luma = sd = 0.0
         cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", path]
-        fc, last = [f"[0:v]{grade}{crop(p)},scale={W}:{H}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
+        fc, last = [f"[0:v]{grade}{crop(p, aspect=aspect)},scale={w}:{h}:flags=lanczos,fps=30,format=gbrp[v0]"], "v0"
         where = b.get("text", "centre")
         if line:
-            stats = {w: [0.0, 0.0] for w in (PLACES if place and "text" not in b else (where,))}
+            stats = {pl: [0.0, 0.0] for pl in (PLACES if place and "text" not in b else (where,))}
             for at in (0.15, 0.5, 0.85):  # the whole hold, not one frame
                 _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss + seg * at:.3f}", "-i", path, "-frames:v", "1",
-                      "-vf", f"{grade}{crop(p)},scale={W}:{H}", frame])
+                      "-vf", f"{grade}{crop(p, aspect=aspect)},scale={w}:{h}", frame])
                 grey = Image.open(frame).convert("L")
-                for w, v in stats.items():
-                    st = ImageStat.Stat(grey.crop(text_box(wrap(line), w)))
+                for pl, v in stats.items():
+                    st = ImageStat.Stat(grey.crop(text_box(wrap(line, aspect=aspect), pl, aspect=aspect)))
                     v[0], v[1] = max(v[0], st.mean[0]), max(v[1], st.stddev[0])
-            where = min(stats, key=lambda w: (stats[w][1], w != "centre"))  # the calmest place; the centre on a tie
+            where = min(stats, key=lambda pl: (stats[pl][1], pl != "centre"))  # the calmest place; the centre on a tie
             luma, sd = stats[where]
             png = os.path.join(work, f"text{n:02d}.png")
-            card(line, luma, font, floor=0.25 if sd > TEXTURE_SD else 0.0, where=where).save(png)
+            card(line, luma, font, floor=0.25 if sd > TEXTURE_SD else 0.0, where=where, aspect=aspect).save(png)
             cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", png]
             if sd > TEXTURE_SD:
                 mask = os.path.join(work, f"mask{n:02d}.png")
-                blur_mask(line, where).save(mask)
+                blur_mask(line, where, aspect=aspect).save(mask)
                 cmd += ["-loop", "1", "-t", f"{seg:.3f}", "-i", mask]
                 fc.append(f"[v0]split[sa][sb];[sb]gblur=sigma=14[bl];[2:v]fps=30,format=gbrp[m];[sa][bl][m]maskedmerge[v1]")
                 last = "v1"
@@ -488,49 +600,81 @@ def render(piece, tag="1", font=None, lut=None, resolve=None, music=None, size=N
                     "-colorspace", "bt709", "-c:a", "aac", "-b:a", "256k", out])
         segs.append(out)
         guide.append({"beat": n, "in": round(t0, 1), "out": round(t0 + seg, 1), "line": line, "file": os.path.basename(path),
-                      "luma": round(luma), "texture": round(sd), "backing": round(max(0.25 if sd > TEXTURE_SD else 0, backing(luma)), 2) if line else 0,
+                      "x": p.get("x", 0.5), "luma": round(luma), "texture": round(sd),
+                      "backing": round(max(0.25 if sd > TEXTURE_SD else 0, backing(luma)), 2) if line else 0,
                       "blurred": sd > TEXTURE_SD, "text": where if line else None})
         t0 += seg
     with open(os.path.join(work, "list.txt"), "w") as f:
         f.write("".join(f"file '{os.path.basename(x)}'\n" for x in segs))
-    final = os.path.join(piece, f"{_name(piece)}_draft{tag}_9x16.mp4")
+    final = os.path.join(piece, f"{_name(piece)}_draft{tag}_{aspect}.mp4")
     take = beats[0].get("voice")
-    extra = [(take, 0, False)] * bool(take) + [(music, -20 if take else -12, True)] * bool(music)  # camera sound drops under a read
+    extra = [(take, 0, False)] * bool(take) + [(music, -12, True)] * bool(music)  # sidechain ducks music under voice
     _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "list.txt")]
-         + _mix(extra, ["-map", "0:v", "-c:v", "copy", "-ar", "48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", final], t0, -14 if take else 0))
+         + _mix(extra, ["-map", "0:v", "-c:v", "copy", "-ar", "48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", final],
+                t0, -14 if take else 0, duck_voice=bool(take and music)))
     said = [g for g in guide if g["line"]]
     with open(os.path.join(piece, f"voice-guide-draft{tag}.md"), "w") as f:
         f.write("# Voice guide: read each line inside its window\n\n| # | In | Out | Line |\n|---|---|---|---|\n"
                 + "".join(f"| {g['beat']} | {g['in']} | {g['out']} | {g['line']} |\n" for g in said))
     _srt(os.path.join(piece, f"captions-draft{tag}.srt"), [(g["in"], g["out"], g["line"]) for g in said])
-    sheet = Image.new("RGB", (270 * len(guide), 480))
+    tw, th = (480, 270) if aspect == "16x9" else (270, 480)
+    sheet = Image.new("RGB", (tw * len(guide), th))
     for i, g in enumerate(guide):
-        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(g['in'] + g['out']) / 2:.2f}", "-i", final, "-frames:v", "1", "-vf", "scale=270:480", frame])
-        sheet.paste(Image.open(frame), (270 * i, 0))
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(g['in'] + g['out']) / 2:.2f}", "-i", final, "-frames:v", "1", "-vf", f"scale={tw}:{th}", frame])
+        sheet.paste(Image.open(frame), (tw * i, 0))
     sheet.save(os.path.join(piece, f"check-draft{tag}.jpg"), quality=85)
-    return {"file": final, "seconds": round(t0, 1), "voice": bool(take), "music": bool(music), "beats": guide}
+    return {"file": final, "aspect": aspect, "size": [w, h], "seconds": round(t0, 1), "voice": bool(take), "music": bool(music), "beats": guide}
 
 
-def manifest(piece, fps=30, music=None, resolve=None):
+def manifest(piece, fps=30, music=None, resolve=None, aspect="9x16", overlays=False, font=None):
     """manifest.json: the piece as a cut manifest (version 2, no speech), a span a beat with the times the draft uses,
-    for rpresolve's assemble_timeline to build as an editor timeline. A read, and music under it, are mixed to bed.wav
-    and named as the manifest's music; music alone is named as it is. The lines go beside it as captions.srt."""
+    for rpresolve's assemble_timeline to build as an editor timeline (1080x1920 or 1920x1080). A read, and music under
+    it (sidechain-ducked), are mixed to bed.wav and named as the manifest's music; music alone is named as it is. The
+    lines go beside it as captions.srt. For 9x16, writes crops.json carrying each beat's x; with overlays=True, renders
+    transparent PNG text cards and embeds them in manifest['overlays']."""
+    _geom(aspect)
     if music and not os.path.exists(music):
         raise ValueError(f"no music file at {music}")
     beats = _load(piece)
-    spans = _spans(beats, resolve)
-    ids, cues, t0 = {}, [], 0.0
-    for s in spans:
+    spans = _spans(beats, resolve, aspect=aspect)
+    ids, cues, overlay_rows, crop_items, t0, f0 = {}, [], [], [], 0.0, 0
+    ov_dir = os.path.join(os.path.abspath(piece), f"overlays-{aspect}")
+    if overlays:
+        os.makedirs(ov_dir, exist_ok=True)
+    for idx, s in enumerate(spans, 1):
         ids.setdefault(s["path"], f"s{len(ids) + 1}")
+        n_frames = max(1, round((s["ss"] + s["seg"]) * fps) - round(s["ss"] * fps))
         if s["beat"]["line"]:
             cues.append((t0, t0 + s["seg"], s["beat"]["line"]))
+            if overlays:
+                png = os.path.join(ov_dir, f"beat_{idx:02d}.png")
+                where = s["beat"].get("text", "centre")
+                card(s["beat"]["line"], 180, font_path=font, floor=0.25, where=where, aspect=aspect).save(png)
+                pad_in = min(round(TEXT_IN_S * fps), max(0, n_frames - 2))
+                overlay_rows.append({"path": png, "frame": f0 + pad_in, "frames": max(1, n_frames - pad_in)})
+        crop_items.append({"index": idx, "name": f"beat {s['beat']['beat']}", "path": s["path"],
+                           "in": s["ss"], "out": round(s["ss"] + s["seg"], 3),
+                           "cx": float(s["pick"].get("x", 0.5)), "how": "hand" if "x" in s["pick"] else "edge",
+                           "status": "hand" if "x" in s["pick"] else "edge", "reason": "", "zoom": 1.0, "speed": 1.0})
         t0 += s["seg"]
+        f0 += n_frames
     m = {"version": 2, "speech": False, "fps": fps, "camera_sound": True, "sources": [{"id": i, "path": p} for p, i in ids.items()],
          "clips": [{"name": _name(piece), "spans": [{"source": ids[s["path"]], "in": s["ss"], "out": round(s["ss"] + s["seg"], 3)} for s in spans]}]}
+    if overlay_rows:
+        m["overlays"] = overlay_rows
     take, bed = beats[0].get("voice"), music
     if take:
         bed = os.path.join(os.path.abspath(piece), "bed.wav")
-        _run(["ffmpeg", "-v", "error", "-y", "-i", take] + _mix([(music, -20, True)] * bool(music), ["-ar", "48000", bed], t0, 0))
+        if music:
+            _run(["ffmpeg", "-v", "error", "-y", "-i", take, "-i", music,
+                  "-filter_complex",
+                  f"[0:a]aresample=48000,asplit=2[vk][vm];"
+                  f"[1:a]aresample=48000,volume=-12dB,afade=t=out:st={max(0.0, t0 - 1.5):.2f}:d=1.5[mraw];"
+                  f"[mraw][vk]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=350[md];"
+                  f"[vm][md]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-2:LRA=11[a]",
+                  "-map", "[a]", "-ar", "48000", bed])
+        else:
+            _run(["ffmpeg", "-v", "error", "-y", "-i", take] + _mix([], ["-ar", "48000", bed], t0, 0))
     if bed:
         m["music"] = {"path": os.path.abspath(bed), "in": 0.0}
     try:
@@ -542,9 +686,17 @@ def manifest(piece, fps=30, music=None, resolve=None):
             cutlist.validate_manifest(m, allow_no_speech=True)
         except cutlist.CutlistError as e:
             raise ValueError(f"the manifest does not validate: {e}")
-    out = os.path.join(piece, "manifest.json")
+    out_name = "manifest.json" if aspect == "9x16" else f"manifest-{aspect}.json"
+    out = os.path.join(piece, out_name)
     with open(out, "w") as f:
         json.dump(m, f, indent=1)
+    crops_out = None
+    if aspect == "9x16":
+        crops_out = os.path.join(piece, "crops.json")
+        with open(crops_out, "w") as f:
+            json.dump({"aspect": "9x16", "reviewed": False, "items": crop_items}, f, indent=1)
     _srt(os.path.join(piece, "captions.srt"), cues)
-    return {"file": out, "spans": len(spans), "seconds": round(t0, 2), "bed": m.get("music", {}).get("path"), "validated": bool(cutlist),
-            "captions": os.path.join(piece, "captions.srt")}
+    return {"file": out, "aspect": aspect, "spans": len(spans), "seconds": round(t0, 2),
+            "bed": m.get("music", {}).get("path"), "validated": bool(cutlist),
+            "captions": os.path.join(piece, "captions.srt"), "crops": crops_out,
+            "overlays": len(overlay_rows)}

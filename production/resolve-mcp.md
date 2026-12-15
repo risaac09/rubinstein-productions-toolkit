@@ -58,9 +58,9 @@ they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 62 tools: 5 reads, 28 offline tools
+tool must name that project. There are 67 tools: 5 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, and `sheets` writes contact sheets to a local folder) and 29
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 33
 writes.
 
 | Tool | Kind | What it does |
@@ -98,6 +98,7 @@ writes.
 | `notes` | offline | Cut on the notes a song plays. More: [tool notes](resolve-traps.md#notes). |
 | `shotlist` | offline | A shot list written in story order. More: [tool notes](resolve-traps.md#shotlist). |
 | `watch` | offline | The first, middle and last frame of every shot, read before review. `action` `sheets` draws them and `watch.json` into `out`; `ack` records the sheets were read, one note line per shot (`ack` and `status` also take a `sheets` footage folder, one line per clip); `status` says acked or why not (exit 1 when not). Needs ffmpeg, and Pillow for `sheets`. |
+| `music` | offline | Query an indexed music library (`library.json`): `status` reports track/tag counts, `suggest` ranks tracks matching a manifest, edit method, BPM range, feel, genre or duration with absolute paths, and `candidates` writes blind level-matched `.m4a` excerpts and a sealed `key.json` outside any git tree. |
 | `ingest` | write | Import media under camera bins and tag Input Color Space and Data Level, reading each tag back. Skips files already in the pool, and derived files (renders and exports), which are not tagged (live-tested 2026-11-11, [T30](resolve-traps.md)). |
 | `cut` | write | Build `<prefix>_<clip> [auto]` timelines and their 9:16 and 1:1 versions (`aspects`, default 9:16) from a cut manifest, gated by endcheck. More: [tool notes](resolve-traps.md#cut). |
 | `duplicate_timeline_auto` | write | Copy a timeline to a new ` [auto]` name and compare every item with the origin. |
@@ -127,6 +128,10 @@ writes.
 | `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. More: [tool notes](resolve-traps.md#export_frame). |
 | `save_powergrade` | write | The grade of one video item saved as a PowerGrade. More: [tool notes](resolve-traps.md#save_powergrade). |
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
+| `smart_reframe` | write, changes an item | Run Resolve 21.1+ `TimelineItem.SmartReframe()` on video items of a track (with `GetSmartReframeStatus` polling); warns and snapshots first on a non-` [auto]` timeline. |
+| `normalize_audio` | write, changes an item | Run Resolve 21.1+ `Timeline.NormalizeAudioLevel()` on audio items of a track and read back levels with `AnalyzeAudioLevels` where available; warns and snapshots first on a non-` [auto]` timeline. |
+| `quick_export_review` | write (personal mode) | Render an ` [auto]` timeline with Resolve 21.1+ `Project.RenderWithQuickExport()` into a local folder outside git/iCloud; strictly refused unless `personal_mode` is true and no output file exists. |
+| `create_project` | write (personal mode) | Create a fresh Resolve project in `personal_mode` (requiring `confirm_switch_from` for any open project) and apply colour management (`managed-dwg`) and optional Project Settings preset / frame rate, read back. |
 
 **Frozen since 2026-12-10:** `vertical_apply`, `apply_effect` and `perceive` here, lutlab's fitting (`decompose` and `fit-pairs`, [lutlab/README.md](lutlab/README.md#how-decompose-fits)) and `decon` ([edit-assist.md](edit-assist.md#decon)). No new work on them until a real project uses them; they keep working as written and keep their tests.
 

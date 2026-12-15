@@ -155,14 +155,15 @@ class TestPlan(Base):
         self.manifest["overlays"] = [{"path": "/x.png", "frame": 0, "frames": 1}]
         self.manifest["sfx"] = [{"path": "/x.wav", "frame": 0}]
         self.manifest["cutaways"] = [{"path": "/x.mov", "in": 0, "out": 0.5, "frame": 2}]
-        self.assertEqual(a.plan(self.manifest)["not_built"], [
+        p = a.plan(self.manifest)
+        self.assertEqual(p["not_built"], [
             "squeeze: not built by assemble_timeline",
-            "overlays: not built by assemble_timeline",
-            "sfx: not built by assemble_timeline",
-            "cutaways: not built by assemble_timeline",
             "audio_lead on span 3: not built by assemble_timeline",
             "audio_tail on span 3: not built by assemble_timeline",
             "layer on span 3: not built by assemble_timeline"])
+        self.assertEqual(len(p["overlays"]), 1)
+        self.assertEqual(len(p["sfx"]), 1)
+        self.assertEqual(len(p["cutaways"]), 1)
 
     def test_a_manifest_file_is_read_and_a_bad_one_refused(self):
         path = os.path.join(self.tmp.name, "m.json")

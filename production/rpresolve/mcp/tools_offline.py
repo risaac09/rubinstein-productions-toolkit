@@ -907,6 +907,96 @@ def watch(args, ctx):
     return _command(cmd_watch, argv)
 
 
+def _music_root(args):
+    if args.get("dir"):
+        root = _existing(args["dir"], "dir")
+        if not os.path.isdir(root):
+            raise ValueError(f"dir {root} is not a folder.")
+        return root
+    from .. import project
+    cfg = project.load_config()
+    root = cfg.get("music_root")
+    if not root:
+        raise ValueError("give dir, or set music_root in the pipeline config ($RP_PIPELINE_CONFIG).")
+    if not os.path.isdir(root):
+        raise ValueError(f"music_root {root} is not a folder.")
+    return root
+
+
+def _music_query(lib, args):
+    from .. import music as rpmusic
+    need_s = float(args.get("min_seconds") or 0.0)
+    rng = args.get("bpm")
+    shot_s = None
+    if args.get("manifest"):
+        m_need, m_rng, shot_s = rpmusic.cut_need(_existing(args["manifest"], "manifest"), shots=True)
+        need_s = max(need_s, m_need)
+        if not rng:
+            rng = m_rng
+    if args.get("method") and not rng:
+        from .. import methods
+        rng = methods.load(args["method"]).get("bpm")
+    feel = args.get("feel") or None
+    genre = (args.get("genre") or "").strip().casefold() or None
+    limit = int(args.get("limit") or (3 if args["action"] == "candidates" else 10))
+    start = float(args.get("start") or 0.0)
+    if args["action"] == "candidates" or args.get("manifest"):
+        pool = rpmusic.candidates(lib, rng, feel, need_s + start, n=10 ** 6, shot_s=shot_s)
+        if args.get("steady") is True:
+            pool = [t for t in pool if t.get("steady")]
+    else:
+        pool = rpmusic.suggest(lib, method=None, bpm=rng, feel=feel, n=10 ** 6,
+                               steady=bool(args.get("steady", True)))
+        if need_s > 0:
+            pool = [t for t in pool if (t.get("duration_s") or 0) >= need_s + start]
+    if genre:
+        pool = [t for t in pool if genre in str(t.get("genre") or t.get("tag_genre") or "").casefold()]
+    return pool[:limit], need_s, rng, shot_s
+
+
+def music(args, ctx):
+    from .. import music as rpmusic
+    root = _music_root(args)
+    lib_path = os.path.join(root, rpmusic.LIBRARY)
+    if not os.path.isfile(lib_path):
+        raise ValueError(f"no {rpmusic.LIBRARY} in {root}; run `resolve_workflow.py music index {root}` first.")
+    lib = rpmusic.load_library(root)
+    a = args["action"]
+    if a == "status":
+        c = rpmusic.counts(lib)
+        return {"root": root, "counts": c, "playlists": lib.get("playlists", []),
+                "summary": (f"music library {root}: {c['tracks']} track(s), {c['with_tempo']} with tempo, "
+                            f"{c['with_steady_pulse']} steady, {c['with_genre']} genre, {c['with_feel']} feel, "
+                            f"{c['errors']} error(s)")}
+    ctx.check_cancel()
+    got, need_s, rng, shot_s = _music_query(lib, args)
+    if a == "suggest":
+        rows = [{**t, "abs_path": os.path.join(root, t["path"])} for t in got]
+        rng_txt = f" at {rng[0]:g}-{rng[1]:g} BPM" if rng else ""
+        return {"root": root, "count": len(rows), "need_s": round(need_s, 2) if need_s else None,
+                "bpm_range": rng, "shot_s": round(shot_s, 3) if shot_s else None,
+                "tracks": rows,
+                "summary": f"{len(rows)} track(s) suggested from {root}{rng_txt}"}
+    _need(args, "out")
+    out = _abs(args["out"], "out")
+    problem = paths.out_problem(os.path.join(out, "key.json"), any_git_tree=True)
+    if problem:
+        raise paths.OutputRefused(problem)
+    if not got:
+        raise ValueError("no tracks matched the criteria in the music library.")
+    start = float(args.get("start") or 0.0)
+    seconds = float(args.get("seconds") or 25.0)
+    seed = args.get("seed")
+    key = rpmusic.excerpts(root, got, out, start=start, seconds=seconds, seed=seed)
+    letters = sorted(key["options"])
+    return {"root": root, "out": out, "count": len(letters), "letters": letters,
+            "matched_to_lufs": key["matched_to_lufs"], "span": key["span"],
+            "key_path": os.path.join(out, "key.json"),
+            "files": [os.path.join(out, f"{x}.m4a") for x in letters],
+            "summary": (f"{len(letters)} blind level-matched excerpt(s) ({', '.join(letters)}) "
+                        f"at {key['matched_to_lufs']} LUFS in {out}; key sealed at {os.path.join(out, 'key.json')}")}
+
+
 # ---------------------------------------------------------------------------
 # registration
 # ---------------------------------------------------------------------------
@@ -1655,6 +1745,41 @@ def register(registry):
                         "non-empty line per shot."}},
              ["action"]),
         watch, title="Watch the shots", annotations=WRITE))
+    registry.add(Tool(
+        "music",
+        "Query an indexed music library (library.json written by `resolve_workflow.py music index`). "
+        "action status: track and tag counts. suggest: ranked tracks fitting a manifest, edit method, "
+        "BPM range, feel, genre or minimum length, returning absolute file paths. candidates: write "
+        "blind level-matched m4a excerpts (A.m4a, B.m4a...) and a sealed key.json into out (outside "
+        "any git working tree) for ear review. Uses dir, else music_root from $RP_PIPELINE_CONFIG. "
+        "Never connects to Resolve. Writes files for candidates, so it is not read-only.",
+        _obj({"action": {"type": "string", "enum": ["status", "suggest", "candidates"]},
+              "dir": {"type": "string", "description": "Absolute path of the indexed music folder "
+                      "(optional when music_root is set in $RP_PIPELINE_CONFIG)."},
+              "manifest": {"type": "string", "description": "suggest, candidates: absolute path of "
+                           "a cut manifest (sets minimum duration, method BPM and mean shot pulse)."},
+              "method": {"type": "string", "description": "suggest, candidates: an edit method id "
+                         "whose BPM range filters tracks."},
+              "bpm": {"type": "array", "items": {"type": "number", "minimum": 1},
+                      "minItems": 2, "maxItems": 2,
+                      "description": "suggest, candidates: [low, high] BPM range."},
+              "feel": {"type": "array", "items": {"type": "string"},
+                       "description": "suggest, candidates: feel tags (any matches)."},
+              "genre": {"type": "string", "description": "suggest, candidates: genre substring match."},
+              "min_seconds": {"type": "number", "minimum": 0,
+                              "description": "suggest, candidates: minimum track duration in seconds."},
+              "steady": {"type": "boolean", "description": "suggest: require a steady pulse (default true)."},
+              "limit": {"type": "integer", "minimum": 1, "maximum": 26,
+                        "description": "Maximum tracks (default 10 for suggest, 3 for candidates)."},
+              "out": {"type": "string", "description": "candidates: absolute output folder outside "
+                      "any git working tree."},
+              "start": {"type": "number", "minimum": 0,
+                        "description": "candidates: start offset in seconds (default 0)."},
+              "seconds": {"type": "number", "minimum": 1,
+                          "description": "candidates: excerpt length in seconds (default 25)."},
+              "seed": {"type": "integer", "description": "candidates: shuffle seed for blind letters."}},
+             ["action"]),
+        music, title="Music library search and excerpts", annotations=WRITE))
 
     # These write new files (never over an existing one), so none is read-only.
     for name in ("survey", "measure", "reframe_plan", "trim_review", "perceive", "audio_report", "balance",

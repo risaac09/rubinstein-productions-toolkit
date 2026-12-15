@@ -158,8 +158,30 @@ def plan(manifest, exclude=None, fps=None):
     not_built += [f"the {e['effect']} into item {e['span_index'] + 1}: not built by this tool "
                   "(the draft farm draws it)" for e in manifest.get("effects") or []
                   if e.get("effect") in transitions.IDS]
-    not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze", "overlays", "sfx", "cutaways"),
+    not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze",),
                                        ("audio_lead", "audio_tail", "layer", "cutout"))
+    cutaways = []
+    for i, c in enumerate(manifest.get("cutaways") or []):
+        n = cutlist.frame(c["out"], fps) - cutlist.frame(c["in"], fps)
+        if n < 1:
+            raise Refused(f"cutaway {i + 1} is shorter than a frame")
+        cutaways.append({"index": i + 1, "path": c["path"], "in": float(c["in"]),
+                         "frames": n, "frame": int(c["frame"])})
+    cutaways.sort(key=lambda r: (r["frame"], r["index"]))
+    overlays = [{"index": i + 1, "path": o["path"], "frame": int(o["frame"]),
+                 "frames": int(o["frames"])}
+                for i, o in enumerate(manifest.get("overlays") or [])]
+    overlays.sort(key=lambda r: (r["frame"], r["index"]))
+    sfx = [{"index": i + 1, "path": s["path"], "frame": int(s["frame"])}
+           for i, s in enumerate(manifest.get("sfx") or [])]
+    sfx.sort(key=lambda r: (r["frame"], r["index"]))
+    if ex:
+        extra_hits = [f"cutaway {c['index']} {os.path.basename(c['path'])} ({t})"
+                      for c in cutaways for t in cutlist.named_by(c["path"], ex["takes"])]
+        extra_hits += [f"sfx {s['index']} {os.path.basename(s['path'])} ({t})"
+                       for s in sfx for t in cutlist.named_by(s["path"], ex["takes"])]
+        if extra_hits:
+            raise Refused("excluded take(s) in the manifest: " + "; ".join(extra_hits))
     try:
         wide = {p: rpsqueeze.answer(p) for p in sorted(set(paths.values()))}
     except rpsqueeze.SqueezeError as e:
@@ -218,6 +240,7 @@ def plan(manifest, exclude=None, fps=None):
             "black_frames": _black_frames(manifest, fps),
             "music": {"path": music["path"], "in": float(music.get("in") or 0)} if music else None,
             "track": 2 if any(r.get("plate") for r in spans) else 1,
+            "cutaways": cutaways, "overlays": overlays, "sfx": sfx,
             "sound": sound, "sound_lufs": lufs, "music_gain_db": float(gain or 0),
             "music_lufs": mlufs, "sound_fade_s": fade, "squeeze": squeeze,
             "not_built": not_built, "exclude": ex,
@@ -555,6 +578,9 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
     missing = sorted({r["path"] for r in p["spans"] if not os.path.isfile(r["path"])}
+                     | {c["path"] for c in p["cutaways"] if not os.path.isfile(c["path"])}
+                     | {o["path"] for o in p["overlays"] if not os.path.isfile(o["path"])}
+                     | {s["path"] for s in p["sfx"] if not os.path.isfile(s["path"])}
                      | ({p["music"]["path"]} if p["music"]
                         and not os.path.isfile(p["music"]["path"]) else set()))
     if missing:
@@ -612,7 +638,8 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
                            else "would bake"},
            "plan_sha": sha, "ledger": report,
            "dry_run": dry_run,
-           "end_black": silence, "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [], "problems": [], "left_behind": None,
+           "end_black": silence, "created": None, "items": [], "transitions": [], "audio": None, "camera_audio": [],
+           "cutaways": [], "overlays": [], "sfx": [], "problems": [], "left_behind": None,
            "ui_restore_problems": [], "exit_status": 0,
            "policy_warnings": [r["warning"] for r in desqueeze if r["warning"]]
            + rpsqueeze.open_lines(r["path"] for r in p["spans"])}
@@ -661,7 +688,11 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             **{c.GetClipProperty("File Path"): c for c in folder.GetClipList() or []}}
     music = out["bed"]["path"] if p["music"] else None  # the baked bed, never the original
     tail = out["camera_tail"]["path"] if out["camera_tail"] else None
-    want = sorted({r["path"] for r in p["spans"]} | ({music} if music else set())
+    want = sorted({r["path"] for r in p["spans"]}
+                  | {c["path"] for c in p["cutaways"]}
+                  | {o["path"] for o in p["overlays"]}
+                  | {s["path"] for s in p["sfx"]}
+                  | ({music} if music else set())
                   | ({tail} if tail else set())
                   | ({out["end_black"]["path"]} if out["end_black"] else set()))
     new = [x for x in want if x not in have]
@@ -782,6 +813,15 @@ def _build(out, project, media_pool, root, name, p, tl_fps, width, height, check
             check()
             _end_black(tl, media_pool, have[out["end_black"]["path"]], out["end_black"], p,
                        tl_fps, problems)
+        if p["cutaways"]:
+            check()
+            out["cutaways"] = _cutaways(tl, media_pool, have, p, tl_fps, width, height, problems)
+        if p["overlays"]:
+            check()
+            out["overlays"] = _overlays(tl, media_pool, have, p, problems)
+        if p["sfx"]:
+            check()
+            out["sfx"] = _sfx(tl, media_pool, have, p, tl_fps, out, problems)
     except api.ProjectChanged as e:
         problems.append(f"stopped, the open project changed: {e}")
     except api.ResolveAPIError as e:
@@ -1395,6 +1435,114 @@ def _music(tl, media_pool, clip, p, tl_fps, problems, track=1):
         problems.append(f"the music sits at frame {row['start']} for {row['frames']} frames, "
                         f"planned 0 for {total}")
     return row
+
+
+def _ensure_track(tl, kind, target, problems, label):
+    while int(tl.GetTrackCount(kind) or 0) < target:
+        if not tl.AddTrack(kind):
+            problems.append(f"could not add {kind[0].upper()}{target} for {label}")
+            return False
+    return int(tl.GetTrackCount(kind) or 0) >= target
+
+
+def _cutaways(tl, media_pool, have, p, tl_fps, width, height, problems):
+    """Place B-roll cutaways on the video track directly above the montage (V2, or V3 with plates),
+    picture only, read back by count, record frame and duration."""
+    cut_track = p["track"] + 1
+    if not _ensure_track(tl, "video", cut_track, problems, "cutaways"):
+        return []
+    first = int(tl.GetStartFrame())
+    infos = []
+    for c in p["cutaways"]:
+        clip = have[c["path"]]
+        sf = _clip_fps(clip, tl_fps)
+        st = int(round(c["in"] * sf))
+        en = st + int(math.ceil(c["frames"] * sf / tl_fps - 1e-6))
+        infos.append({"mediaPoolItem": clip, "startFrame": st, "endFrame": en,
+                      "mediaType": 1, "trackIndex": cut_track, "recordFrame": first + c["frame"]})
+    media_pool.AppendToTimeline(infos)
+    got = tl.GetItemListInTrack("video", cut_track) or []
+    if len(got) != len(infos):
+        problems.append(f"V{cut_track} holds {len(got)} cutaway(s), the plan {len(infos)}")
+    rows = []
+    for c, it in zip(p["cutaways"], got):
+        row = {"index": c["index"], "track": cut_track, "name": it.GetName(),
+               "start": it.GetStart() - first, "frames": it.GetDuration()}
+        if (row["start"], row["frames"]) != (c["frame"], c["frames"]):
+            problems.append(f"cutaway {c['index']} sits at frame {row['start']} for {row['frames']} "
+                            f"frames, planned {c['frame']} for {c['frames']}")
+        row.update(_fill(it, have[c["path"]], p, c["path"], width, height, problems,
+                         f"cutaway {c['index']}"))
+        rows.append(row)
+    return rows
+
+
+def _overlays(tl, media_pool, have, p, problems):
+    """Place PNG/still overlays (flash frames, beat titles, narrate cards) on the top video track."""
+    ov_track = p["track"] + (2 if p["cutaways"] else 1)
+    if not _ensure_track(tl, "video", ov_track, problems, "overlays"):
+        return []
+    first = int(tl.GetStartFrame())
+    infos = [{"mediaPoolItem": have[o["path"]], "startFrame": 0, "endFrame": o["frames"],
+              "mediaType": 1, "trackIndex": ov_track, "recordFrame": first + o["frame"]}
+             for o in p["overlays"]]
+    media_pool.AppendToTimeline(infos)
+    got = tl.GetItemListInTrack("video", ov_track) or []
+    if len(got) != len(infos):
+        problems.append(f"V{ov_track} holds {len(got)} overlay(s), the plan {len(infos)}")
+    rows = []
+    for o, it in zip(p["overlays"], got):
+        row = {"index": o["index"], "track": ov_track, "name": it.GetName(),
+               "start": it.GetStart() - first, "frames": it.GetDuration()}
+        if (row["start"], row["frames"]) != (o["frame"], o["frames"]):
+            problems.append(f"overlay {o['index']} sits at frame {row['start']} for {row['frames']} "
+                            f"frames, planned {o['frame']} for {o['frames']}")
+        rows.append(row)
+    return rows
+
+
+def _sfx_frames(clip, path, tl_fps):
+    raw = api._safe_call(clip, "GetClipProperty", "Frames")
+    try:
+        if raw and int(str(raw).strip()) > 0:
+            return int(str(raw).strip())
+    except ValueError:
+        pass
+    try:
+        sec = musicbed.source_seconds(path)
+        if sec and sec > 0:
+            af = _clip_fps(clip, tl_fps)
+            af = af if 20 < af < 70 else tl_fps
+            return max(1, int(math.ceil(sec * af - 1e-6)))
+    except musicbed.BedError:
+        pass
+    return max(1, int(round(tl_fps)))
+
+
+def _sfx(tl, media_pool, have, p, tl_fps, out, problems):
+    """Place effect sound files on the audio track after camera sound and music/end-black."""
+    sfx_track = 1 + int(bool(p["sound"])) + int(bool(p["music"] or out["end_black"]))
+    if not _ensure_track(tl, "audio", sfx_track, problems, "sfx"):
+        return []
+    first = int(tl.GetStartFrame())
+    infos = []
+    for s in p["sfx"]:
+        clip = have[s["path"]]
+        end = _sfx_frames(clip, s["path"], tl_fps)
+        infos.append({"mediaPoolItem": clip, "startFrame": 0, "endFrame": end,
+                      "mediaType": 2, "trackIndex": sfx_track, "recordFrame": first + s["frame"]})
+    media_pool.AppendToTimeline(infos)
+    got = tl.GetItemListInTrack("audio", sfx_track) or []
+    if len(got) != len(infos):
+        problems.append(f"A{sfx_track} holds {len(got)} sfx item(s), the plan {len(infos)}")
+    rows = []
+    for s, it in zip(p["sfx"], got):
+        row = {"index": s["index"], "track": sfx_track, "name": it.GetName(),
+               "start": it.GetStart() - first, "frames": it.GetDuration()}
+        if row["start"] != s["frame"]:
+            problems.append(f"sfx {s['index']} sits at frame {row['start']}, planned {s['frame']}")
+        rows.append(row)
+    return rows
 
 
 # ---------------------------------------------------------------------------

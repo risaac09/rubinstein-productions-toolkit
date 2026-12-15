@@ -831,16 +831,19 @@ def cmd_narrate(a):
     elif a.action == "voice":
         if not a.take:
             raise ValueError("narrate voice needs the recording: narrate voice PIECE TAKE")
-        beats, bad = narrate.voice(a.piece, a.take)
+        beats, bad = narrate.voice(a.piece, a.take, words=a.words)
         print("; ".join(f"{b['beat']} {narrate.hold_s(beats, i):g} s" for i, b in enumerate(beats)))
         print("\n".join(bad) if bad else "every shot is long enough for the read; narrate render to hear it")
     elif a.action == "manifest":
-        r = narrate.manifest(a.piece, a.fps, a.music)
+        r = narrate.manifest(a.piece, a.fps, a.music, aspect=a.aspect, overlays=a.overlays, font=a.font)
+        dims = "1920 x 1080" if a.aspect == "16x9" else "1080 x 1920"
         print(f"{r['file']}: {r['spans']} spans, {r['seconds']} s" + (f", bed {r['bed']}" if r["bed"] else ", no bed")
+              + (f", {r['overlays']} overlay(s)" if r["overlays"] else "")
               + ("" if r["validated"] else " (not validated: rpresolve is not importable here)")
-              + f"\nbuild it with assemble_timeline at 1080 x 1920; the lines are in {r['captions']} for the editor's subtitle import")
+              + f"\nbuild it with assemble_timeline at {dims}; the lines are in {r['captions']} for the editor's subtitle import")
     else:
-        r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size, place=a.place)
+        r = narrate.render(a.piece, a.tag, a.font, a.lut, music=a.music, size=a.size, place=a.place,
+                           aspect=a.aspect, auto_crop=a.auto_crop)
         for b in r["beats"]:
             print(f"{b['beat']:2d}. {b['in']:5.1f}-{b['out']:5.1f} s  {b['file']}  " + (f"text {b['text']}, backing {b['backing']:.2f}{', blurred behind' if b['blurred'] else ''}" if b["line"] else "no words"))
         print(f"{r['file']}  {r['seconds']} s" + (", with the read" if r["voice"] else ", camera sound only") + (", music under it" if r["music"] else ""))
@@ -909,6 +912,10 @@ def main(argv=None):
     s.add_argument("--font", help="render: a .ttf for the lines"); s.add_argument("--lut", help="render: a .cube for every shot without its own")
     s.add_argument("--music", help="render, manifest: a track to lay under the piece"); s.add_argument("--fps", type=float, default=30, help="manifest: the timeline's frame rate"); s.add_argument("--size", type=int, help="render: type size in px (62)")
     s.add_argument("--place", action="store_true", help="render: put each line where its frame is calmest (high, centre or low)")
+    s.add_argument("--aspect", choices=["9x16", "16x9"], default="9x16", help="render, manifest: frame aspect (default 9x16)")
+    s.add_argument("--auto-crop", action="store_true", help="render: use macOS Vision saliency for 9x16 picks without manual x")
+    s.add_argument("--overlays", action="store_true", help="manifest: render transparent PNG text cards and include them in manifest['overlays']")
+    s.add_argument("--words", help="voice: word-level transcript JSON (Whisper/wordalign) for exact line alignment")
     s.add_argument("--no-gate", dest="gate", action="store_false", help="find: offer every shot unmarked, without reading the quality gate")
     s.add_argument("--strict-gate", action="store_true", help="find: offer only shots that pass the gate (the old behaviour)")
     a = p.parse_args(argv)

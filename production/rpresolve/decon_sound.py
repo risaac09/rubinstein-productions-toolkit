@@ -18,7 +18,12 @@ spans without a transcript as a proposal.
 A hit is an audio onset within HIT_TOL_FRAMES of a cut: the short-time RMS (10 ms windows,
 5 ms hop) rising ONSET_DB or more within 20 ms to above FLOOR_DB, at least MIN_GAP_S after
 the last onset. Its offset is signed, in frames, onset minus cut. The onset time is good to
-about 10 ms; a swell or a reverb tail is not an onset.
+about 10 ms.
+
+A swell is a gradual rising envelope (whoosh or riser) missed by the 10 ms onset detector:
+the smoothed RMS envelope (50 ms window, 20 ms hop) climbing at least SWELL_RISE_DB over
+SWELL_MIN_RISE_S to SWELL_MAX_RISE_S seconds to a peak above SWELL_FLOOR_DB without most of
+the jump occurring in a single 20 ms step (which rejects abrupt tone starts and clicks).
 """
 
 import json
@@ -40,6 +45,18 @@ BACK = 4
 STEP_DB = 6.0            # and one step of this much into the rise
 FLOOR_DB = -45.0         # an onset must reach this (dBFS RMS)
 MIN_GAP_S = 0.05
+# Rising-envelope swell detector (whooshes and risers)
+SWELL_HOP = 320          # 20 ms at 16 kHz
+SWELL_WIN = 800          # 50 ms at 16 kHz
+SWELL_RISE_DB = 8.0      # minimum total dB climb from trough to peak
+SWELL_MIN_RISE_S = 0.14  # rejects abrupt 0-60 ms step-on tones and sharp transients
+SWELL_MAX_RISE_S = 1.2   # longest continuous swell rise tracked
+SWELL_FLOOR_DB = -38.0   # swell peak must reach this level (dBFS RMS)
+SWELL_MAX_STEP_SHARE = 0.60  # no single 20 ms hop may account for more than this share of the rise
+SWELL_MIN_UP_SHARE = 0.55    # share of hops inside the rise that move upward
+SWELL_MIN_GAP_S = 0.35   # minimum spacing between distinct swell peaks
+SWELL_TOL_FRAMES = 4     # swell peak within this many frames of a cut counts as a transition swell
+SWELL_KINDS = ("whoosh", "riser")
 LUFS_SCALE = 6.0        # an integrated loudness this far apart scores zero
 MAX_SECONDS = 1800.0
 KINDS = ("speech", "sung", "music", "hallucination", "uncertain")
@@ -68,6 +85,88 @@ def onsets(y, sr=16000):
         if t - last >= MIN_GAP_S:
             out.append(round(float(t), 3))
             last = t
+    return out
+
+
+def swells(y, sr=16000):
+    """Gradual rising-envelope audio swells (whooshes and risers) in mono samples y (float, -1 to 1).
+    Returns [{start_s, peak_s, rise_s, rise_db, peak_db, kind}]."""
+    n = (len(y) - SWELL_WIN) // SWELL_HOP + 1
+    if n < 8:
+        return []
+    idx = np.arange(n)[:, None] * SWELL_HOP + np.arange(SWELL_WIN)[None, :]
+    raw = 10.0 * np.log10((y[idx] ** 2).mean(axis=1) + 1e-12)
+    # 3-frame median smooth suppresses isolated micro-clicks while preserving ramps
+    env = np.array([np.median(raw[max(0, i - 1):min(n, i + 2)]) for i in range(n)])
+    hop_s = SWELL_HOP / float(sr)
+    min_hops = max(3, int(round(SWELL_MIN_RISE_S / hop_s)))
+    max_hops = max(min_hops + 1, int(round(SWELL_MAX_RISE_S / hop_s)))
+    peak_rad = max(2, int(round(0.12 / hop_s)))
+    cands = []
+    for p in range(min_hops, n):
+        if env[p] < SWELL_FLOOR_DB:
+            continue
+        lo, hi = max(0, p - peak_rad), min(n, p + peak_rad + 1)
+        if env[p] < env[lo:hi].max() - 1e-6:
+            continue
+        # Walk back from p while finding the deepest trough before a downward reversal
+        a, best_a, best_val = p - 1, p - 1, env[p - 1]
+        limit = max(0, p - max_hops)
+        while a >= limit:
+            if env[a] < best_val:
+                best_val = env[a]
+                best_a = a
+            elif env[a] > best_val + 2.5:
+                break
+            a -= 1
+        hops = p - best_a
+        if hops < min_hops:
+            continue
+        seg = env[best_a:p + 1]
+        rise_db = float(env[p] - env[best_a])
+        if rise_db < SWELL_RISE_DB:
+            continue
+        diffs = np.diff(seg)
+        if float(diffs.max()) > SWELL_MAX_STEP_SHARE * rise_db:
+            continue
+        if float((diffs > 0.0).mean()) < SWELL_MIN_UP_SHARE:
+            continue
+        # Require meaningful rise before the final 2 hops so a flat floor + sudden jump cannot pass
+        pre_rise = float(env[p - 2] - env[best_a]) if p - 2 > best_a else 0.0
+        if pre_rise < 0.25 * rise_db:
+            continue
+        rise_s = hops * hop_s
+        # Drop-off shape after peak: risers cut off sharply right at the peak, whooshes taper
+        post = env[p + 1:min(n, p + 5)]
+        fast_drop = float(env[p] - post.min()) if post.size else 0.0
+        kind = "riser" if rise_s >= 0.35 and fast_drop >= 8.0 else "whoosh"
+        peak_s = (p * SWELL_HOP + SWELL_WIN / 2) / float(sr)
+        start_s = (best_a * SWELL_HOP + SWELL_WIN / 2) / float(sr)
+        cands.append({"start_s": round(start_s, 3), "peak_s": round(peak_s, 3),
+                      "rise_s": round(rise_s, 3), "rise_db": round(rise_db, 1),
+                      "peak_db": round(float(env[p]), 1), "kind": kind})
+    # Deduplicate overlapping peaks within SWELL_MIN_GAP_S, keeping the larger rise_db
+    out = []
+    for c in cands:
+        if out and c["peak_s"] - out[-1]["peak_s"] < SWELL_MIN_GAP_S:
+            if c["rise_db"] > out[-1]["rise_db"]:
+                out[-1] = c
+        else:
+            out.append(c)
+    return out
+
+
+def swells_at_cuts(sw, cuts, fps):
+    """[{cut, t, start_s, peak_s, rise_s, rise_db, kind, offset_frames}] for each 1-based cut
+    whose nearest swell peaks within SWELL_TOL_FRAMES of the cut."""
+    tol, out = SWELL_TOL_FRAMES / fps + 1e-6, []
+    for k, t in enumerate(cuts, 1):
+        near = min(sw, key=lambda s: abs(s["peak_s"] - t), default=None)
+        if near is not None and abs(near["peak_s"] - t) <= tol:
+            out.append({"cut": k, "t": round(t, 3), "start_s": near["start_s"],
+                        "peak_s": near["peak_s"], "rise_s": near["rise_s"],
+                        "rise_db": near["rise_db"], "kind": near["kind"],
+                        "offset_frames": round((near["peak_s"] - t) * fps, 2)})
     return out
 
 
@@ -151,24 +250,36 @@ def build(video, report, kinds=None):
     raw = cutlist.decode_pcm(video, 0.0, None, None, timeout=trimreview.DECODE_TIMEOUT_S)
     y = np.frombuffer(raw, dtype="<i2").astype(np.float64) / 32768.0
     ons = onsets(y)
+    sw = swells(y)
     cuts = [s["in"] for s in report["shots"][1:]]
     hits = hits_at_cuts(ons, cuts, fps)
+    sw_hits = swells_at_cuts(sw, cuts, fps)
     spans, source = ([], "not read") if kinds is False else kinds_spans(video, kinds)
     return {"file": name, "duration_s": round(len(y) / 16000, 3),
             "integrated_lufs": summary["integrated_lufs"], "lra_lu": summary["lra_lu"],
             "true_peak_dbtp": summary["true_peak_dbtp"], "curve_db": curve(frames),
             "spans": spans, "spans_from": source, "onsets": len(ons), "cuts": len(cuts),
             "hits": hits, "hit_share": round(len(hits) / len(cuts), 3) if cuts else None,
-            "hit_tol_frames": HIT_TOL_FRAMES, "proposal": True}
+            "hit_tol_frames": HIT_TOL_FRAMES,
+            "swells": sw, "swell_hits": sw_hits,
+            "swell_share": round(len(sw_hits) / len(cuts), 3) if cuts else None,
+            "swell_tol_frames": SWELL_TOL_FRAMES,
+            "proposal": True}
 
 
 def for_recipe(sm, slots):
-    """The recipe's `sound` field: the map without its bookkeeping. A hit is named by the slot that
-    starts at its cut; a cut into the end black (past the last slot) is left out."""
-    return {"integrated_lufs": sm["integrated_lufs"], "lra_lu": sm["lra_lu"], "curve_db": sm["curve_db"],
-            "spans": sm["spans"],
-            "hits": [{"slot": h["cut"] + 1, "offset_frames": h["offset_frames"]}
-                     for h in sm["hits"] if h["cut"] + 1 <= slots]}
+    """The recipe's `sound` field: the map without its bookkeeping. A hit or swell is named by the
+    slot that starts at its cut; a cut into the end black (past the last slot) is left out."""
+    out = {"integrated_lufs": sm["integrated_lufs"], "lra_lu": sm["lra_lu"], "curve_db": sm["curve_db"],
+           "spans": sm["spans"],
+           "hits": [{"slot": h["cut"] + 1, "offset_frames": h["offset_frames"]}
+                    for h in sm["hits"] if h["cut"] + 1 <= slots]}
+    sw = [{"slot": s["cut"] + 1, "offset_frames": s["offset_frames"],
+           "rise_s": s["rise_s"], "rise_db": s["rise_db"], "kind": s["kind"]}
+          for s in sm.get("swell_hits") or () if s["cut"] + 1 <= slots]
+    if sw:
+        out["swells"] = sw
+    return out
 
 
 def compare_part(a, b):
@@ -184,7 +295,10 @@ def summary(sm):
     kinds = {}
     for s in sm["spans"]:
         kinds[s["kind"]] = kinds.get(s["kind"], 0.0) + s["end_s"] - s["start_s"]
-    return (f"sound: {sm['integrated_lufs']} LUFS, LRA {sm['lra_lu']} LU, {sm['onsets']} onset(s); "
+    sw_total = len(sm.get("swells") or ())
+    sw_at = len(sm.get("swell_hits") or ())
+    sw_txt = f", {sw_total} swell(s) ({sw_at} at cuts)" if sw_total else ""
+    return (f"sound: {sm['integrated_lufs']} LUFS, LRA {sm['lra_lu']} LU, {sm['onsets']} onset(s){sw_txt}; "
             f"{len(sm['hits'])} of {sm['cuts']} cut(s) have a hit within {sm['hit_tol_frames']} frames; "
             f"spans from {sm['spans_from']}: "
             + (", ".join(f"{k} {v:.1f} s" for k, v in kinds.items()) or "none")

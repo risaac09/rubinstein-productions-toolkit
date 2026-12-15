@@ -199,30 +199,32 @@ def _takes(rows):
     return groups
 
 
-def _face(rows, group, planner):
-    """(cx, status, reason) from the face planner for a take, or (None, status, reason)."""
+def _face(rows, group, planner, scene=False):
+    """(cx, how, status, reason) from the face (and optionally Vision saliency) planner, or None."""
     head, last = rows[group[0]], rows[group[-1]]
     item = {"name": head["name"], "path": head["path"], "in": head["in"], "out": last["out"]}
+    kw = {"scene": True} if scene else {}
     try:
-        res = planner([item], aspect=ASPECT, master_size=list(OUT_SIZE), scaling="scaleToCrop")
+        res = planner([item], aspect=ASPECT, master_size=list(OUT_SIZE), scaling="scaleToCrop", **kw)
         got = res["items"][0]
     except Exception as e:  # shortcut: any planner failure falls back to the edge rule; the reason is kept
-        return None, "face_error", str(e)
+        return None, "edge", "face_error", str(e)
     e = got.get("entry") or {}
-    if got.get("status") in ("pass", "fallback") and e.get("x") is not None:
-        return e["x"] / float((e.get("src") or head["size"])[0]), got["status"], got.get("reason", "")
-    return None, got.get("status") or "no_face", got.get("reason", "")
+    st = got.get("status")
+    if st in ("pass", "fallback", "scene") and e.get("x") is not None:
+        how = "saliency" if st == "scene" else "face"
+        return e["x"] / float((e.get("src") or head["size"])[0]), how, st, got.get("reason", "")
+    return None, "edge", st or "no_face", got.get("reason", "")
 
 
 def plan(items, overrides=None, mode="edge", planner=None, probe=None):
     """crops.json as a dict: {aspect, reviewed: False, items: [{index, name, path, in, out,
     cx, how, status, reason, zoom, speed, source_size, window?, proxy?, shared_with?}]}. mode 'edge' (the default)
-    uses the edge rule only; mode 'face' tries the face planner (planner(items, aspect=,
-    master_size=, scaling=) -> reframe.plan_items' shape; default reframe.plan_items) and
-    falls back to the edge rule."""
-    if mode not in ("face", "edge"):
-        raise VerticalError("mode is 'face' or 'edge'")
-    if mode == "face" and planner is None:
+    uses the edge rule only; mode 'face' tries the face planner; mode 'auto' tries face then macOS Vision
+    attention saliency before falling back to the edge rule."""
+    if mode not in ("face", "edge", "auto"):
+        raise VerticalError("mode is 'face', 'edge' or 'auto'")
+    if mode in ("face", "auto") and planner is None:
         from rpresolve import reframe
         planner = reframe.plan_items
     rows = _items(items, probe)
@@ -233,10 +235,10 @@ def plan(items, overrides=None, mode="edge", planner=None, probe=None):
         if hand is not None:
             cx, how, status, reason = hand, "hand", "hand", ""
         else:
-            cx, status, reason = (_face(rows, group, planner) if mode == "face"
-                                  else (None, "edge", ""))
-            how = "face" if cx is not None else "edge"
+            cx, how, status, reason = (_face(rows, group, planner, scene=(mode == "auto"))
+                                       if mode in ("face", "auto") else (None, "edge", "edge", ""))
             if cx is None:
+                how = "edge"
                 cx = edge_cx(head["crop_x"], head["size"])
         for n in group:
             r = rows[n]
@@ -955,8 +957,8 @@ def add_arguments(p):
     p.add_argument("--out", help="plan: the folder for crops.json and review-NN.jpg, which must "
                                  "not exist yet (outside any git tree); draft: the folder for "
                                  "preview.mp4 (default: crops.json's folder)")
-    p.add_argument("--centre", choices=["face", "edge"], default="edge",
-                   help="plan: the edge rule only (default) or try the face planner first")
+    p.add_argument("--centre", choices=["face", "edge", "auto"], default="edge",
+                   help="plan: edge rule only (default), face planner, or auto (face then Vision saliency)")
     p.add_argument("--no-sheet", action="store_true", help="plan: write crops.json only")
     p.add_argument("--proxy-map", help="plan and draft: JSON {\"<source path>\": \"<proxy path>\"}; "
                                        "a BRAW item is drawn from its proxy (ffmpeg cannot decode "
