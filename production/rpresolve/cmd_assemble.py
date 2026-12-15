@@ -1478,18 +1478,24 @@ def _cutaways(tl, media_pool, have, p, tl_fps, width, height, problems):
 
 
 def _overlays(tl, media_pool, have, p, problems):
-    """Place PNG/still overlays (flash frames, beat titles, narrate cards) on the top video track."""
+    """Place PNG/still overlays (flash frames, beat titles, narrate cards) on the top video track.
+    Resolve inserts still images at its default still duration (ignoring endFrame), so each
+    overlay is appended in order and trimmed to its exact frame count via TimelineItem.SetEnd."""
     ov_track = p["track"] + (2 if p["cutaways"] else 1)
     if not _ensure_track(tl, "video", ov_track, problems, "overlays"):
         return []
     first = int(tl.GetStartFrame())
-    infos = [{"mediaPoolItem": have[o["path"]], "startFrame": 0, "endFrame": o["frames"],
-              "mediaType": 1, "trackIndex": ov_track, "recordFrame": first + o["frame"]}
-             for o in p["overlays"]]
-    media_pool.AppendToTimeline(infos)
+    for o in p["overlays"]:
+        rec_start = first + o["frame"]
+        appended = media_pool.AppendToTimeline([{
+            "mediaPoolItem": have[o["path"]], "startFrame": 0, "endFrame": o["frames"],
+            "mediaType": 1, "trackIndex": ov_track, "recordFrame": rec_start,
+        }]) or []
+        if appended and appended[0].GetDuration() != o["frames"]:
+            api._safe_call(appended[0], "SetEnd", rec_start + o["frames"])
     got = tl.GetItemListInTrack("video", ov_track) or []
-    if len(got) != len(infos):
-        problems.append(f"V{ov_track} holds {len(got)} overlay(s), the plan {len(infos)}")
+    if len(got) != len(p["overlays"]):
+        problems.append(f"V{ov_track} holds {len(got)} overlay(s), the plan {len(p['overlays'])}")
     rows = []
     for o, it in zip(p["overlays"], got):
         row = {"index": o["index"], "track": ov_track, "name": it.GetName(),

@@ -71,6 +71,26 @@ class TestAssembleLayers(unittest.TestCase):
         self.assertEqual((real["sfx"][0]["track"], real["sfx"][0]["start"], real["sfx"][0]["frames"]),
                          (1, 8, 12))
 
+    def test_still_overlay_trimmed_with_set_end_when_resolve_inserts_default_length(self):
+        orig_append = self.project.GetMediaPool().AppendToTimeline
+
+        def still_append(infos):
+            items = orig_append(infos) or []
+            for info, it in zip(infos, items):
+                if info.get("trackIndex") == 3:
+                    # Simulate Resolve inserting a PNG at its 125-frame default still duration
+                    it.end = it.start + 125
+                    it.SetEnd = lambda end_f, _it=it: setattr(_it, "end", int(end_f)) or True
+            return items
+
+        with mock.patch("rpresolve.cmd_assemble.rpdetect.detect_paths", return_value=([], [])), \
+                mock.patch.object(self.project.GetMediaPool(), "AppendToTimeline", side_effect=still_append):
+            dry = a.apply_assemble(self.resolve, self.project.GetName(), "StillTrim [auto]", self.mpath, dry_run=True)
+            real = a.apply_assemble(self.resolve, self.project.GetName(), "StillTrim [auto]", self.mpath,
+                                    dry_run=False, expect_sha=dry["plan_sha"])
+        self.assertEqual(real["exit_status"], 0, real["problems"])
+        self.assertEqual((real["overlays"][0]["start"], real["overlays"][0]["frames"]), (4, 12))
+
     def test_missing_cutaway_or_overlay_refuses_before_resolve(self):
         os.remove(self.ov)
         with self.assertRaisesRegex(Refused, "not on this machine.*title.png"):
