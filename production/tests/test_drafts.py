@@ -941,6 +941,20 @@ class TestNewDraws(unittest.TestCase):
         self.assertEqual(a[:6], ["-ss", "8.2400", "-t", "10.0000", "-i", "/m/song.m4a"])
         self.assertIn("afade=t=out:st=9.000:d=1.000", a)
 
+    def test_finish_sfx_mix_limits_below_true_peak_ceiling(self):
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return mock.Mock(returncode=0, stderr="")
+
+        with mock.patch("rpresolve.drafts.audio_streams", return_value=1), \
+                mock.patch("rpresolve.drafts.subprocess.run", side_effect=fake_run):
+            drafts.finish("/tmp/in.mp4", "/tmp/out.mp4", (1280, 720), 24, 48,
+                          [], [{"path": "/tmp/whoosh.wav", "frame": 12}], False)
+        fc_idx = seen["cmd"].index("-filter_complex") + 1
+        self.assertIn("alimiter=limit=0.80,aresample=48000[aout]", seen["cmd"][fc_idx])
+
     def test_retime_is_a_setpts_before_the_scale(self):
         vf, missing = self.vf([{"effect": "retime", "params": {"speed": 0.5}}])
         self.assertTrue(vf.startswith("setpts=PTS/0.5,scale="), vf)

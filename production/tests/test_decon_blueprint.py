@@ -702,6 +702,48 @@ class TestLooseBlueprintCompiler(unittest.TestCase):
         # Verify non-metronome segment ramp (first two hold shots should not be identical)
         self.assertNotEqual(d16[0], d16[1])
 
+    def test_select_picks_filters_blur_alternates_faces_and_fits_9x16_title(self):
+        bp = decon_blueprint.from_triage(_triage_type_a("trail-portrait"))
+        bp["aspect"] = "9:16"
+        cands = [
+            # Blurry / out-of-focus defects that must be rejected or pushed to the back
+            {"source_path": "/tmp/blur_flag.mov", "in": 0.0, "out": 6.0, "blur": True, "motion": 0.1, "faces": 1, "setting": "park", "luma": 0.5},
+            {"source_path": "/tmp/soft_sharp.mov", "in": 0.0, "out": 6.0, "sharpness": 0.12, "motion": 0.1, "faces": 1, "setting": "park", "luma": 0.5},
+            {"source_path": "/tmp/bokeh_cap.mov", "in": 0.0, "out": 6.0, "subject": "out of focus bokeh lights", "motion": 0.09, "faces": 0, "setting": "park", "luma": 0.5},
+            # Four crisp face shots
+            {"source_path": "/tmp/face1.mov", "in": 0.0, "out": 6.0, "sharpness": 0.85, "motion": 0.10, "faces": 1, "face_max": 0.15, "subject": "hiker", "setting": "park", "shot_size": "close-up", "action": "walking", "luma": 0.48},
+            {"source_path": "/tmp/face2.mov", "in": 0.0, "out": 6.0, "sharpness": 0.80, "motion": 0.08, "faces": 1, "face_max": 0.14, "subject": "runner", "setting": "park", "shot_size": "close-up", "action": "jogging", "luma": 0.48},
+            {"source_path": "/tmp/face3.mov", "in": 0.0, "out": 6.0, "sharpness": 0.78, "motion": 0.08, "faces": 1, "face_max": 0.14, "subject": "cyclist", "setting": "park", "shot_size": "close-up", "action": "riding", "luma": 0.48},
+            {"source_path": "/tmp/face4.mov", "in": 0.0, "out": 6.0, "sharpness": 0.76, "motion": 0.07, "faces": 1, "face_max": 0.14, "subject": "walker", "setting": "park", "shot_size": "close-up", "action": "walking", "luma": 0.48},
+            # Four crisp environment shots
+            {"source_path": "/tmp/env1.mov", "in": 0.0, "out": 6.0, "sharpness": 0.82, "motion": 0.06, "faces": 0, "subject": "bridge", "setting": "park", "shot_size": "wide", "action": "panning", "luma": 0.48},
+            {"source_path": "/tmp/env2.mov", "in": 0.0, "out": 6.0, "sharpness": 0.80, "motion": 0.06, "faces": 0, "subject": "river", "setting": "park", "shot_size": "wide", "action": "flowing", "luma": 0.48},
+            {"source_path": "/tmp/env3.mov", "in": 0.0, "out": 6.0, "sharpness": 0.79, "motion": 0.05, "faces": 0, "subject": "trees", "setting": "park", "shot_size": "medium", "action": "swaying", "luma": 0.48},
+            {"source_path": "/tmp/env4.mov", "in": 0.0, "out": 6.0, "sharpness": 0.77, "motion": 0.05, "faces": 0, "subject": "facade", "setting": "park", "shot_size": "wide", "action": "tracking", "luma": 0.48},
+        ]
+        picks = decon_match.select_picks(cands, bp, count=6, aspect="9:16", min_sharpness=0.4, max_consecutive_faces=2)
+        picked_paths = [p["source_path"] for p in picks]
+        self.assertNotIn("/tmp/blur_flag.mov", picked_paths)
+        self.assertNotIn("/tmp/soft_sharp.mov", picked_paths)
+        self.assertNotIn("/tmp/bokeh_cap.mov", picked_paths)
+        # Never stack more than 2 consecutive face shots
+        run = 0
+        max_run = 0
+        for p in picks:
+            run = run + 1 if int(p.get("faces") or 0) > 0 else 0
+            max_run = max(max_run, run)
+        self.assertLessEqual(max_run, 2, [p["source_path"] for p in picks])
+
+        # Portrait text-word title must auto-fit size to 9:16 width; 16:9 keeps macro default
+        m9 = decon_match.compile_draft_manifest(picks, bp, aspect="9:16", fps=25, hook_title="LATE NOVEMBER")
+        m16 = decon_match.compile_draft_manifest(picks, bp, aspect="16:9", fps=25, hook_title="LATE NOVEMBER")
+        tw9 = next(e for e in m9["effects"] if e["effect"] == "text-word")
+        tw16 = next(e for e in m16["effects"] if e["effect"] == "text-word")
+        self.assertEqual(tw9["params"]["text"], "LATE NOVEMBER")
+        self.assertLessEqual(tw9["params"]["size"], 0.09)
+        self.assertAlmostEqual(tw9["params"]["size"], round(0.336 / len("LATE NOVEMBER"), 4), places=4)
+        self.assertNotIn("size", tw16["params"])
+
 
 class TestDeconBlueprintAndMatchCli(unittest.TestCase):
     def test_cli_blueprint_single_batch_match_and_git_refusal(self):

@@ -219,6 +219,43 @@ class TestResolve21Tools(unittest.TestCase):
         self.assertEqual(bad["exit_status"], 1)
         self.assertTrue(any("below target" in p for p in bad["problems"]), bad["problems"])
 
+    def test_smart_reframe_reports_failed_items_opens_edit_and_falls_back(self):
+        v1 = rf.Item("A001.MOV", 86400, 86448, self.clip, source=(0, 48))
+        v2 = rf.Item("A002.MOV", 86448, 86496, self.clip, source=(0, 48))
+        v3 = rf.Item("A003.MOV", 86496, 86544, self.clip, source=(0, 48))
+        v1.SmartReframe = lambda: True
+        v2.SmartReframe = lambda: False
+        v3.SmartReframe = lambda: True
+        self.tl.tracks["video"] = [[v1, v2, v3]]
+        pages = []
+        orig_open = self.resolve.OpenPage
+        self.resolve.OpenPage = lambda p: (pages.append(p), orig_open(p))[1]
+
+        args = {"project": self.project.GetName(), "timeline": "Cut [auto]"}
+        dry = call("smart_reframe", args, self.resolve)
+        real = call("smart_reframe", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]}, self.resolve)
+        self.assertEqual(real["exit_status"], 1)
+        self.assertEqual(real["failed_items"], [2])
+        self.assertIn("edit", pages)
+        self.assertIn("[2]", real["summary"])
+        self.assertIn("reframe_apply", real["summary"])
+
+        # Fallback helper routes ONLY failed_items to workflows.reframe_apply
+        with mock.patch("rpresolve.workflows.reframe_apply", return_value={"exit_status": 0, "items": [2]}) as m:
+            fb = resolve21.smart_reframe_fallback(
+                self.resolve, self.project.GetName(), "Cut [auto]", real, {"items": []}, dry_run=True
+            )
+            self.assertEqual(fb["items"], [2])
+            m.assert_called_once()
+            self.assertEqual(m.call_args.kwargs["items"], [2])
+
+        # Clean SmartReframe result skips fallback without touching Resolve
+        noop = resolve21.smart_reframe_fallback(
+            self.resolve, self.project.GetName(), "Cut [auto]", {"failed_items": []}, {"items": []}
+        )
+        self.assertTrue(noop["skipped"])
+        self.assertEqual(noop["exit_status"], 0)
+
 
 class TestProjectPowerGradeAndVerticalAuto(unittest.TestCase):
     def test_project_answer_accepts_drx_and_none(self):
