@@ -1,11 +1,14 @@
 """Tests for the offline `music` MCP tool (status, suggest, blind candidates)."""
 
 import json
+import math
 import os
-import subprocess
+import shutil
+import struct
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -29,13 +32,19 @@ def call(args):
     return tool.handler(args, ToolContext())
 
 
-def _tone(path, freq, seconds=5.0):
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
-         "-i", f"sine=frequency={freq}:duration={seconds}",
-         "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", path],
-        check=True,
-    )
+def _tone(path, freq, seconds=5.0, sr=8000):
+    """Write a valid 16-bit stereo PCM WAV with stdlib only (no ffmpeg required in setUp)."""
+    n = int(sr * seconds)
+    buf = bytearray(n * 4)
+    step = 2.0 * math.pi * freq / sr
+    for i in range(n):
+        v = int(12000 * math.sin(step * i))
+        struct.pack_into("<hh", buf, i * 4, v, v)
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(buf)
 
 
 class TestMusicMCP(unittest.TestCase):
@@ -84,6 +93,7 @@ class TestMusicMCP(unittest.TestCase):
         self.assertEqual(res["tracks"][0]["path"], "ambient_snow.wav")
         self.assertEqual(res["tracks"][0]["abs_path"], os.path.join(self.root, "ambient_snow.wav"))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg missing")
     def test_candidates_writes_blind_excerpts_and_refuses_git_tree(self):
         out = os.path.join(self.tmp.name, "excerpts")
         res = call({"action": "candidates", "dir": self.root, "bpm": [70, 140],
