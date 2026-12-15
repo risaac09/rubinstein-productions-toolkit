@@ -126,7 +126,7 @@ class HookCard extends HTMLElement {
         display: "inline-block", left: px(left + ruleW + pad), top: px(y + ebRise),
         maxWidth: px(tw), height: px(ebH), lineHeight: px(ebH - borderW * 2),
         fontSize: px(19 * s), padding: `0 ${px(14 * s)}`,
-        border: `${px(borderW)} solid ${accent}`, borderRadius: px(4 * s), opacity: ebA,
+        border: `${px(borderW)} solid ${accent}`, opacity: ebA,
       });
       y += ebH + ebGap;
     } else {

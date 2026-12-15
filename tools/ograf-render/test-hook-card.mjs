@@ -31,6 +31,7 @@ const INK = [0x1a, 0x14, 0x12];
 // Widest legal lines: 16 characters on 9:16, 24 on 1:1 and 16:9 (rpresolve.hooklint). "W" is the widest capital.
 const DATA = {
   placeholder: {},
+  seekEyebrow: { line1: "WINTER", line2: "LIGHT", eyebrow: "SANDBOX" },
   oneLine: { line1: "HOOK LINE ONE", line2: "" },
   withEyebrow: { line1: "HOOK LINE ONE", line2: "HOOK LINE TWO", eyebrow: "FIELD NOTE" },
   widePortrait: { line1: "W".repeat(16), line2: "W".repeat(16) },
@@ -40,6 +41,7 @@ const DATA = {
 const RUNS = [
   ["placeholder", 360, 640], ["oneLine", 360, 640], ["withEyebrow", 360, 640], ["widePortrait", 360, 640],
   ["placeholder", 480, 270], ["withEyebrow", 480, 270],
+  ["seekEyebrow", 1280, 720],
   ["placeholder", 540, 540], ["wideSquare", 540, 540],
 ];
 
