@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
-from rpresolve import cmd_vertical, project as rpproject, workflows  # noqa: E402
+from rpresolve import cmd_vertical, project as rpproject, resolve21, workflows  # noqa: E402
 from rpresolve.mcp import schema, server  # noqa: E402
 from rpresolve.mcp.registry import ToolContext  # noqa: E402
 
@@ -59,8 +59,12 @@ class TestResolve21Tools(unittest.TestCase):
         self.project = rf.Project(timelines=[self.tl], current=self.tl)
         self.project.GetSmartReframeStatus = lambda: {"JobStatus": "Complete", "CompletionPercentage": 100}
         self.project.GetQuickExportRenderPresets = lambda: ["H.264 Master", "ProRes"]
-        self.project.RenderWithQuickExport = lambda preset, info: {"JobStatus": "Complete", "CompletionPercentage": 100}
-        self.project.GetRenderWithQuickExportStatus = lambda: {"JobStatus": "Complete", "CompletionPercentage": 100}
+        def quick_export(preset, info):
+            Path(info["TargetDir"], info["CustomName"] + ".mov").write_bytes(b"review")
+            return {"JobStatus": "Render Complete"}
+
+        self.project.RenderWithQuickExport = quick_export
+        self.project.GetRenderWithQuickExportStatus = lambda: {"JobStatus": "Render Complete"}
         self.resolve = rf.Resolve(self.project)
         self.resolve.NORMALIZE_AUDIO_SET_LEVEL_RELATIVE = 0
         self.resolve.NORMALIZE_AUDIO_SET_LEVEL_INDEPENDENT = 1
@@ -97,9 +101,60 @@ class TestResolve21Tools(unittest.TestCase):
         real = call("quick_export_review", {**base, "personal_mode": True,
                                             "dry_run": False, "plan_sha": dry["plan_sha"]}, self.resolve)
         self.assertEqual(real["exit_status"], 0)
-        Path(out_dir, "review_v1.mp4").write_bytes(b"done")
+        self.assertEqual(real["output_path"], os.path.join(out_dir, "review_v1.mov"))
         with self.assertRaisesRegex(workflows.Refused, "already exists"):
             call("quick_export_review", {**base, "personal_mode": True}, self.resolve)
+
+    def test_quick_export_refuses_online_and_unverified_presets_before_render(self):
+        tool = REG.get("quick_export_review")
+        allowed = tool.input_schema["properties"]["preset"]["enum"]
+        self.assertEqual(allowed, ["H.264 Master", "H.265 Master", "ProRes 422 HQ"])
+        self.project.GetQuickExportRenderPresets = lambda: allowed + ["YouTube", "Dropbox", "Custom"]
+        render = self.project.RenderWithQuickExport = mock.Mock()
+        for preset in ("YouTube", "Dropbox", "Custom"):
+            with self.subTest(preset=preset), self.assertRaisesRegex(workflows.Refused, "local review preset"):
+                resolve21.quick_export_review(self.resolve, self.project.GetName(), "Cut [auto]",
+                                               self.dir, "test", preset=preset, personal_mode=True,
+                                               dry_run=False)
+        args = {"project": self.project.GetName(), "timeline": "Cut [auto]", "personal_mode": True,
+                "target_dir": self.dir, "custom_name": "test"}
+        for preset in allowed:
+            self.assertTrue(call("quick_export_review", dict(args, preset=preset), self.resolve)["plan_sha"])
+        for unavailable in ([], None, ["H.265 Master"]):
+            self.project.GetQuickExportRenderPresets = lambda: unavailable
+            with self.assertRaisesRegex(workflows.Refused, "did not list"):
+                call("quick_export_review", args, self.resolve)
+        render.assert_not_called()
+
+    def test_quick_export_requires_confirmation_and_a_nonempty_file(self):
+        args = {"project": self.project.GetName(), "timeline": "Cut [auto]", "personal_mode": True,
+                "target_dir": self.dir, "custom_name": "test"}
+        with self.assertRaisesRegex(workflows.Refused, "filename stem"):
+            call("quick_export_review", {**args, "custom_name": "../test"}, self.resolve)
+        self.project.RenderWithQuickExport = lambda *a: True
+        for i, state in enumerate(("Render Failed", "Render Cancelled", "Render Complete")):
+            with self.subTest(state=state), mock.patch("rpresolve.resolve21.time.sleep", side_effect=AssertionError):
+                args["custom_name"] = f"trial{i}"
+                self.project.GetRenderWithQuickExportStatus = lambda: {"JobStatus": state}
+                dry = call("quick_export_review", args, self.resolve)
+                result = call("quick_export_review", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]}, self.resolve)
+                self.assertEqual(result["exit_status"], 1)
+                self.assertIn("nonempty" if state == "Render Complete" else state, result["problems"][0])
+
+    def test_create_project_compares_numeric_frame_rates(self):
+        pm = self.resolve.GetProjectManager()
+        pm.GetProjectListInCurrentFolder = lambda: []
+        for got, code in [("24.0", 0), ("23.976", 1), ("unknown", 1)]:
+            with self.subTest(got=got):
+                created = rf.Project(name="Sandbox")
+                getter = created.GetSetting
+                created.GetSetting = lambda k: got if k == "timelineFrameRate" else getter(k)
+                pm.CreateProject = lambda name: created
+                args = {"project": "Sandbox", "confirm_switch_from": self.project.GetName(),
+                        "personal_mode": True, "fps": "24"}
+                dry = call("create_project", args, self.resolve)
+                real = call("create_project", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]}, self.resolve)
+                self.assertEqual(real["exit_status"], code, real["problems"])
 
     def test_create_project_enforces_personal_mode_and_switch_confirmation(self):
         pm = self.resolve.GetProjectManager()

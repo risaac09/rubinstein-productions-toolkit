@@ -11,6 +11,8 @@ import time
 
 from . import api, colormgmt as cm, paths as rppaths, snapshot, workflows
 
+# Resolve lists online destinations alongside the local Quick Export presets.
+LOCAL_REVIEW_PRESETS = ("H.264 Master", "H.265 Master", "ProRes 422 HQ")
 _REFRAMED_SHAS = set()  # replay guard like stabilize
 
 
@@ -43,6 +45,14 @@ def _select_items(tl, track_type, track, items=None, max_items=None):
     return chosen
 
 
+def _job_state(status):
+    if not isinstance(status, dict):
+        return ""
+    state = str(status.get("JobStatus") or status.get("status") or "").strip().lower()
+    # Resolve Studio 21.2.1 returns "Render Complete" without a percentage.
+    return state[7:] if state.startswith("render ") else state
+
+
 def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_s=0.1):
     """Poll an async Resolve 21.1+ status getter if present, else return None."""
     fn = getattr(project, getter_name, None)
@@ -57,7 +67,7 @@ def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_
         if not isinstance(st, dict):
             return last
         last = st
-        state = str(st.get("JobStatus") or st.get("status") or "").lower()
+        state = _job_state(st)
         pct = st.get("CompletionPercentage")
         if state in ("complete", "completed", "done", "failed", "cancelled", "canceled", "idle", "") or pct == 100:
             return st
@@ -183,27 +193,31 @@ def quick_export_review(resolve, project_name, timeline_name, target_dir, custom
     if not personal_mode:
         raise workflows.Refused("quick_export_review is restricted to personal_mode=True; "
                                 "for client deliveries use queue_render and start renders in Resolve")
+    if preset not in LOCAL_REVIEW_PRESETS:
+        raise workflows.Refused("choose a local review preset: " + ", ".join(LOCAL_REVIEW_PRESETS))
     if not timeline_name.endswith(workflows.AUTO):
         raise workflows.Refused(f"quick_export_review only renders '{workflows.AUTO}' timelines "
                                 f"(got '{timeline_name}')")
     if not os.path.isabs(target_dir):
         raise workflows.Refused("target_dir must be an absolute path")
+    if not custom_name.strip() or custom_name in (".", "..") or os.path.basename(custom_name) != custom_name:
+        raise workflows.Refused("custom_name must be a filename stem inside target_dir")
     problem = rppaths.out_problem(os.path.join(target_dir, custom_name), any_git_tree=True)
     if problem:
         raise workflows.Refused(problem)
     if not os.path.isdir(target_dir):
         raise workflows.Refused(f"target_dir {target_dir} does not exist")
-    for ext in (".mp4", ".mov", ""):
-        cand = os.path.join(target_dir, custom_name + ext)
-        if os.path.exists(cand):
+    candidates = [os.path.join(target_dir, custom_name + ext) for ext in (".mp4", ".mov", "")]
+    for cand in candidates:
+        if os.path.lexists(cand):
             raise workflows.Refused(f"output file already exists: {cand}; nothing is overwritten")
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     if api._safe_call(project, "IsRenderingInProgress"):
         raise workflows.Refused("a render is already running in Resolve")
     _, tl = api.find_timeline(project, timeline_name)
     presets = api._safe_call(project, "GetQuickExportRenderPresets")
-    if isinstance(presets, list) and presets and preset not in presets:
-        raise workflows.Refused(f"quick export preset {preset!r} not in {presets}")
+    if not isinstance(presets, list) or preset not in presets:
+        raise workflows.Refused(f"Resolve did not list the local review preset {preset!r}")
     info = {"TargetDir": target_dir, "CustomName": custom_name}
     sha = workflows.plan_sha("quick_export_review", pin.unique_id, tl.GetUniqueId(), preset, info)
     out = {"project": {"name": pin.name, "id": pin.unique_id},
@@ -230,8 +244,14 @@ def quick_export_review(resolve, project_name, timeline_name, target_dir, custom
         else:
             st = _poll_status(project, "GetRenderWithQuickExportStatus", check_cancel=check_cancel)
             out["status"] = st or res
-            if isinstance(out["status"], dict) and str(out["status"].get("JobStatus", "")).lower() == "failed":
-                out["problems"].append(f"Quick Export failed: {out['status']}")
+            if _job_state(out["status"]) not in ("complete", "completed", "done"):
+                out["problems"].append(f"Quick Export did not confirm completion: {out['status']}")
+            else:
+                files = [p for p in candidates if os.path.isfile(p) and os.path.getsize(p) > 0]
+                if len(files) != 1:
+                    out["problems"].append("Quick Export did not produce one nonempty review file")
+                else:
+                    out["output_path"] = files[0]
     out["ui_restore_problems"] = snap.problems
     out["exit_status"] = 1 if out["problems"] else 0
     out["summary"] = (f"Quick Export complete for '{tl.GetName()}' ({preset}) in {target_dir}"
@@ -288,8 +308,14 @@ def create_project(resolve, project_name, confirm_switch_from=None, color_preset
     for k, v in keys:
         ok = bool(created.SetSetting(k, v))
         got = str(created.GetSetting(k) or "")
-        out["settings_applied"].append({"key": k, "wanted": v, "got": got, "ok": ok and got == v})
-        if not (ok and got == v):
+        matches = got == v
+        if k == "timelineFrameRate" and not matches:
+            try:
+                matches = float(got) == float(v)
+            except ValueError:
+                matches = False
+        out["settings_applied"].append({"key": k, "wanted": v, "got": got, "ok": ok and matches})
+        if not (ok and matches):
             out["problems"].append(f"setting {k}: wanted '{v}', read back '{got}'")
     if color_preset:
         out["problems"].extend(cm.final_drift(created, cm.PRESETS[color_preset]))

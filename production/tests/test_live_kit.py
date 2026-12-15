@@ -1,6 +1,6 @@
 """
 The live harness's material kit (live_kit.py): its command reaches every
-registered write tool but set_color_management, and the kit it builds passes
+registered write tool outside the documented dry runs, and the kit it builds passes
 its own offline check (detect pins the clips, endcheck passes the cut, the
 sync pair measures its offset, the framing has a crop per item, crops.json
 is reviewed). Nothing here touches Resolve.
@@ -31,11 +31,15 @@ class TestKitCommand(unittest.TestCase):
     def args(self):
         return harness.parser().parse_args(live_kit.command("/kit", "t")[2:])
 
-    def test_the_command_reaches_every_write_tool_but_one(self):
-        self.assertEqual(write_tools() - harness.cases(self.args()), {"set_color_management"})
+    def test_the_command_reaches_every_write_tool_except_the_dry_runs(self):
+        real = harness.cases(self.args())
+        self.assertFalse(real.intersection(harness.NEVER))
+        self.assertEqual(real | set(harness.NEVER), write_tools())
 
     def test_what_never_runs_says_why(self):
-        self.assertEqual(set(harness.NEVER), {"set_color_management"})
+        self.assertEqual(set(harness.NEVER), {"set_color_management", "smart_reframe", "normalize_audio",
+                                              "create_project", "quick_export_review"})
+        self.assertTrue(all(reason.strip() for reason in harness.NEVER.values()))
         self.assertIn("fresh, empty project", harness.NEVER["set_color_management"])
 
     def test_no_pool_argument_is_needed(self):
