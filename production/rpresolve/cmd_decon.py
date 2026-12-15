@@ -150,6 +150,10 @@ def add_arguments(p):
     ts.add_argument("--shoot", help="with --record: optional shoot id or folder label")
     ts.add_argument("--scorecard", help="with --record: optional decon score JSON to attach score and grade")
     ts.add_argument("--notes", help="with --record: optional short review note")
+    ts.add_argument("--platform", help="with --record: published platform (e.g. reels, tiktok, shorts)")
+    ts.add_argument("--hold-3s", type=float, dest="hold_3s", help="with --record: published 3-second hold rate (percent)")
+    ts.add_argument("--avg-watch", type=float, dest="avg_watch", help="with --record: average watch percentage (percent)")
+    ts.add_argument("--shares-per-1k", type=float, dest="shares_per_1k", help="with --record: shares per 1,000 views")
     ts.add_argument("--hand-profile", help="optional hand.py cut profile JSON learned from hand-cut pieces")
     ts.add_argument("--draft-profile", help="optional hand.py cut profile JSON learned from machine drafts")
     ts.add_argument("--out", help="optional taste calibration .json output, outside any git tree")
@@ -389,12 +393,21 @@ def _taste(args):
             if getattr(args, "scorecard", None):
                 with open(args.scorecard, encoding="utf-8") as f:
                     sc_doc = json.load(f)
+            tel = {
+                k: v for k, v in (
+                    ("platform", getattr(args, "platform", None)),
+                    ("hold_3s_pct", getattr(args, "hold_3s", None)),
+                    ("avg_watch_pct", getattr(args, "avg_watch", None)),
+                    ("shares_per_1k", getattr(args, "shares_per_1k", None)),
+                ) if v is not None
+            } or None
             rec = decon_taste.record_event(
                 events_path, args.blueprint, args.verdict,
                 source_kind=getattr(args, "kind", "draft-accepted"),
                 shoot_id=getattr(args, "shoot", None),
                 scorecard=sc_doc,
                 notes=getattr(args, "notes", None),
+                telemetry=tel,
             )
             print(f"recorded {rec['verdict']} ({rec['source_kind']}) for {rec['blueprint_id']}")
         cal = decon_taste.build_calibration(

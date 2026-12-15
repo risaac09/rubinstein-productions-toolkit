@@ -769,7 +769,7 @@ def music_args(music, seconds):
     return ["-ss", f"{float(music.get('in') or 0):.4f}", "-t", f"{seconds:.4f}",
             "-i", music["path"], "-map", "0:v", "-map", "1:a",
             "-af", f"afade=t=out:st={seconds - fade:.3f}:d={fade:.3f}",
-            "-c:a", "aac", "-b:a", "192k"]
+            "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"]
 
 
 @functools.lru_cache(maxsize=None)
@@ -904,8 +904,8 @@ def finish(src, dst, size, fps, frames, over, sounds, hw, cuts=()):
             graph.append(f"[{n + j}:a]{fmt},adelay={ms}:all=1[s{j}]")
         mix = "".join(f"[s{j}]" for j in range(len(sounds)))
         graph.append(f"[a0]{mix}amix=inputs={len(sounds) + 1}:normalize=0:duration=first,"
-                     f"alimiter=limit=0.95[aout]")
-        audio = ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+                     f"alimiter=limit=0.95,aresample=48000[aout]")
+        audio = ["-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"]
     if layers:
         video = ["-map", v] + encoder(hw)
     else:

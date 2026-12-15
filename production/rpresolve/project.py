@@ -1069,6 +1069,10 @@ def _grade_args(look_ans, tl, track):
 def _rest(step, ch, ans, effects, built, track, apply, say, target=None):
     tl = built["timeline"]
     for e in effects:
+        if e.get("placeholder"):
+            say(f"  apply_effect: skipped placeholder {e['effect']} on span {e['span_index']} "
+                "(supply your own text/params first)")
+            continue
         step("apply_effect", {"timeline": tl, "effect": e["effect"], "track": track, "spans": [e["span_index"]],
                               **({"params": e["params"]} if e.get("params") else {})}, after=True)
     for t in sorted({1, track}):

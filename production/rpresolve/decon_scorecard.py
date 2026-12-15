@@ -30,6 +30,7 @@ READY_FLOOR = 75.0
 TWEAK_FLOOR = 55.0
 HOOK_MIN_S = 0.25
 HOOK_MAX_S = 5.5
+PORTRAIT_HOOK_MAX_S = 2.5
 MIN_LUFS = -20.0
 MAX_LUFS = -10.0
 
@@ -94,8 +95,13 @@ def _render_timing(video):
         prev = t
     if prev >= duration:
         raise ValueError("video duration does not cover its decoded frames")
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    color_transfer = stream.get("color_transfer")
     return {"cuts_s": cuts, "fps": fps, "frames": len(lines) // 2,
-            "duration_s": duration, "gaps_s": gaps}
+            "duration_s": duration, "gaps_s": gaps,
+            "width": width, "height": height,
+            "color_transfer": color_transfer}
 
 
 def _compare_timing(planned, observed):
@@ -127,7 +133,7 @@ def _row_map(qc_table):
     return {r["check"]: r for r in qc_table.get("checks") or ()}
 
 
-def _score_hook(durs, qc_table, blueprint):
+def _score_hook(durs, qc_table, blueprint, portrait=False):
     pts = 0.0
     issues = []
     notes = []
@@ -179,6 +185,9 @@ def _score_hook(durs, qc_table, blueprint):
         hi = max(HOOK_MAX_S, float(bp_hold) * 1.8)
     else:
         lo, hi = HOOK_MIN_S, HOOK_MAX_S
+    if portrait and (not blueprint or blueprint.get("energy") != "quiet"):
+        hi = min(hi, PORTRAIT_HOOK_MAX_S)
+        lo = min(lo, hi)
     if lo <= first <= hi:
         pts += 6.0
         notes.append(f"opening shot {first:.2f}s inside [{lo:.2f}..{hi:.2f}]s")
@@ -277,7 +286,7 @@ def _score_pacing(durs, fps, blueprint):
     return {"score": round(min(DIM_MAX, pts), 1), "max": DIM_MAX, "detail": "; ".join(notes)}, issues
 
 
-def _score_qc(qc_table):
+def _score_qc(qc_table, observed=None):
     issues = []
     if qc_table is None:
         return {"score": 14.0, "max": DIM_MAX, "detail": "pre-render manifest (QC deferred to render)",
@@ -286,11 +295,25 @@ def _score_qc(qc_table):
     fails = int(counts.get(qc.FAIL, 0))
     warns = int(counts.get(qc.WARN, 0))
     passes = int(counts.get(qc.PASS, 0))
+    rows = _row_map(qc_table)
     for row in qc_table.get("checks") or ():
         if row["status"] == qc.FAIL:
             issues.append(f"QC FAIL {row['check']}: {row['found']} (expected {row['expected']})")
         elif row["status"] == qc.WARN:
             issues.append(f"QC WARN {row['check']}: {row['found']}")
+    # Guard loudness even when scored without a destination preset (--dest omitted).
+    lr = rows.get("loudness")
+    lufs, _ = _extract_audio_metrics(qc_table)
+    if lr and lr.get("status") == qc.SKIP and lufs is not None:
+        if not (MIN_LUFS <= lufs <= MAX_LUFS):
+            fails += 1
+            issues.append(f"QC FAIL loudness: {lufs:g} LUFS outside [{MIN_LUFS:g}..{MAX_LUFS:g}] LUFS")
+    # Flag missing video transfer tag (e.g. Resolve Quick Export omitting bt709 transfer).
+    if isinstance(observed, dict) and "color_transfer" in observed and "color_transfer" not in rows:
+        tr = observed.get("color_transfer")
+        if not tr or str(tr).lower() == "unknown":
+            warns += 1
+            issues.append("QC WARN color_transfer: unset (bt709 expected for web/macOS delivery)")
     pts = max(0.0, DIM_MAX - 7.0 * fails - 2.5 * warns)
     return {
         "score": round(pts, 1),
@@ -377,11 +400,12 @@ def score_manifest(manifest, blueprint=None, note_times=None, hand_profile=None,
         note_times=note_times,
         hand_profile=hand_profile,
         music_in=music_in,
+        portrait=(valid_m.get("aspect") == "9:16"),
     )
 
 
 def score_video(video, manifest=None, blueprint=None, note_times=None, hand_profile=None,
-                dest=None, music_in=0.0):
+                dest=None, music_in=0.0, colour=True, stabiliser=True):
     """Score a rendered draft video via qc.run + shot pacing + musical alignment + hand.py taste."""
     if not os.path.isfile(video):
         raise ValueError(f"draft video not found: {video}")
@@ -393,8 +417,10 @@ def score_video(video, manifest=None, blueprint=None, note_times=None, hand_prof
             music_in = float(manifest_doc["music"]["in"])
 
     plan = None
+    speech = None
     if manifest_doc is not None:
-        spans, rate, _ = _durs_from_manifest(manifest_doc)
+        spans, rate, valid_m = _durs_from_manifest(manifest_doc)
+        speech = bool(valid_m.get("speech", True))
         music, _ = _score_musical(spans, rate, note_times, music_in)
         plan = {"cuts_s": [round(t, 6) for t in rhythm.starts(spans)[1:]], "fps": rate,
                 "frames": round(sum(spans) * rate), "duration_s": round(sum(spans), 6),
@@ -403,7 +429,12 @@ def score_video(video, manifest=None, blueprint=None, note_times=None, hand_prof
     observed = _render_timing(video)
     edges = [0.0, *observed["cuts_s"], observed["duration_s"]]
     durs = [end - start for start, end in zip(edges, edges[1:])]
-    qc_table = qc.run(video, dest=dest, shot_cut_times=observed["cuts_s"] or None)
+    qc_table = qc.run(
+        video, dest=dest, shot_cut_times=observed["cuts_s"] or None,
+        colour=colour, stabiliser=stabiliser,
+        speech=True if speech is None else speech,
+    )
+    portrait = (observed.get("height", 0) > observed.get("width", 0))
     return _assemble_scorecard(
         target_name=os.path.basename(video),
         mode="video",
@@ -417,15 +448,17 @@ def score_video(video, manifest=None, blueprint=None, note_times=None, hand_prof
         note_times=note_times,
         hand_profile=hand_profile,
         music_in=music_in,
+        portrait=portrait,
     )
 
 
 def _assemble_scorecard(target_name, mode, durs, fps, cuts_source, qc_table, blueprint,
-                        note_times, hand_profile, music_in, planned=None, observed=None):
-    c_hook, i_hook = _score_hook(durs, qc_table, blueprint)
+                        note_times, hand_profile, music_in, planned=None, observed=None,
+                        portrait=False):
+    c_hook, i_hook = _score_hook(durs, qc_table, blueprint, portrait=portrait)
     c_music, i_music = _score_musical(durs, fps, note_times, music_in=music_in)
     c_pace, i_pace = _score_pacing(durs, fps, blueprint)
-    c_qc, i_qc = _score_qc(qc_table)
+    c_qc, i_qc = _score_qc(qc_table, observed=observed)
     c_taste, i_taste = _score_taste(durs, blueprint, hand_profile)
 
     total = round(c_hook["score"] + c_music["score"] + c_pace["score"] + c_qc["score"] + c_taste["score"], 1)
@@ -467,6 +500,7 @@ def _assemble_scorecard(target_name, mode, durs, fps, cuts_source, qc_table, blu
             "cv": round(float(st["cv"]), 3),
             "lufs": lufs,
             "true_peak_dbtp": tp,
+            "color_transfer": observed.get("color_transfer") if isinstance(observed, dict) else None,
             "on_beat_2f": c_music["on_beat_2f"],
             "chance_2f": c_music["chance_2f"],
             "lift_2f": c_music["lift_2f"],

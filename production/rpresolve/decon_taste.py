@@ -29,8 +29,43 @@ def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+TELEMETRY_KEYS = ("platform", "views", "hold_3s_pct", "avg_watch_pct", "shares_per_1k", "saves_per_1k")
+
+
+def _clean_telemetry(telemetry):
+    if not isinstance(telemetry, dict):
+        return None
+    out = {}
+    if telemetry.get("platform"):
+        out["platform"] = str(telemetry["platform"]).strip().lower()[:32]
+    for k in ("views", "hold_3s_pct", "avg_watch_pct", "shares_per_1k", "saves_per_1k"):
+        v = telemetry.get(k)
+        if _num(v) and float(v) >= 0.0:
+            out[k] = round(float(v), 2)
+    return out or None
+
+
+def _audience_signal(tel):
+    """Convert post-publish retention/share telemetry into a bounded [-1.0, +1.0] signal."""
+    if not isinstance(tel, dict):
+        return None
+    parts = []
+    if _num(tel.get("hold_3s_pct")):
+        # 65% 3-second hold is neutral; 85%+ is +1.0, 45%- is -1.0
+        parts.append(max(-1.0, min(1.0, (float(tel["hold_3s_pct"]) - 65.0) / 20.0)))
+    if _num(tel.get("avg_watch_pct")):
+        # 55% average watch is neutral; 85%+ is +1.0, 25%- is -1.0
+        parts.append(max(-1.0, min(1.0, (float(tel["avg_watch_pct"]) - 55.0) / 30.0)))
+    if _num(tel.get("shares_per_1k")):
+        # 5 shares per 1k views is neutral; 15+ is +1.0, 0 is -0.5
+        parts.append(max(-0.5, min(1.0, (float(tel["shares_per_1k"]) - 5.0) / 10.0)))
+    if not parts:
+        return None
+    return round(sum(parts) / len(parts), 3)
+
+
 def record_event(events_path, blueprint_id, verdict, source_kind="draft-accepted",
-                 shoot_id=None, scorecard=None, notes=None):
+                 shoot_id=None, scorecard=None, notes=None, telemetry=None):
     """Append one review outcome JSON line to events_path (refuses paths inside any git tree)."""
     problem = paths.out_problem(events_path, any_git_tree=True)
     if problem:
@@ -56,6 +91,9 @@ def record_event(events_path, blueprint_id, verdict, source_kind="draft-accepted
         rec["score"] = round(float(scorecard), 1)
     if notes:
         rec["notes"] = str(notes)[:240]
+    clean_tel = _clean_telemetry(telemetry)
+    if clean_tel:
+        rec["telemetry"] = clean_tel
     os.makedirs(os.path.dirname(os.path.abspath(events_path)), exist_ok=True)
     with open(events_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
@@ -119,7 +157,10 @@ def build_calibration(events=None, hand_profile=None, draft_profile=None):
         v = ev["verdict"]
         sk = ev.get("source_kind") if ev.get("source_kind") in SOURCE_KINDS else "draft-accepted"
         counts_by_kind[sk] += 1
-        st = by_bp.setdefault(bp, {"picked": 0, "tweaked": 0, "rejected": 0, "hand_cut": 0, "draft_accepted": 0, "weight_sum": 0.0})
+        st = by_bp.setdefault(bp, {
+            "picked": 0, "tweaked": 0, "rejected": 0, "hand_cut": 0, "draft_accepted": 0,
+            "weight_sum": 0.0, "audience_signals": [], "hold_3s": [], "avg_watch": [], "shares": [],
+        })
         st[v] += 1
         if sk == "hand-cut":
             st["hand_cut"] += 1
@@ -128,17 +169,31 @@ def build_calibration(events=None, hand_profile=None, draft_profile=None):
         else:
             st["draft_accepted"] += 1
             st["weight_sum"] += VERDICT_WEIGHTS[v]
+        tel = _clean_telemetry(ev.get("telemetry"))
+        if tel:
+            sig = _audience_signal(tel)
+            if sig is not None:
+                st["audience_signals"].append(sig)
+                # Published audience retention/share outcomes carry 1.25x real-world weight
+                st["weight_sum"] += 1.25 * sig
+            if _num(tel.get("hold_3s_pct")):
+                st["hold_3s"].append(float(tel["hold_3s_pct"]))
+            if _num(tel.get("avg_watch_pct")):
+                st["avg_watch"].append(float(tel["avg_watch_pct"]))
+            if _num(tel.get("shares_per_1k")):
+                st["shares"].append(float(tel["shares_per_1k"]))
 
     bp_stats = {}
     bp_bias = {}
     for bp, st in sorted(by_bp.items()):
         n = st["picked"] + st["tweaked"] + st["rejected"]
+        aud_n = len(st["audience_signals"])
         # Smoothed score in [-1, 1] scaled to [-MAX_BIAS, +MAX_BIAS]
-        eff = st["hand_cut"] * 1.5 + st["draft_accepted"]
+        eff = st["hand_cut"] * 1.5 + st["draft_accepted"] + aud_n * 1.25
         bias = MAX_BIAS * (st["weight_sum"] / (eff + PRIOR_SAMPLES)) if n > 0 else 0.0
         bias = round(max(-MAX_BIAS, min(MAX_BIAS, bias)), 2)
         bp_bias[bp] = bias
-        bp_stats[bp] = {
+        row = {
             "picked": st["picked"],
             "tweaked": st["tweaked"],
             "rejected": st["rejected"],
@@ -148,6 +203,15 @@ def build_calibration(events=None, hand_profile=None, draft_profile=None):
             "draft_accepted": st["draft_accepted"],
             "bias": bias,
         }
+        if aud_n:
+            row["audience"] = {
+                "posts": aud_n,
+                "signal": round(sum(st["audience_signals"]) / aud_n, 3),
+                **({"avg_hold_3s_pct": round(sum(st["hold_3s"]) / len(st["hold_3s"]), 1)} if st["hold_3s"] else {}),
+                **({"avg_watch_pct": round(sum(st["avg_watch"]) / len(st["avg_watch"]), 1)} if st["avg_watch"] else {}),
+                **({"avg_shares_per_1k": round(sum(st["shares"]) / len(st["shares"]), 1)} if st["shares"] else {}),
+            }
+        bp_stats[bp] = row
 
     hand_slots = _extract_slot_s(hand_profile)
     draft_slots = _extract_slot_s(draft_profile)
