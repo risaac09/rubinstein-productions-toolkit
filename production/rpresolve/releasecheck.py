@@ -30,8 +30,9 @@ class ReleaseError(RuntimeError):
     """An input cannot be read."""
 
 
-def read_sums(folder):
-    """{file name: sha256} from SHA256SUMS ('<sha256>  <name>'); {} when absent."""
+def read_sums(folder, twice=None):
+    """{file name: sha256} from SHA256SUMS ('<sha256>  <name>'); {} when absent.
+    twice: a list that gets each name the file lists more than once."""
     path = os.path.join(folder, SUMS)
     out = {}
     try:
@@ -41,7 +42,10 @@ def read_sums(folder):
                     h, _, name = line.rstrip("\r\n").partition(" ")
                     name = name[1:] if name[:1] in (" ", "*") else name
                     if mf.SHA_RE.fullmatch(h.lower()):
-                        out[name[2:] if name.startswith("./") else name] = h.lower()
+                        name = name[2:] if name.startswith("./") else name
+                        if name in out and twice is not None and name not in twice:
+                            twice.append(name)
+                        out[name] = h.lower()
     except (OSError, ValueError) as e:
         raise ReleaseError(f"cannot read {path}: {getattr(e, 'strerror', None) or 'not UTF-8 text'}")
     return out
@@ -59,6 +63,7 @@ def read_titles(path):
     return [(r[0].strip(), r[1].strip() if len(r) > 1 else "") for r in rows]
 
 
+TWICE = " (SHA256SUMS, listed twice)"   # one name on two lines: neither is trusted
 DIFFERS = " (SHA256SUMS, sha differs)"  # a listed non-video file whose bytes changed
 
 
@@ -125,7 +130,8 @@ def check(folder, titles, review_log=None, stubs=None):
     if not os.path.isdir(folder):
         raise ReleaseError(f"{folder} is not a folder")
     names, other = _videos(folder)
-    sums, stub_rows = read_sums(folder), (read_stubs(stubs) if stubs else None)
+    twice = []
+    sums, stub_rows = read_sums(folder, twice), (read_stubs(stubs) if stubs else None)
     events = None
     if review_log:
         from rpresolve import tastedistill
@@ -140,14 +146,16 @@ def check(folder, titles, review_log=None, stubs=None):
     for ts in by_file.values():
         for t in ts:
             seen[t.casefold()] = seen.get(t.casefold(), 0) + 1
-    rows = []
+    rows, used = [], set()   # used: the SHA256SUMS lines a video in the folder answered to
     for name in names:
         path, base = os.path.join(folder, name), os.path.basename(name)
         try:
             actual, cells = mf.sha256(path), {}
         except OSError as e:
             raise ReleaseError(f"cannot read {path}: {e.strerror}")
-        want = sums.get(name, sums.get(base))
+        key = name if name in sums else base   # its own path first; a bare name only when it has no line of its own
+        want = sums.get(key)
+        used.add(key)
         cells["sha"] = (("FAIL", "no SHA256SUMS file or line") if want is None else
                         ("PASS", "") if want == actual else ("FAIL", "does not match SHA256SUMS"))
         try:
@@ -181,7 +189,7 @@ def check(folder, titles, review_log=None, stubs=None):
     # A listed file that is not a video (a caption sidecar) is in the folder when _videos saw it:
     # its sha is checked like a video's. Only a listed file that is truly absent is gone.
     gone, differs = [], []
-    for n in sorted(n for n in sums if n not in names and n not in bases):
+    for n in sorted(n for n in sums if n not in used):
         # the listed path itself when it is there; else every file of that name one folder down, all of which must match
         found = [o for o in other if o == n] or [o for o in other if os.path.basename(o) == n]
         found = [o for o in found if os.path.isfile(os.path.join(folder, o))]
@@ -196,9 +204,9 @@ def check(folder, titles, review_log=None, stubs=None):
         if not ok:
             differs.append(n)
     states = {s for r in rows for s, _ in r["cells"].values()}
-    verdict = ("READY" if rows and not orphans and not gone and not differs
+    verdict = ("READY" if rows and not orphans and not gone and not differs and not twice
                and not states & {"FAIL", "BLOCK"} else "BLOCKED")
-    return rows, orphans + [f"{n} (SHA256SUMS)" for n in gone] + [n + DIFFERS for n in differs], verdict, other
+    return rows, orphans + [f"{n} (SHA256SUMS)" for n in gone] + [n + DIFFERS for n in differs] + [n + TWICE for n in sorted(twice)], verdict, other
 
 
 def format_table(rows, orphans, verdict, other=()):
@@ -210,7 +218,8 @@ def format_table(rows, orphans, verdict, other=()):
         lines.append(f"| {r['file']} | " + " | ".join(c[k][0] for k in COLUMNS)
                      + f" | {'BLOCKED' if bad else 'READY'} |")
         notes += [f"{r['file']}: {k}: {c[k][1]}" for k in COLUMNS if c[k][0] in ("FAIL", "BLOCK") and c[k][1]]
-    notes += [f"{n}: listed but not in the folder (orphan)" for n in orphans if not n.endswith(DIFFERS)]
+    notes += [f"{n}: listed but not in the folder (orphan)" for n in orphans if not n.endswith((DIFFERS, TWICE))]
+    notes += [f"{n[:-len(TWICE)]}: listed twice in SHA256SUMS" for n in orphans if n.endswith(TWICE)]
     notes += [f"{n[:-len(DIFFERS)]}: does not match SHA256SUMS" for n in orphans if n.endswith(DIFFERS)]
     notes += [f"{n}: not checked (not an mp4 or mov)" for n in other]
     if not rows:
