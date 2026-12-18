@@ -20,7 +20,7 @@ The lutlab looks were measured on S5II V-Log and Pyxis BRAW clips (see [lutlab's
 
 ## Frame rate and shutter
 
-23.976 fps on every camera, shutter at 180 degrees (1/48 s). That is `default_framerate` in `production/resolve-config.json` and the timeline default, so capture matches the project and nothing is retimed. 29.97 only when a project's scope says so, and then on every camera of that project. Never mix rates inside one shoot.
+25 fps on every camera, shutter at 180 degrees (1/50 s). That is `default_framerate` in `production/resolve-config.json` and the timeline default, so capture matches the project and nothing is retimed. 23.976 or 29.97 only when a project's scope says so, and then on every camera of that project. Never mix rates inside one shoot.
 
 ## White balance and exposure
 

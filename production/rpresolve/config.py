@@ -80,7 +80,7 @@ DEFAULT_CONFIG = {
         "Exports": [],
     },
     "default_resolution": {"width": 3840, "height": 2160},
-    "default_framerate": "23.976",
+    "default_framerate": "25",
     "color_science_mode": "davinciYRGBColorManagedv2",
     # House delivery rules every destination starts from (rpresolve.deliver).
     # A destination's own "loudness" and "color" override these field by field.

@@ -12,7 +12,7 @@ The `Id` column is the key the capture brief's `setting-ids` markers use. `produ
 | Id | Setting | Confirms | Function, or why not |
 |---|---|---|---|
 | frame-rate | 23.976 fps | no | `measure.probe` reads `avg_frame_rate`, but neither report carries it, and an average rate says nothing about the rate shot against the rate conformed. |
-| shutter-angle | Shutter 180 degrees (1/48 s) | no | The stream data ffprobe returns has no exposure time or shutter angle. Motion blur is not measured. |
+| shutter-angle | Shutter 180 degrees (1/50 s) | no | The stream data ffprobe returns has no exposure time or shutter angle. Motion blur is not measured. |
 | resolution | UHD 3840x2160 (Open Gate where planned) | yes | `perceive.read` records the decoded width and height (rotation applied) in `source`. `measure.probe` reads the same but its report does not print it. |
 | white-balance | 5600 K daylight, 3200 K tungsten, fixed for the scene | partly | `perceive.colour_numbers` gives the cast of near-neutral pixels as Lab a and b. That shows a drift or a tint, not a Kelvin figure, and means little on a log frame decoded as Rec.709. |
 | nd-exposure | Hold exposure with ND, not the shutter | no | Nothing in the file records ND, aperture or shutter, and luma level cannot tell which of them held it. |

@@ -20,7 +20,7 @@ No number on this page is *measured on a shoot* yet. That label appears only aft
 Each page below covers the picture. These apply to every kit and are not repeated:
 
 <!-- setting-ids: frame-rate+shutter-angle+resolution, white-balance, nd-exposure, landscape-framing, record-per-clip -->
-- 23.976 fps, shutter 180 degrees (1/48 s), UHD 3840x2160 (house working defaults, [capture-standard.md](capture-standard.md)).
+- 25 fps, shutter 180 degrees (1/50 s), UHD 3840x2160 (house working defaults, [capture-standard.md](capture-standard.md)).
 - White balance by hand and fixed for the scene: 5600 K daylight, 3200 K tungsten. Never auto.
 - Hold exposure with ND, not the shutter.
 - Landscape framing, even for a vertical deliverable.
