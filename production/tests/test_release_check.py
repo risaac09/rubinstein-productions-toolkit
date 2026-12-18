@@ -163,6 +163,7 @@ class TestReleaseCheck(Case):
             ([dict(gate, step="grade")], "BLOCKED"),
             ([dict(gate, question="ear_check")], "BLOCKED"),
             ([gate, dict(gate, choice="hold"), ear], "BLOCKED"),
+            ([gate, dict(ear, choice="none")], "BLOCKED"),
             ([ear, gate], "READY"),
             ([gate, dict(gate, choice="hold"), ear, gate], "READY"),
         ]:

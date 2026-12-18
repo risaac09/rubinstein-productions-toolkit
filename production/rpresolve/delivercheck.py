@@ -1129,10 +1129,11 @@ def find_approval(events, path, sha256=None):
 
 
 def gate_events(events):
-    """Only a gate answer can authorize release; a hold from any step still counts."""
+    """Only a gate answer can authorize release. Every other line is kept, so a
+    hold or any later non-approving answer for the file still withdraws it."""
     return [(n, e) for n, e in events
-            if (e.get("step") == "gate" and e.get("question") in (None, "", "release"))
-            or e.get("choice") == "hold"]
+            if e.get("choice") not in APPROVING
+            or (e.get("step") == "gate" and e.get("question") in (None, "", "release"))]
 
 
 def approval_row(path, review_log, sha256=None):
