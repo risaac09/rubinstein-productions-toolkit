@@ -144,6 +144,9 @@ def append(project_dir, project, step, device, choice=None, reason=None, key=Non
         # release-check matches a hold to a file by its review copy; a bare one would withdraw nothing
         raise Refused(f"a gate {choice} must say what it is about: --review-copy FILE (the release gate) or "
                       "--key DIR (a gate packet). Without one it withdraws and approves nothing; nothing was written")
+    if step == "gate" and choice is not None and choice not in ("approve", "go") and not review_copy:
+        warn(f"this {choice} answers the gate packet only; it withdraws no release approval. "
+             "To withdraw one, log it again with --review-copy FILE")
     options, stimulus, key_noise = (inline_options or {}, None, None) if key is None else load_key(key)
     if choice is not None:
         ok = choice in options or choice in NON_LABEL or (not options and choice in RATINGS)
