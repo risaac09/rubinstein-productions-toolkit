@@ -154,6 +154,23 @@ class TestReleaseCheck(Case):
         self.assertEqual((rows[0]["cells"]["approval"][0], rows[0]["cells"]["stub"][0], verdict),
                          ("SKIP", "SKIP", "READY"))
 
+    def test_ear_is_independent_of_release(self):
+        lines = [json.loads(t) for t in self.log.read_text().splitlines()]
+        gate = lines[0]
+        ear = dict(gate, step="sound", question="ear_check")
+        for sequence, expected in [
+            ([ear], "BLOCKED"),
+            ([dict(gate, step="grade")], "BLOCKED"),
+            ([dict(gate, question="ear_check")], "BLOCKED"),
+            ([gate, dict(gate, choice="hold"), ear], "BLOCKED"),
+            ([gate, dict(ear, choice="none")], "BLOCKED"),
+            ([ear, gate], "READY"),
+            ([gate, dict(gate, choice="hold"), ear, gate], "READY"),
+        ]:
+            with self.subTest(sequence=sequence):
+                self.log.write_text("".join(json.dumps(t) + "\n" for t in lines[1:] + sequence))
+                self.assertEqual(self.run_check()[2], expected)
+
     def test_stub_checks(self):
         self.write_stubs(check_status="fail")
         self.assertEqual(self.cell(NAMES[0], "stub")[0], "FAIL")

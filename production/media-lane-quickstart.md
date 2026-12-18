@@ -316,7 +316,7 @@ $PY resolve_workflow.py release-check "$W/out/social_9x16" --titles "$W/reel/tit
 printf 'SW999_Test_01_<slug>_9x16.mp4\tTest reel one\n' > "$W/reel/titles.tsv"
 ```
 
-The The `approval` row WARNs until the log holds an `approve` or `go` line that names the file and its review copy. The person says yes; you record it, then run `deliver-check` and `release-check` again:
+The `approval` row WARNs until the log holds a `gate` `approve` or `go` line that names the file and its review copy. The person says yes; you record it, then run `deliver-check` and `release-check` again:
 
 ```bash
 $PY resolve_workflow.py review-log --dir "$W" --project P-0001 --step gate --device desktop --choice approve --review-copy "$F" --reason "<their words>"

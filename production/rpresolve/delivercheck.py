@@ -1128,15 +1128,23 @@ def find_approval(events, path, sha256=None):
     return newest, None
 
 
+def gate_events(events):
+    """Only a gate answer can authorize release. Every other line is kept, so a
+    hold or any later non-approving answer for the file still withdraws it."""
+    return [(n, e) for n, e in events
+            if e.get("choice") not in APPROVING
+            or (e.get("step") == "gate" and e.get("question") in (None, "", "release"))]
+
+
 def approval_row(path, review_log, sha256=None):
     """(row, matched line or None). SKIP without a log path; WARN otherwise
     when nothing matches or the log cannot be read; never FAIL."""
-    expected = "an approve or go line with review_copy and review_sha256"
+    expected = "a gate approve or go line with review_copy and review_sha256"
     if not review_log:
         return _row("approval", None, "not checked", "--review-log PATH"), None
     from rpresolve import tastedistill
     try:
-        line, why = find_approval(tastedistill.read_events(review_log)[0], path, sha256)
+        line, why = find_approval(gate_events(tastedistill.read_events(review_log)[0]), path, sha256)
     except OSError as e:
         line, why = None, f"log unreadable ({e.strerror})"
     if line:
