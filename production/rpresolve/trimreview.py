@@ -46,7 +46,9 @@ with no TSV read or acted on, it retires to markers only, with a one-line
 note in resolve-template-spec.md.
 """
 
+from fractions import Fraction
 import math
+import os
 import re
 from bisect import bisect_left
 
@@ -60,6 +62,15 @@ TIGHTEN_S = 1.2
 CUT_S = 2.5
 DECODE_TIMEOUT_S = 900
 ENVELOPE_BLOCK = 30000        # 10 ms windows per block: five minutes
+
+# Editorial pacing profiles. Default (profile=None) preserves MIN_SILENCE_S / TIGHTEN_S / CUT_S
+# for backward compatibility. facilitated_doc protects co-regulatory and thinking silences under
+# 6.0 s so routine pauses are never proposed as trims; social_reel applies the tighter thresholds.
+PROFILES = {
+    "facilitated_doc": {"min_silence_s": 6.0, "tighten_s": 8.0, "cut_s": 12.0},
+    "social_reel": {"min_silence_s": MIN_SILENCE_S, "tighten_s": TIGHTEN_S, "cut_s": CUT_S},
+}
+HOLD_SILENCE_PREFIX = "story:hold-silence"
 
 FILLERS = {"um": "high", "umm": "high", "uh": "high", "uhh": "high", "uhm": "high",
            "erm": "high", "er": "high", "hmm": "medium", "hm": "medium", "mm": "medium",
@@ -82,6 +93,117 @@ COLORS = {SILENCE: "Blue", FILLER: "Yellow", REPEAT: "Purple", LOOP: "Red", NONS
 COLUMNS = ("start", "end", "kind", "text", "confidence", "suggestion",
            "clip", "span", "source_start", "source_end")
 V2_COLUMNS = COLUMNS + ("source",)  # a version 2 manifest's review says which source a row is in
+
+
+def resolve_profile(profile=None, min_silence_s=None, tighten_s=None, cut_s=None):
+    """Return (min_silence_s, tighten_s, cut_s) for `profile`, with explicit numeric
+    arguments overriding the profile's values. profile=None keeps legacy defaults."""
+    if profile is not None:
+        if profile not in PROFILES:
+            raise ValueError(f"unknown profile {profile!r}; choose from {', '.join(sorted(PROFILES))}")
+        base = PROFILES[profile]
+    else:
+        base = {"min_silence_s": MIN_SILENCE_S, "tighten_s": TIGHTEN_S, "cut_s": CUT_S}
+    return (
+        base["min_silence_s"] if min_silence_s is None else float(min_silence_s),
+        base["tighten_s"] if tighten_s is None else float(tighten_s),
+        base["cut_s"] if cut_s is None else float(cut_s),
+    )
+
+
+def _parse_fps(val):
+    if val is None or isinstance(val, bool):
+        raise ValueError("marker frame conversion requires a positive fps")
+    if isinstance(val, (int, float)):
+        rate = float(val)
+    else:
+        rate = float(Fraction(str(val).strip()))
+    if not math.isfinite(rate) or rate <= 0:
+        raise ValueError(f"invalid fps {val!r}")
+    return rate
+
+
+def _is_hold_silence_name(name):
+    if not isinstance(name, str):
+        return False
+    low = name.strip().lower()
+    if low == HOLD_SILENCE_PREFIX:
+        return True
+    return low.startswith(HOLD_SILENCE_PREFIX) and not low[len(HOLD_SILENCE_PREFIX)].isalnum()
+
+
+def load_hold_markers(path, fps=None):
+    """Read `story:hold-silence` spans from a cue-marker-sync markers.tsv file as
+    [(start_s, end_s), ...]."""
+    spans = []
+    with open(path, encoding="utf-8") as fh:
+        lines = [ln.rstrip("\r\n") for ln in fh if ln.strip()]
+    if not lines:
+        return spans
+    header = lines[0].split("\t")
+    for lineno, line in enumerate(lines[1:], 2):
+        parts = line.split("\t")
+        row = dict(zip(header, parts))
+        if not _is_hold_silence_name(row.get("name", "")):
+            continue
+        if "start" in row and row["start"] != "":
+            s = float(row["start"])
+            e = float(row["end"]) if row.get("end", "") != "" else s
+            spans.append((s, e))
+            continue
+        if "frame" not in row or row["frame"] == "":
+            raise ValueError(f"{path}:{lineno}: hold-silence marker missing frame or start")
+        rate = _parse_fps(row.get("fps") or fps)
+        frame = float(row["frame"])
+        dur_frames = float(row["duration_frames"]) if row.get("duration_frames", "") != "" else 1.0
+        spans.append((frame / rate, (frame + max(0.0, dur_frames)) / rate))
+    return spans
+
+
+def extract_hold_spans(markers=None, hold_spans=None, fps=None):
+    """Normalize `hold_spans` (seconds pairs/dicts) and `markers` (markers.tsv path or
+    iterable of marker dicts) into a list of (start_s, end_s) tuples for
+    `story:hold-silence` protection."""
+    out = []
+    for sp in hold_spans or ():
+        if isinstance(sp, dict):
+            s = float(sp["start"])
+            e = float(sp["end"]) if sp.get("end") is not None else s + float(sp.get("duration") or 0.0)
+        else:
+            s, e = float(sp[0]), float(sp[1])
+        out.append((s, e))
+    if markers is None:
+        return out
+    if isinstance(markers, (str, os.PathLike)):
+        out.extend(load_hold_markers(markers, fps=fps))
+        return out
+    for m in markers:
+        if not isinstance(m, dict) or not _is_hold_silence_name(m.get("name", "")):
+            continue
+        if m.get("start") is not None:
+            s = float(m["start"])
+            e = float(m["end"]) if m.get("end") is not None else s + float(m.get("duration") or 0.0)
+            out.append((s, e))
+        elif m.get("frame") is not None:
+            rate = _parse_fps(m.get("fps") if m.get("fps") is not None else fps)
+            frame = float(m["frame"])
+            dur_raw = m.get("duration_frames")
+            if dur_raw is None:
+                dur_raw = m.get("duration", 1)
+            dur_frames = float(dur_raw)
+            out.append((frame / rate, (frame + max(0.0, dur_frames)) / rate))
+    return out
+
+
+def _overlaps_hold(s, e, spans):
+    for hs, he in spans:
+        if he > hs:
+            if s < he and e > hs:
+                return True
+        else:
+            if s <= hs <= e:
+                return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -160,13 +282,19 @@ class WordIndex:
                 if self.words[i]["end"] <= b]
 
 
-def silence_rows(env, words, a, b, thr, min_s=MIN_SILENCE_S, tighten_s=TIGHTEN_S, cut_s=CUT_S):
-    """Silence rows in [a, b) from an envelope already computed over it."""
+def silence_rows(env, words, a, b, thr, min_s=MIN_SILENCE_S, tighten_s=TIGHTEN_S, cut_s=CUT_S,
+                 hold_spans=None):
+    """Silence rows in [a, b) from an envelope already computed over it.
+    Any silence overlapping `hold_spans` (for example `story:hold-silence` markers)
+    is protected and never proposed."""
     rows = []
     idx = None
+    holds = list(hold_spans) if hold_spans else ()
     for s, e in cutlist.silences(env, thr, min_s):
         s, e = max(s, a), min(e, b)
         if e - s < min_s - 1e-9:
+            continue
+        if holds and _overlaps_hold(s, e, holds):
             continue
         length = e - s
         where = ("at the head of the range; " if s <= a + cutlist.HOP_S else
@@ -277,12 +405,16 @@ def nonspeech_rows(blocks, a, b):
 
 
 def review_range(source, words, a, b=None, audio=True, silence_db=SILENCE_DB,
-                 min_silence_s=MIN_SILENCE_S, tighten_s=TIGHTEN_S, cut_s=CUT_S, soft=False,
-                 ffmpeg=None, env=None):
+                 min_silence_s=None, tighten_s=None, cut_s=None, soft=False,
+                 ffmpeg=None, env=None, profile=None, hold_spans=None, markers=None, fps=None):
     """Rows for source[a:b] in source seconds, sorted by start. words is
     every word of the source (or None for audio only); the ones whose
     midpoint falls in [a, b) count; a WordIndex of them saves re-sorting per
-    range. Returns (rows, threshold used)."""
+    range. `profile` selects an editorial pacing profile (`facilitated_doc` or
+    `social_reel`); `hold_spans` / `markers` protect pauses overlapping
+    `story:hold-silence` spans. Returns (rows, threshold used)."""
+    min_s, tig_s, c_s = resolve_profile(profile, min_silence_s, tighten_s, cut_s)
+    holds = extract_hold_spans(markers=markers, hold_spans=hold_spans, fps=fps)
     inside, opening = None, []
     blocks = cutlist.blocks_of(words) if words is not None else []
     if words is not None:
@@ -295,7 +427,7 @@ def review_range(source, words, a, b=None, audio=True, silence_db=SILENCE_DB,
         env = env if env is not None else envelope(source, a, b, ffmpeg)
         thr = threshold(env, silence_db)
         end = b if b is not None else (env[-1][0] + cutlist.HOP_S if env else a)
-        rows += silence_rows(env, inside, a, end, thr, min_silence_s, tighten_s, cut_s)
+        rows += silence_rows(env, inside, a, end, thr, min_s, tig_s, c_s, hold_spans=holds)
     if inside:
         rows += filler_rows(inside, soft) + opening
         reps, loops = repeat_rows(inside)
@@ -332,9 +464,16 @@ def review_source(source, words=None, ranges=None, **opts):
 def review_manifest(manifest, words=None, **opts):
     """Rows per clip and span of a cut manifest (cutlist.load_manifest):
     start and end on the clip's timeline, source_start and source_end in
-    the source. Returns {rows, thresholds}."""
+    the source. Timeline `markers` / `hold_spans` are mapped onto each span.
+    Returns {rows, thresholds}."""
     fps = manifest["fps"]
     v2 = cutlist.version(manifest) == 2
+    base_opts = dict(opts)
+    tl_holds = extract_hold_spans(
+        markers=base_opts.pop("markers", None),
+        hold_spans=base_opts.pop("hold_spans", None),
+        fps=base_opts.pop("fps", None) or fps,
+    )
     rows, thresholds, loaded = [], [], {}
     for clip in manifest["clips"]:
         offset = 0.0
@@ -345,7 +484,10 @@ def review_manifest(manifest, words=None, **opts):
                                               else cutlist.load_words(src["words"]))
             a = cutlist.frame(s["in"], fps) / float(fps)
             b = cutlist.frame(s["out"], fps) / float(fps)
-            got, thr = review_range(src["path"], loaded[src["id"]], a, b, **opts)
+            call_opts = dict(base_opts)
+            if tl_holds:
+                call_opts["hold_spans"] = [(hs - offset + a, he - offset + a) for hs, he in tl_holds]
+            got, thr = review_range(src["path"], loaded[src["id"]], a, b, **call_opts)
             thresholds.append(thr)
             for r in got:
                 rows.append({**r, "start": round(offset + r["start"] - a, 3),

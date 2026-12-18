@@ -135,10 +135,12 @@ tools/vertcut/vertcut cut SOURCE.mov clips.tsv \
 ```
 
 For each row: trims, reframes to 1080x1920, burns word-grouped captions,
-normalizes audio to -16 LUFS (the level `linkedin_9x16` expects; `--lufs -14` for
-short-form feeds), and writes an `.srt` with the same stem for review copies
-where you would rather not burn in. For a burn-in destination such as
-`linkedin_9x16` the `.srt` goes to `review-srt/` inside the output folder,
+normalizes audio with two-pass linear `loudnorm` to -16 LUFS (the level
+`linkedin_9x16` expects; `--lufs -14` for short-form feeds, resampling back to
+48 kHz after loudnorm's internal 192 kHz processing and warning on stderr if
+FFmpeg falls back to dynamic mode), and writes an `.srt` with the same stem for
+review copies where you would rather not burn in. For a burn-in destination such
+as `linkedin_9x16` the `.srt` goes to `review-srt/` inside the output folder,
 because `deliver_check` fails a burn-in file with a caption file beside it.
 
 ### Crops from a reframe plan
@@ -163,20 +165,20 @@ because `deliver_check` fails a burn-in file with a caption file beside it.
 | `--caption-style FILE` | none | JSON with `text_color`, `bar_color` and `font`. Without the flag, `tools/vertcut/captions.local.json` is read if it exists. |
 | `--text-color` / `--bar-color` | `#FFFFFF` / `#000000` | `#RRGGBB`, over the style file. |
 | `--bar-opacity` | `0.88` | Opacity of the bar behind each cue. |
-| `--lufs` / `--tp` / `--lra` | `-16` / `-1.5` / `11` | Loudness target, true-peak ceiling and range. `-14` suits YouTube and short-form feeds. |
+| `--lufs` / `--tp` / `--lra` | `-16` / `-1.5` / `11` | Two-pass linear loudnorm target, true-peak ceiling and range. `-14` suits YouTube and short-form feeds. |
 | `--crf` / `--preset` | `20` / `veryfast` | x264 quality and speed. `--preset slow` is smaller at the same quality. |
 | `--font FILE` | Arial Bold | Caption font file, over the style file. |
 | `--gap` | `0.6` | Seconds of silence between words that breaks a cue. |
-| `--font-size` / `--caption-y` | `66` / `1680` | Caption size, and the y of the bar's bottom edge (lower third). |
+| `--font-size` / `--caption-y` | `66` / `1240` | Caption size, and the y of the bar's bottom edge (clear of the bottom 35% UI band). |
 | `--only 1,2` | all | Render a subset while dialling in the framing. |
 | `--no-hook` | off | Draw no hook, whatever the worksheet or `--hook-text` says. |
-| `--dry-run` | off | Print what would be rendered. |
+| `--dry-run` | off | Print what would be rendered (skips pass-1 audio measurement). |
 
 ### Hook text and the safe zone
 
 `--hook-text "FIRST LINE|SECOND LINE" --hook-source REF` (or a fifth worksheet column, which needs a title) draws a frame-0 card at the top safezone edge and holds it for max(0.8 s, 0.3 s per word). The text is yours, used as given; the tool never writes or suggests copy. `rpresolve.hooklint` checks it first (nine words, two lines of 16 characters, no em-dash, no emoji), and a FAIL exits 2. Captions wait until the card leaves, `review-srt/<stem>.hook.json` records text, source, box and span, and on macOS a face on frame 0 under the card stops the run (elsewhere that check is skipped, with a note).
 
-The caption bar's bottom edge defaults to y=1680, which sits inside the bottom UI band (the lowest 35 percent of a 9:16 frame). A run with captions prints a `WARN` saying so and leaves the bar where it is; `--caption-y` moves it.
+The caption bar's bottom edge defaults to y=1240, which sits clear of the bottom UI band (the lowest 35 percent of a 9:16 frame, from y=1248). Passing a `--caption-y` that enters the top or bottom safezone band prints a `WARN` and leaves the bar where requested.
 
 How many cues a clip has does not change the ffmpeg command: the cues go in as at most four image streams (grouped by the odd or even position of their bar, which keeps the chroma the same as a cue overlaid alone), each timed to the source's frames. On the current ffmpeg, luma is bit for bit what one overlay per cue gave and chroma differs by rounding in a few pixels at a bar's rounded corners; on an older ffmpeg (6.1 was measured) a cue's first or last frame can land one frame either way. Where one cue ends on the frame the next begins, the new cue alone is drawn; before, both were, stacked for that one frame. A variable-frame-rate source can drift off the frame grid the streams are timed to.
 

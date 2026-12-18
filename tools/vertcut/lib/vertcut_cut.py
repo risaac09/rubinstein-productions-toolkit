@@ -30,7 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 # The file-name rule and the destination live in rpresolve (production/), not here.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "production"))
-from rpresolve import cutlist, deliver, delivercheck, hooklint, paths, reel, reviewlog, safezone, vision  # noqa: E402
+from rpresolve import cutlist, deliver, delivercheck, hooklint, loudness, paths, reel, reviewlog, safezone, vision  # noqa: E402
 from rpresolve.config import ConfigError, load_config  # noqa: E402
 from rpresolve.paths import in_any_git_tree  # noqa: E402
 from rpresolve.tastedistill import read_events  # noqa: E402
@@ -44,7 +44,7 @@ DEFAULT_BAR_OPACITY = 0.88          # the bar's opacity
 LOCAL_STYLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "captions.local.json")
 STYLE_KEYS = ("text_color", "bar_color", "font")
 LINE_CHARS, MAX_LINES = 16, 2       # the portrait standard
-CAPTION_BOTTOM = 1680               # bottom edge of the bar: lower third (from 1280), clear of the feed UI
+CAPTION_BOTTOM = 1240               # bottom edge of the bar: clear of the bottom 35% feed UI band (starts at y=1248)
 DEFAULT_LUFS, DEFAULT_TP, DEFAULT_LRA = -16.0, -1.5, 11.0   # the LinkedIn targets; -14 for YouTube and short-form feeds
 DEFAULT_DEST = "linkedin_9x16"
 # Wall time per second of clip, for the gate's estimate: the README measures transcription at about a
@@ -62,15 +62,61 @@ def die(msg):
 
 # ---------------------------------------------------------------- encoding
 
-def loudnorm_filter(lufs=DEFAULT_LUFS, tp=DEFAULT_TP, lra=DEFAULT_LRA):
-    """The ffmpeg loudnorm filter for a loudness target, in LUFS, true peak in dBTP."""
+def loudnorm_filter(lufs=DEFAULT_LUFS, tp=DEFAULT_TP, lra=DEFAULT_LRA,
+                    measured=None, sample_rate=loudness.DEFAULT_SAMPLE_RATE,
+                    print_format=None):
+    """Validate loudness targets and build an FFmpeg loudnorm filter.
+
+    Without `measured`, returns the base loudnorm filter specification (used for
+    up-front target validation). With a pass-1 `measured` dict, returns the
+    pass-2 linear loudnorm filter with explicit `aresample=<sample_rate>`."""
     if not -30.0 <= lufs <= -5.0:
         die("--lufs %g is outside -30 .. -5" % lufs)
     if not -9.0 <= tp <= 0.0:
         die("--tp %g is outside -9 .. 0" % tp)
     if not 1.0 <= lra <= 20.0:
         die("--lra %g is outside 1 .. 20" % lra)
-    return "loudnorm=I=%g:TP=%g:LRA=%g" % (lufs, tp, lra)
+    if measured is None:
+        return "loudnorm=I=%g:TP=%g:LRA=%g" % (lufs, tp, lra)
+    try:
+        return loudness.two_pass_loudnorm_filter(
+            measured, target_i=lufs, target_tp=tp, target_lra=lra,
+            sample_rate=sample_rate, print_format=print_format,
+        )
+    except loudness.LoudnessError as exc:
+        die("loudnorm pass 2: %s" % exc)
+
+
+def measure_clip_loudnorm(src, start, end, lufs=DEFAULT_LUFS, tp=DEFAULT_TP,
+                          lra=DEFAULT_LRA, sample_rate=loudness.DEFAULT_SAMPLE_RATE,
+                          clip_id=None):
+    """Run pass-1 loudnorm measurement on src[start:end] and return
+    (pass2_filter, will_fallback, measured). Warns on stderr when FFmpeg
+    will fall back from linear to dynamic normalization."""
+    tag = "clip %s: " % clip_id if clip_id is not None else ""
+    try:
+        measured = loudness.measure_loudnorm(
+            src, target_i=lufs, target_tp=tp, target_lra=lra,
+            start=start, end=end,
+        )
+    except loudness.LoudnessError as exc:
+        if "silent" in str(exc).lower():
+            sys.stderr.write(
+                "vertcut: WARN %ssilent audio span; falling back to single-pass loudnorm\n" % tag
+            )
+            return "%s,aresample=%d" % (loudnorm_filter(lufs, tp, lra), sample_rate), True, None
+        die("%s%s" % (tag, exc))
+    will_fb, reason = loudness.will_linear_fallback(
+        measured, target_i=lufs, target_tp=tp, target_lra=lra,
+    )
+    if will_fb:
+        sys.stderr.write(
+            "vertcut: WARN %sloudnorm falling back to dynamic mode (%s)\n" % (tag, reason)
+        )
+    af = loudnorm_filter(
+        lufs, tp, lra, measured=measured, sample_rate=sample_rate, print_format="json",
+    )
+    return af, will_fb, measured
 
 
 def load_destination(key):
@@ -1028,7 +1074,7 @@ def main():
         if hook:   # captions wait for the hook to leave
             cues = [dict(c, start=max(c["start"], hook["hold"])) for c in cues if c["end"] - hook["hold"] >= 0.25]
         if cues and not warned:
-            # The default bar sits inside the bottom UI band; reported, not moved.
+            # Report if --caption-y places the bar inside a top or bottom safezone band.
             # Height only: a cue too wide for the frame is refused when drawn, and 16 capital Ms is wider than any real cue.
             sides = [s for s in unsafe_sides(cue_box(["M" * args.line_chars] * MAX_LINES, font, args.caption_y))
                      if s in ("top", "bottom")]
@@ -1041,6 +1087,14 @@ def main():
                  "  hook %.1fs" % hook["hold"] if hook else ""))
         if args.dry_run:
             continue
+
+        clip_audio_filter, predicted_fb = None, False
+        if has_audio:
+            clip_sr = int((dest.get("audio") or {}).get("sample_rate") or loudness.DEFAULT_SAMPLE_RATE)
+            clip_audio_filter, predicted_fb, _ = measure_clip_loudnorm(
+                args.src, start, end, lufs, args.tp, args.lra,
+                sample_rate=clip_sr, clip_id=clip["id"],
+            )
 
         tmp = tempfile.mkdtemp(prefix="vertcut-")
         try:
@@ -1058,7 +1112,7 @@ def main():
                 for lst, cx, cy in streams:
                     inputs += ["-f", "concat", "-safe", "0", "-i", lst]
                     nxt = "[v%d]" % len(filters)
-                    filters.append("%s[%d:v]overlay=x=%d:y=%d%s"
+                    filters.append("%s[%d:v]overlay=x=%d:y=%d:shortest=1%s"
                                    % (label, inputs.count("-i") - 1, cx, cy, nxt))
                     label = nxt
 
@@ -1071,13 +1125,14 @@ def main():
                 elif hook_covers_face(hook["box"], faces):
                     die("clip %s: the hook card covers a face on frame 0" % clip["id"])
                 inputs += ["-loop", "1", "-i", png]
-                filters.append("%s[%d:v]overlay=x=%d:y=%d:enable='between(t,0,%.3f)'[vh]"
+                filters.append("%s[%d:v]overlay=x=%d:y=%d:shortest=1:enable='between(t,0,%.3f)'[vh]"
                                % (label, inputs.count("-i") - 1, hook["box"][0], hook["box"][1], hook["hold"]))
                 label = "[vh]"
             filters.append("%s%s[vout]" % (label, COLOR_TAG_FILTER))
             label = "[vout]"
 
-            cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-stats", "-y"]
+            log_args = ["-loglevel", "info", "-nostats"] if has_audio else ["-loglevel", "error", "-stats"]
+            cmd = (["ffmpeg", "-hide_banner"] + log_args + ["-y"]
                    + inputs
                    + ["-filter_complex", ";".join(filters),
                       "-map", label] + (["-map", "0:a"] if has_audio else []) + [
@@ -1085,12 +1140,29 @@ def main():
                       ] + video_codec_args(args.crf, args.preset) + [
                       "-pix_fmt", "yuv420p", "-r", str(out_rate(src_fps))]
                    + COLOR_TAG_ARGS + ["-movflags", "+faststart"]
-                   + (audio_codec_args(dest) + ["-af", audio_filter] if has_audio else ["-an"])
+                   + (audio_codec_args(dest) + ["-af", clip_audio_filter] if has_audio else ["-an"])
                    + [out])
 
-            r = subprocess.run(cmd)
-            if r.returncode != 0:
-                die("ffmpeg failed on clip %s" % clip["id"])
+            if has_audio:
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                if r.returncode != 0:
+                    if r.stderr:
+                        sys.stderr.write(r.stderr.strip()[-400:] + "\n")
+                    die("ffmpeg failed on clip %s" % clip["id"])
+                if not predicted_fb:
+                    try:
+                        pass2_doc = loudness.parse_loudnorm_json(r.stderr)
+                    except loudness.LoudnessError:
+                        pass2_doc = None
+                    if loudness.is_dynamic_fallback(pass2_doc):
+                        sys.stderr.write(
+                            "vertcut: WARN clip %s: loudnorm fell back to dynamic mode on pass 2\n"
+                            % clip["id"]
+                        )
+            else:
+                r = subprocess.run(cmd)
+                if r.returncode != 0:
+                    die("ffmpeg failed on clip %s" % clip["id"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

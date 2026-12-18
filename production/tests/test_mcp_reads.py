@@ -241,6 +241,46 @@ class TestRenderQueue(Base):
         self.assertEqual(r["summary"], "2 render job(s): 1 Complete, 1 Ready")
 
 
+class TestAudioState(Base):
+    def test_reads_named_and_current_timeline_without_mutating(self):
+        r = call("audio_state", {"timeline": "A3 spike grades"}, self.project)
+        self.assertEqual(r["timeline"], "A3 spike grades")
+        self.assertEqual(len(r["tracks"]), 1)
+        self.assertEqual(len(r["items"]), 1)
+        self.assertTrue(r["unreadable"])
+        self.assertIn("1 audio track(s)", r["summary"])
+        cur = call("audio_state", {}, self.project)
+        self.assertEqual(cur["timeline"], "A3 smartreframe 9x16")
+        with self.assertRaisesRegex(api.ProjectChanged, "not 'Other'"):
+            call("audio_state", {"project": "Other"}, self.project)
+        self.project.current = None
+        with self.assertRaisesRegex(ValueError, "no current timeline"):
+            call("audio_state", {}, self.project)
+
+
+class TestResolveStatusRCM(Base):
+    def test_reports_rcm_and_optional_keys(self):
+        self.project.settings.update({
+            "colorScienceMode": "davinciYRGBColorManagedv2",
+            "colorSpaceTimeline": "DaVinci WG/Intermediate",
+            "colorSpaceOutput": "Rec.709 Gamma 2.4",
+            "colorSpaceTimelineGamma": "DaVinci Intermediate",
+            "colorSpaceOutputGamma": "Rec.709",
+            "colorSpaceOutputToneMappingMethod": "None",
+            "lutInterpolation": "Tetrahedral",
+        })
+        r = call("resolve_status", {}, self.project)
+        cm = r["project"]["color_management"]
+        self.assertEqual(r["project"]["color_science_mode"], "davinciYRGBColorManagedv2")
+        self.assertEqual(cm["colorScienceMode"], "davinciYRGBColorManagedv2")
+        self.assertEqual(cm["colorSpaceTimeline"], "DaVinci WG/Intermediate")
+        self.assertEqual(cm["colorSpaceOutput"], "Rec.709 Gamma 2.4")
+        self.assertEqual(cm["colorSpaceTimelineGamma"], "DaVinci Intermediate")
+        self.assertEqual(cm["colorSpaceOutputGamma"], "Rec.709")
+        self.assertEqual(cm["colorSpaceOutputToneMappingMethod"], "None")
+        self.assertEqual(cm["lutInterpolation"], "Tetrahedral")
+
+
 class TestLock(Base):
     def test_busy_lock_is_reported_not_waited_out(self):
         with mock.patch("rpresolve.mcp.tools_read.READ_LOCK_WAIT", 0.2):

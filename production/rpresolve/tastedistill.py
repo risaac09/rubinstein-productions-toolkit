@@ -177,7 +177,82 @@ def render(result, answers, malformed, line_only=0):
     return "\n".join(out)
 
 
-def build(path):
+def render_json(result, answers, malformed, line_only=0, updated_ts=None):
+    """Structured taste-profile.json dict: version, updated_ts, rules, prefers, axes, counts."""
+    from datetime import datetime, timezone
+    ts = updated_ts or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rules = []
+    prefers = {}
+    axes = {}
+    for q, r in result.items():
+        total = r["total"]
+        wins = r["top_n"]
+        conf = round(wins / total, 4) if total else 0.0
+        axes[q] = {
+            "verdict": r["verdict"],
+            "direction": r["direction"],
+            "wins": wins,
+            "total": total,
+            "confidence": conf,
+            "repeat_agree": r["agree"],
+            "repeat_pairs": r["pairs"],
+        }
+        if r["verdict"] == "rule":
+            rules.append({
+                "axis": q,
+                "direction": r["direction"],
+                "wins": wins,
+                "total": total,
+                "confidence": conf,
+                "never": list(r.get("never") or []),
+                "repeat_agree": r["agree"],
+                "repeat_pairs": r["pairs"],
+            })
+            prefers[q] = r["direction"]
+    return {
+        "version": 1,
+        "updated_ts": ts,
+        "counts": {"answers": answers, "malformed": malformed, "line_only": line_only},
+        "rules": rules,
+        "prefers": prefers,
+        "axes": axes,
+    }
+
+
+def build_json(path, updated_ts=None):
+    """Distil `path` into the structured taste-profile.json dict."""
     events, malformed = read_events(path)
     line_only = sum(1 for _, e in events if _direction(e) is None)
-    return render(distill(events), len(events) - line_only, malformed, line_only)
+    return render_json(distill(events), len(events) - line_only, malformed, line_only, updated_ts=updated_ts)
+
+
+def build(path, json_out=None, any_git_tree=True, updated_ts=None):
+    """Distil `path` into Markdown; when json_out is given, also write taste-profile.json."""
+    events, malformed = read_events(path)
+    line_only = sum(1 for _, e in events if _direction(e) is None)
+    result = distill(events)
+    answers = len(events) - line_only
+    if json_out:
+        from . import paths
+        doc = render_json(result, answers, malformed, line_only, updated_ts=updated_ts)
+        paths.write_private(json_out, json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+                            any_git_tree=any_git_tree)
+    return render(result, answers, malformed, line_only)
+
+
+def build_files(path, md_out, json_out=None, any_git_tree=True, updated_ts=None):
+    """Write both Markdown (`md_out`) and structured JSON (`json_out`, default `<stem>.json`
+    beside `md_out`). Returns (md_text, profile_dict, json_path)."""
+    import os
+    from . import paths
+    events, malformed = read_events(path)
+    line_only = sum(1 for _, e in events if _direction(e) is None)
+    result = distill(events)
+    answers = len(events) - line_only
+    md_text = render(result, answers, malformed, line_only)
+    profile = render_json(result, answers, malformed, line_only, updated_ts=updated_ts)
+    target_json = json_out or (os.path.splitext(md_out)[0] + ".json")
+    paths.write_private(md_out, md_text, any_git_tree=any_git_tree)
+    paths.write_private(target_json, json.dumps(profile, indent=2, ensure_ascii=False) + "\n",
+                        any_git_tree=any_git_tree)
+    return md_text, profile, target_json

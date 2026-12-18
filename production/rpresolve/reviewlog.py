@@ -116,16 +116,31 @@ def _parse_ts(text):
     return d.timestamp()
 
 
+EVENTS_FILENAME = "events.jsonl"
+TELEMETRY_FILENAME = "publish-telemetry.jsonl"
+
+
+def is_review_event(row):
+    """True for a human review event row (excludes publish-telemetry rows)."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("record_type") == "publish_telemetry":
+        return False
+    return bool(row.get("step") in STEPS or row.get("choice") is not None or row.get("reason"))
+
+
 def append(project_dir, project, step, device, choice=None, reason=None, key=None, question=None,
            noise_type=None, repeat_of=None, warn=None, review_copy=None, inline_options=None, log_path=None,
-           shown=None):
+           shown=None, allow_private_ledger=False):
     """Validate and append one line; returns the line (a dict). Raises Refused.
     inline_options: {label: text} for a lettered question no key was sealed for.
     review_copy: the review-copy file an approve, go or hold line is about; the
     line records its name and sha256 (what deliver-check --review-log reads,
     so a later hold withdraws an earlier approve).
     shown: when the stimulus reached the reviewer (ISO time); logged as shown_ts,
-    so minutes() can sum the reviewer's time from the log instead of an estimate."""
+    so minutes() can sum the reviewer's time from the log instead of an estimate.
+    allow_private_ledger: permit appending lightweight JSONL inside a private git-synced
+    review folder while still refusing this public repository and non-JSONL files."""
     from rpresolve import paths
     warn = warn or (lambda m: print("WARN: " + m, file=sys.stderr))
     if not PROJECT_RE.fullmatch(project or ""):
@@ -148,8 +163,10 @@ def append(project_dir, project, step, device, choice=None, reason=None, key=Non
                           f"one of {', '.join(NON_LABEL)}" + ("" if options else ", or a rating 1 to 5"))
     if question and question not in QUESTIONS:
         warn(f"question {question!r} is outside the vocabulary ({', '.join(QUESTIONS)})")
-    log = log_path or os.path.join(os.path.abspath(project_dir), "review", "events.jsonl")
-    problem = paths.out_problem(log)
+    log = log_path or os.path.join(os.path.abspath(project_dir), "review", EVENTS_FILENAME)
+    if allow_private_ledger and not log.lower().endswith(".jsonl"):
+        raise Refused(f"private ledger path must end with .jsonl (got {log!r})")
+    problem = paths.out_problem(log, any_git_tree=not allow_private_ledger)
     if problem:
         raise Refused(problem)
     seen = _existing_ts(log)

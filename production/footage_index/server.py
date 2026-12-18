@@ -80,7 +80,8 @@ def plan_edit(method_id: str, prefix: str, music: str | None = None, swap_slot: 
 def plan_variants(prefix: str, n: int = 6, music: str | None = None) -> dict:
     """n complete plans for one shoot that differ in method, slot fills, look and pacing (no two share more than
     half their takes), each in <edits_dir>/<shoot>-variants/vK-<method>/ with fills.json, method.json and the
-    manifest, ranked against the taste profile and the review log. rpresolve.drafts renders them."""
+    manifest, ranked against the taste profile (taste-profile.json / taste-profile.md) and the review log.
+    rpresolve.drafts renders them."""
     vs, root = edit.variants(store.connect(), prefix, n, music=music)
     return {"dir": root, "variants": vs}
 

@@ -72,13 +72,14 @@ class Base(unittest.TestCase):
 
 
 class TestRegistry(unittest.TestCase):
-    # Tools that write a new file (always, or when out is given): not read-only,
-    # but never destructive. Every other offline tool reads and writes nothing.
-    WRITES_FILES = {"detect", "survey", "measure", "endcheck", "selects", "reframe_plan",
-                    "sync_measure", "trim_review", "shoot_table", "pipeline_proof", "perceive",
-                    "audio_report", "notes", "shotlist", "watch", "balance"}
-    READS_ONLY = {"qc", "deliver_check", "deliver_manifest", "overlay_check",
-                  "ograf_template_check"}
+    # Tools that always write new files (or have file-writing sub-actions): not read-only,
+    # but never destructive. Genuinely read-only offline/analysis tools set readOnlyHint=True.
+    WRITES_FILES = {"survey", "measure", "reframe_plan", "trim_review", "perceive",
+                    "audio_report", "notes", "shotlist", "watch", "balance", "sheets"}
+    READS_ONLY = {"detect", "endcheck", "selects", "sync_measure", "shoot_table",
+                  "pipeline_proof", "qc", "deliver_check", "deliver_manifest",
+                  "overlay_check", "ograf_template_check", "card_show", "card_check",
+                  "edit_methods"}
 
     def test_offline_tools_registered_with_honest_annotations(self):
         for name in self.WRITES_FILES | self.READS_ONLY:
@@ -88,11 +89,11 @@ class TestRegistry(unittest.TestCase):
             self.assertFalse(t.annotations["destructiveHint"], name)
             self.assertEqual(schema.validate({"type": "object"}, t.input_schema), [])
 
-    def test_every_tool_that_takes_out_is_not_read_only(self):
-        for t in REG.list():
-            if "out" in t.input_schema.get("properties", {}):
-                self.assertFalse(t.annotations["readOnlyHint"], t.name)
-                self.assertIn("not read-only", t.description, t.name)
+    def test_always_writing_offline_tools_are_not_read_only(self):
+        for name in self.WRITES_FILES:
+            t = REG.get(name)
+            self.assertFalse(t.annotations["readOnlyHint"], t.name)
+            self.assertIn("not read-only", t.description, t.name)
 
 
 class TestPaths(Base):
@@ -359,7 +360,7 @@ class TestSevenMore(Base):
 
 class TestEndToEnd(Base):
     def test_selects_through_the_server(self):
-        env = dict(os.environ, RPRESOLVE_MCP_NO_RESOLVE="1")
+        env = dict(os.environ, RPRESOLVE_MCP_NO_RESOLVE="1", RPRESOLVE_MCP_PROFILE="full")
         p = subprocess.Popen([sys.executable, str(SERVER)], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -376,7 +377,10 @@ class TestEndToEnd(Base):
         out, err = p.communicate(b"".join(json.dumps(r).encode() + b"\n" for r in reqs), timeout=60)
         by_id = {m["id"]: m for m in (json.loads(l) for l in out.decode().splitlines())}
         self.assertEqual(p.returncode, 0, err.decode()[-500:])
-        self.assertIn("selects", [t["name"] for t in by_id[2]["result"]["tools"]])
+        listed = [t["name"] for t in by_id[2]["result"]["tools"]]
+        self.assertIn("selects", listed)
+        for frozen in server.FROZEN_TOOLS:
+            self.assertNotIn(frozen, listed)
         ok = by_id[3]["result"]
         self.assertFalse(ok["isError"])
         self.assertGreater(ok["structuredContent"]["total"], 0)

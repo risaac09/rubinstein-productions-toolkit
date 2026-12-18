@@ -87,7 +87,7 @@ import sys
 import tempfile
 import time
 
-from . import cutlist, methods, overlays as rpoverlays, sfx as rpsfx, transitions, windowplate
+from . import cutlist, loudness, methods, overlays as rpoverlays, sfx as rpsfx, transitions, windowplate
 from . import card as rpcard
 from . import squeeze as rpsqueeze
 from . import paths as rppaths
@@ -846,7 +846,7 @@ def camera_sound(jobs, out):
             parts.append(f"[{k}:a]atrim=0:{d}[a{k}]")
     fc = ";".join(parts) + ";" + "".join(f"[a{k}]" for k in range(len(jobs))) \
         + f"concat=n={len(jobs)}:v=0:a=1[a]"
-    r = subprocess.run(cmd + ["-filter_complex", fc, "-map", "[a]", "-c:a", "pcm_s16le", out],
+    r = subprocess.run(cmd + ["-filter_complex", fc, "-map", "[a]", "-c:a", "pcm_s24le", out],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise DraftError(f"camera sound for {os.path.basename(out)} failed: {r.stderr.strip()[-400:]}")
@@ -901,10 +901,13 @@ def finish(src, dst, size, fps, frames, over, sounds, hw, cuts=()):
         for j, s in enumerate(sounds):
             args += ["-i", s["path"]]
             ms = round(s["frame"] / fps * 1000)
-            graph.append(f"[{n + j}:a]{fmt},adelay={ms}:all=1[s{j}]")
+            gain_db = rpsfx.gain_db_of(s)
+            vol = f",volume={gain_db:g}dB" if abs(gain_db) > 1e-9 else ""
+            graph.append(f"[{n + j}:a]{fmt}{vol},adelay={ms}:all=1[s{j}]")
         mix = "".join(f"[s{j}]" for j in range(len(sounds)))
+        limiter = loudness.true_peak_limiter_filter(ceiling_db=-1.5)
         graph.append(f"[a0]{mix}amix=inputs={len(sounds) + 1}:normalize=0:duration=first,"
-                     f"alimiter=limit=0.80,aresample=48000[aout]")
+                     f"{limiter}[aout]")
         audio = ["-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"]
     if layers:
         video = ["-map", v] + encoder(hw)

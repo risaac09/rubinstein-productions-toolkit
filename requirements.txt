@@ -54,6 +54,8 @@
 #   RPRESOLVE_MCP_JOURNAL        Resolve MCP server                ~/Library/Logs/rpresolve-mcp/writes.jsonl the write journal needs another file.
 #   RPRESOLVE_MCP_SNAPSHOTS      Resolve MCP server                snapshots/ beside the write journal       project snapshots (.drp) need another folder; never iCloud.
 #   RPRESOLVE_MCP_NO_RESOLVE     Resolve MCP session               unset                                     tests: 1 makes every Resolve connect fail.
+#   RPRESOLVE_MCP_PROFILE        Resolve MCP server                core                                      set full to expose all non-frozen tools in tools/list.
+#   RPRESOLVE_MCP_FROZEN         Resolve MCP server                unset (off)                               set 1 to include frozen tools (apply_effect, vertical_apply, perceive) in tools/list.
 #   RPRESOLVE_SETTINGS_GUARD     rpresolve settingsguard           off                                       you want new-timeline settings reported: on, 1, yes or true.
 #   VERTCUT_PYTHON               tools/vertcut/vertcut             ~/.venvs/rp-tools/bin/python              the Python with Pillow is another one.
 #   VERTCUT_MLX_WHISPER          tools/vertcut/vertcut transcribe  ~/.venvs/rp-tools/bin/mlx_whisper         mlx_whisper is installed elsewhere.

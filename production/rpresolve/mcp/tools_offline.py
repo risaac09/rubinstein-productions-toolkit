@@ -1115,16 +1115,19 @@ def register(registry):
         sheets, title="Contact sheets of a folder", annotations=WRITE))
     registry.add(Tool(
         "detect",
-        "Classify media files by camera and picture profile from their headers (ffprobe, "
-        "exiftool) and propose each one's Input Color Space and Data Level. Directories are "
-        "searched recursively. A row is 'pinned' at high or medium confidence, else 'review'. "
-        "Never connects to Resolve.",
+        "Classify media files by camera and picture profile (ffprobe/exiftool) and propose Input "
+        "Color Space and Data Level. Directories searched recursively. Read-only; never connects to Resolve.",
         _obj({"paths": {"type": "array", "minItems": 1, "maxItems": MAX_PATHS,
                         "items": {"type": "string"},
-                        "description": "Absolute paths of media files or folders."},
+                        "description": "Absolute media file or folder paths."},
               **PAGING, "limit": _limit(100, 500),
               "out": _out_prop("every row as JSON")}, ["paths"]),
-        detect, title="Detect camera profiles", annotations=WRITE))
+        detect, title="Detect camera profiles", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "counts": {"type": "object"},
+            "status": {"type": "string"}, "missing": {"type": "array"},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "counts", "status", "rows"]}))
     registry.add(Tool(
         "survey",
         "Survey Resolve's projects from the project databases on disk: timelines, media, "
@@ -1162,8 +1165,7 @@ def register(registry):
         "endcheck",
         "Check a cut manifest's spans: does each out-point land in a real pause (source audio), "
         "on the intended end words (word-level transcript), and inside the approved text? "
-        "Verdict pass, review (a paraphrase to read) or fail, with a suggested clean out-point "
-        "when one is near. Changes nothing.",
+        "Verdict pass, review or fail, with a suggested clean out-point when near. Read-only.",
         _obj({"manifest": {"type": "string", "description": "Absolute path of the manifest JSON."},
               "clips": {"type": "array", "items": {"type": "string"},
                         "description": "Only these clip names."},
@@ -1171,12 +1173,11 @@ def register(registry):
                         "description": "Check the source audio (needs the source file)."},
               **PAGING, "limit": _limit(50, 200),
               "out": _out_prop("every row as JSON")}, ["manifest"]),
-        endcheck, title="Check cut end points", annotations=WRITE))
+        endcheck, title="Check cut end points", annotations=READ))
     registry.add(Tool(
         "selects",
-        "Propose clip spans from a word-level transcript that stay inside an approved text "
-        "(an essay or script): runs of whole sentences between min_seconds and max_seconds, "
-        "best coverage first, non-overlapping. Proposals only; nothing is cut.",
+        "Propose clip spans from a word-level transcript that stay inside an approved text: "
+        "runs of whole sentences between min_seconds and max_seconds, non-overlapping. Read-only.",
         _obj({"words": {"type": "string",
                         "description": "Absolute path of the Whisper JSON with word timestamps."},
               "approved": {"type": "string",
@@ -1185,153 +1186,62 @@ def register(registry):
               "max_seconds": {"type": "number", "minimum": 2, "maximum": 600, "default": 65},
               **PAGING, "limit": _limit(20, 200),
               "out": _out_prop("every proposal as TSV")}, ["words", "approved"]),
-        selects, title="Propose selects", annotations=WRITE))
+        selects, title="Propose selects", annotations=READ))
     registry.add(Tool(
         "reframe_plan",
-        "Plan a static crop per span of a cut manifest for its 9:16, 1:1, 4:5 or 16:9 "
-        "versions or the master shape, or (with items) a framing plan for the clips of a "
-        "timeline that reframe_apply writes, centred on the subject's face, and check it: frames are sampled across each span (ffmpeg), "
-        "faces found by macOS Vision and tracked across the samples, the primary face chosen "
-        "(present in the most samples, then the larger; or the one nearest speaker_x and "
-        "speaker_y; or, with prefer largest, the largest), the crop centred on its median "
-        "centre inside the picture area, and every sampled face box (with a 10% margin, "
-        "clipped to the picture) mapped through that crop must stay inside the frame. The "
-        "scale is the clip's reframe.scale, else derived from the source and the aspect: the "
-        "widest scale that fills the frame (a zoom of about 4 for a 5952x2646 source into "
-        "9:16). With allow_bars and no clip scale the Ep 002 punch-in (2.25, calibrated on "
-        "720p) is tried first, and kept when it holds the face though it leaves bars. A "
-        "crop passes only when enough samples had a checked face (min_checked, default half, "
-        "never fewer than 3): a face seen in one frame of fifteen is a manual span, not a "
-        "pass. Where the footage has an audience, name the subject with subject_region or "
-        "min_face_height. Footage with no speech needs a manifest with \"speech\": false and "
-        "only source_path and clips (no words, approved text or hash); cut still needs a "
-        "speech manifest. A span with no face gets no crop (with items, unless hand names a centre for it; a hand entry also replaces a face crop). Writes a copy of the manifest "
-        "with per-span reframes (cut reads them) and a TSV and JSON report beside it. "
-        "Heads: the face box stops at the brows, so the head's top is taken 0.6 face heights "
-        "above it; the crop moves up, never down, to keep the whole head and 0.65 face "
-        "heights of room above it where the picture has that room. A head past the top of "
-        "the picture, or a crop that cannot give the room the picture holds, is a fallback "
-        "with the reason. The master shape keeps the shot as shot (centre fill) and moves "
-        "only for a head; 'move' says what changed (none, zoom, pan, tilt). Pan and Tilt "
-        "are in Resolve's units, confirmed on six stills exported from Resolve 2026-10-15. An anamorphic source "
-        "is planned desqueezed: squeeze from the manifest, the argument, the card's record, the "
-        "file's tag, 1 for a lens with electronic contacts, or the owner's no_lens_squeeze factor "
-        "for a header with no lens; a card clip with none is refused. "
+        "Plan static face-checked crops per span of a cut manifest (9:16, 1:1, 4:5, 16:9 or "
+        "master) or (with items) a framing plan for timeline clips that reframe_apply writes. "
+        "Keeps full head + headroom, desqueezes anamorphic sources, writes plan + TSV outside git. "
         "Never connects to Resolve.",
-        _obj({"manifest": {"type": "string",
-                           "description": "Absolute path of the cut manifest (it is not changed). "
-                           "Give this or items."},
+        _obj({"manifest": {"type": "string", "description": "Absolute cut manifest path (give this or items)."},
               "items": {"type": "array", "minItems": 1, "items": {
                   "type": "object", "properties": {
                       "name": {"type": "string"},
-                      "path": {"type": "string", "description": "The clip's file, absolute, as "
-                               "Resolve's media pool names it (reframe_apply matches on it)."},
-                      "in": {"type": "number", "minimum": 0, "description": "Source seconds."},
-                      "out": {"type": "number", "minimum": 0, "description": "Source seconds."},
+                      "path": {"type": "string", "description": "Absolute media file path."},
+                      "in": {"type": "number", "minimum": 0},
+                      "out": {"type": "number", "minimum": 0},
                       "squeeze": {"type": "number", "minimum": 0.5, "maximum": 3},
                       "stills": {"type": "array", "items": {"type": "string"},
-                                 "description": "Images of the picture to judge in place of "
-                                 "the file (BRAW, which ffmpeg cannot read): any size of the "
-                                 "source's shape."},
+                                 "description": "Still images for BRAW clips."},
                       "src": {"type": "array", "items": {"type": "integer", "minimum": 1},
-                              "minItems": 2, "maxItems": 2,
-                              "description": "With stills: the source's size as Resolve reads "
-                              "it (6048x4032 for the Pyxis)."}},
+                              "minItems": 2, "maxItems": 2}},
                   "required": ["path"], "additionalProperties": False},
-                  "description": "A timeline's clips, for a framing plan (one aspect)."},
-              "hand": {"type": "string",
-                       "description": "With items: absolute path of a JSON file of hand "
-                       "framing, {\"<item number from 1>\": {\"x\": 0.4, \"y\": 0.5, \"zoom\": "
-                       "1.15}} (y and zoom optional; a bare number is x). x and y are shares 0 "
-                       "to 1 of the displayed (desqueezed) source; zoom multiplies the fill "
-                       "scale (1 to 4, default 1; give the item's current Zoom so "
-                       "reframe_apply keeps it) and the centre clamps for the zoomed width. An item with an entry is cropped "
-                       "there at the widest filled scale (times zoom) and named hand, whatever "
-                       "the face result (pass, fallback, bars, manual, no_face, scene): the hand "
-                       "entry wins, with no head check, and a face crop it replaces is named in "
-                       "the item's review list. An item with no entry is unchanged. A share outside 0 to 1, or "
-                       "an item that does not exist, is refused before any work."},
+                  "description": "Timeline clips for a one-aspect framing plan."},
+              "hand": {"type": "string", "description": "Absolute hand-framing JSON path (with items)."},
               "master_size": {"type": "array", "items": {"type": "integer", "minimum": 1},
-                              "minItems": 2, "maxItems": 2,
-                              "description": "The master timeline's width and height."},
+                              "minItems": 2, "maxItems": 2},
               "input_scaling": {"type": "string", "enum": ["scaleToFit", "scaleToCrop"],
-                                "default": "scaleToFit",
-                                "description": "The timeline's input scaling (Scale full frame "
-                                "with crop is scaleToCrop)."},
-              "squeeze": {"type": "number", "minimum": 0.5, "maximum": 3,
-                          "description": "The source's anamorphic squeeze, when the manifest "
-                          "and file do not say."},
+                                "default": "scaleToFit"},
+              "squeeze": {"type": "number", "minimum": 0.5, "maximum": 3},
               "aspects": {"type": "array", "items": {"type": "string", "enum": [
                               "9x16", "1x1", "4x5", "16x9", "master"]},
-                          "minItems": 1, "uniqueItems": True,
-                          "description": "Versions to plan (default 9x16 and 1x1 for a "
-                          "manifest, master for items)."},
-              "samples": {"type": "integer", "minimum": 2, "maximum": 120, "default": 8,
-                          "description": "Frames sampled per span."},
-              "per_second": {"type": "number", "minimum": 0, "maximum": 5, "default": 0.5,
-                             "description": "Fewest samples per second of a span."},
-              "speaker_x": {"type": "number", "minimum": 0,
-                            "description": "The speaker's face x in source pixels: take the "
-                            "face nearest it (two faces, as in a two-up call recording)."},
-              "speaker_y": {"type": "number", "minimum": 0,
-                            "description": "With speaker_x, the face's y in source pixels: "
-                            "the nearest face by distance in both."},
+                          "minItems": 1, "uniqueItems": True},
+              "samples": {"type": "integer", "minimum": 2, "maximum": 120, "default": 8},
+              "per_second": {"type": "number", "minimum": 0, "maximum": 5, "default": 0.5},
+              "speaker_x": {"type": "number", "minimum": 0},
+              "speaker_y": {"type": "number", "minimum": 0},
               "subject_region": {"type": "array", "items": {"type": "number", "minimum": 0},
-                                 "minItems": 4, "maxItems": 4,
-                                 "description": "x0, y0, x1, y1 in source pixels: only faces "
-                                 "whose centre is inside can be the subject (leave out an "
-                                 "audience)."},
-              "min_face_height": {"type": "number", "minimum": 0.001, "maximum": 1,
-                                  "description": "Ignore faces shorter than this share of "
-                                  "the frame height (an audience in the distance)."},
-              "min_checked": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5,
-                              "description": "The share of a span's samples that must have a "
-                              "checked face before its crop can pass (never fewer than 3)."},
-              "prefer": {"type": "string", "enum": ["present", "largest"], "default": "present",
-                         "description": "Which face is the subject when nothing names it: "
-                         "present in the most samples, or the largest of those present in at "
-                         "least half as many."},
-              "clips": {"type": "array", "items": {"type": "string"},
-                        "description": "Only these clip names."},
-              "scene": {"type": "boolean", "default": False,
-                        "description": "Also read each sampled frame's scene (saliency, sharpness, "
-                        "motion; macOS): a span with no face is cropped on the saliency centre "
-                        "and flagged, a tie between faces goes to it, and each span records "
-                        "composition numbers and a move type (hold, pan or track). Off: the "
-                        "plan is unchanged."},
-              "framing": {"type": "string", "enum": ["centre", "rules"], "default": "centre",
-                          "description": "centre: the crop starts on the face centre (as "
-                          "before). rules: on the eye line at the upper third, and in a wide "
-                          "frame a face turned away from camera on the third line behind its "
-                          "look. Either way each crop records its subject, rule, shot size, the "
-                          "file's pixels under it against the UHD deliverable (margin, and the "
-                          "largest zoom over fill that stays native) and distractions at its "
-                          "edge."},
-              "require_native": {"type": "boolean", "default": False,
-                                 "description": "Flag every crop below native resolution for "
-                                 "its deliverable (2160x3840 for 9x16, 3840x2160 for 16x9). "
-                                 "Off: flagged only when the source is native at fill and the "
-                                 "crop's zoom loses it."},
-              "allow_bars": {"type": "boolean", "default": False,
-                             "description": "Try the Ep 002 punch-in (2.25) first when the clip "
-                             "names no scale, and keep it when it holds the face but leaves "
-                             "black bars (status 'bars', named in the report)."},
+                                 "minItems": 4, "maxItems": 4},
+              "min_face_height": {"type": "number", "minimum": 0.001, "maximum": 1},
+              "min_checked": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+              "prefer": {"type": "string", "enum": ["present", "largest"], "default": "present"},
+              "clips": {"type": "array", "items": {"type": "string"}},
+              "scene": {"type": "boolean", "default": False},
+              "framing": {"type": "string", "enum": ["centre", "rules"], "default": "centre"},
+              "require_native": {"type": "boolean", "default": False},
+              "allow_bars": {"type": "boolean", "default": False},
               **PAGING, "limit": _limit(50, 400),
-              "out": _out_prop("the manifest copy (the .reframe.tsv and .reframe.json "
-                               "reports go beside it), or the framing plan")}, []),
-        reframe_plan, title="Plan reframes", annotations=WRITE))
+              "out": _out_prop("the manifest copy or framing plan")}, []),
+        reframe_plan, title="Plan reframes", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "verdict": {"type": "string"},
+            "counts": {"type": "object"}, "tsv": {"type": "string"},
+            "rows": {"type": "array"}},
+            "required": ["summary", "verdict", "counts", "rows"]}))
     registry.add(Tool(
         "sync_measure",
-        "Where one recording sits against another, from the sound both heard (dual-system "
-        "audio: a camera clip and a recorder's file, or two cameras): FFT cross-correlation of "
-        "the two mono signals at 8 kHz, on windows across the overlap. Returns the offset in "
-        "seconds (where the other file's first frame lands on the reference, positive when it "
-        "started later; with drift, the drift line's value at the overlap's midpoint) and in "
-        "frames at fps with the half-frame residual of frame placement, clock drift (ms per "
-        "minute, ppm, over the overlap, how far the placement leaves either end, and the "
-        "retime that would cancel it), and each window's normalized correlation and "
-        "peak-to-next-peak ratio. A weak, repeating or inconsistent result is not called a "
-        "match, and says why. Never connects to Resolve.",
+        "Measure dual-system audio offset and clock drift between two recordings via FFT "
+        "cross-correlation at 8 kHz across overlap windows. Read-only; never connects to Resolve.",
         _obj({"reference": {"type": "string",
                             "description": "Absolute path of the reference (the camera clip)."},
               "other": {"type": "string",
@@ -1341,7 +1251,7 @@ def register(registry):
               "window_s": {"type": "number", "minimum": 5, "maximum": 300, "default": 30,
                            "description": "Seconds per measuring window."},
               "out": _out_prop("the full JSON report")}, ["reference", "other"]),
-        sync_measure, title="Measure dual-system sync", annotations=WRITE))
+        sync_measure, title="Measure dual-system sync", annotations=READ))
     registry.add(Tool(
         "trim_review",
         "Silence and filler review of an edit, as proposals: long silences from the source "
@@ -1364,60 +1274,30 @@ def register(registry):
         trim_review, title="Review silences and fillers", annotations=WRITE))
     registry.add(Tool(
         "deliver_check",
-        "Check a rendered deliverable against a delivery destination from resolve-config.json, "
-        "offline with ffprobe and ffmpeg: file name rule, container, video codec, size, fps "
-        "as an exact rational, pixel format, colour tags and range (limited), audio codec, "
-        "channels and sample rate, captions (a sidecar .srt that parses, or none at all), and "
-        "integrated loudness and true peak, and for a destination with tail_fade true (or with "
-        "expect_fade) a tail row: the 100 ms ending at the last video frame at least 12 dB below the "
-        "window 3 s to 1.5 s before that frame. Every rule is PASS, FAIL, SKIP or WARN with what was "
-        "found and expected; a WARN row (the frame-rate floor) is advice and never changes the "
-        "outcome. An ear_check row is always added: a hand step, WARN (owed) until a person logs "
-        "their ear check in the review log; it never passes by machine. Reads the whole file for loudness; set loudness false to skip "
-        "that (the tail row is skipped too). Never connects to Resolve.",
-        _obj({"file": {"type": "string", "description": "Absolute path of the rendered file."},
+        "Check a rendered file offline against a resolve-config.json destination (naming, "
+        "container, codec, size, fps, colour tags, audio, captions, loudness, tail fade, and "
+        "ear_check). PASS/FAIL/SKIP/WARN per rule; WARN advice never changes the outcome. "
+        "Read-only; never connects to Resolve.",
+        _obj({"file": {"type": "string", "description": "Absolute rendered file path."},
               "destination": {"type": "string", "minLength": 1,
-                              "description": "The destination it was rendered for: a key "
-                              "in the config's destinations, checked when called, so an "
-                              "overlay edit needs no restart (at start: " +
-                              ", ".join(destination_keys()) + ")."},
-              "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?(/\d+)?$",
-                      "description": "The timeline's frame rate to assert (23.976, 25, "
-                      "24000/1001)."},
-              "size": {"type": "string", "pattern": r"^\d+x\d+$",
-                       "description": "WIDTHxHEIGHT to assert for a destination that renders "
-                       "at the timeline's size."},
-              "loudness": {"type": "boolean", "default": True,
-                           "description": "Measure loudness (reads the whole file)."},
-              "expect_fade": {"type": "boolean",
-                              "description": "Assert the tail row: the 100 ms ending at the last "
-                              "video frame at least 12 dB below the window 3 s to 1.5 s "
-                              "before that frame. Default: "
-                              "the destination's tail_fade (true for social_9x16_music and youtube_16x9_music); "
-                              "true turns it on for another destination, false off."},
-              "manifest": {"type": "string",
-                           "description": "Absolute path of the method manifest the file was "
-                           "built from: adds a shape row (the file's display aspect against "
-                           "size, else the manifest's aspect) and, when a source is recorded "
-                           "anamorphic, a squeeze row that FAILS a file whose aspect is the "
-                           "squeezed sensor aspect."},
-              "audio_state": {"type": "string",
-                              "description": "Absolute path of an audio-state JSON (the "
-                              "audio-state command's -o): also compares the audio codec, "
-                              "sample rate and bit depth the queued Resolve jobs report with "
-                              "the destination. Never connects to Resolve."},
-              "review_log": {"type": "string",
-                             "description": "Absolute path of the review log (review/events.jsonl): "
-                             "the ear_check row passes only on a logged approve or go "
-                             "(step sound, question ear_check) whose review_sha256 is this file's own sha256."}},
+                              "description": "Destination key (" + ", ".join(destination_keys()) + ")."},
+              "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?(/\d+)?$"},
+              "size": {"type": "string", "pattern": r"^\d+x\d+$"},
+              "loudness": {"type": "boolean", "default": True},
+              "expect_fade": {"type": "boolean"},
+              "manifest": {"type": "string", "description": "Absolute method manifest path."},
+              "audio_state": {"type": "string", "description": "Absolute audio-state JSON path."},
+              "review_log": {"type": "string", "description": "Absolute review/events.jsonl path for ear_check."}},
              ["file", "destination"]),
-        deliver_check, title="Check a deliverable", annotations=READ))
+        deliver_check, title="Check a deliverable", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "status": {"type": "string"},
+            "counts": {"type": "object"}, "checks": {"type": "array"}},
+            "required": ["summary", "counts", "checks"]}))
     registry.add(Tool(
         "shoot_table",
-        "One CSV row per clip of a shoot: camera, start, duration, fps, size, profile, lens and "
-        "audio, with long-take, VFR, off-speed, weak-audio and unexpected-camera flags, a "
-        "clock_base per row, a per-camera offset, and an audit of capture audio over its first audio_seconds (streams, noise "
-        "floor, clipping, dead channel, dual mono, room tone). Never connects to Resolve.",
+        "One CSV row per clip of a shoot: camera, start, duration, fps, size, profile, lens, "
+        "flags and capture-audio audit. Read-only; never connects to Resolve.",
         _obj({"paths": {"type": "array", "minItems": 1, "maxItems": MAX_PATHS,
                         "items": {"type": "string"},
                         "description": "Absolute paths of media files or folders (searched "
@@ -1435,58 +1315,35 @@ def register(registry):
                                 "clip."},
               **PAGING, "limit": _limit(50, 200),
               "out": _out_prop("every row as CSV")}, ["paths"]),
-        shoot_table, title="Tabulate a shoot", annotations=WRITE))
+        shoot_table, title="Tabulate a shoot", annotations=READ))
     registry.add(Tool(
         "qc",
-        "One FAIL-first QC table for a rendered file: ffmpeg blackdetect, freezedetect, scdet, "
-        "ebur128, astats and silencedetect rows, plus deliver_check's rows when a destination "
-        "is given. Sound rows (lra, phone_proxy, true peak and silence at each cut, "
-        "speech_vs_rest and voice_vs_bed with words, stems_sum with stems), sha256, privacy "
-        "(metadata tags: location, serial, name, path, email), and for a social "
-        "destination social_fps and safe_zone. Opt-in rows: sync (sync_ref; the offset is gate-ready, its drift is advisory), colour and stabiliser (both advisory; thresholds calibrated 2026-11-14 on 39 renders and proxies; a failed read is a WARN row). WARN rows never fail the table. The privacy row warns on a camera id or name only with a destination (a delivery); a camera original or proxy keeps its own, so pass a destination to check a master. Never connects "
-        "to Resolve.",
-        _obj({"file": {"type": "string", "description": "Absolute path of the rendered file."},
-              "destination": {"type": "string", "minLength": 1,
-                              "description": "A key in resolve-config.json's destinations "
-                              "(checked when called): adds deliver_check's rows and the "
-                              "loudness target."},
-              "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?(/\d+)?$",
-                      "description": "The timeline's frame rate to assert (with destination)."},
-              "size": {"type": "string", "pattern": r"^\d+x\d+$",
-                       "description": "WIDTHxHEIGHT to assert for a timeline-size destination."},
-              "duration": {"type": "number", "minimum": 0,
-                           "description": "Expected duration in seconds (the lock)."},
-              "shots": {"type": "string", "description": "Absolute path of a shot list CSV: the "
-                        "cut count is checked against its rows minus one."},
-              "words": {"type": "string", "description": "Absolute path of the word JSON of this "
-                        "file: adds speech_vs_rest."},
-              "stems": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                        "description": "Absolute paths of stem files: adds stems_sum."},
-              "sha256": {"type": "string", "pattern": r"^[0-9a-fA-F]{64}$",
-                         "description": "Expected sha256 of the file."},
-              "sync_ref": {"type": "string", "description": "Absolute path of the reference "
-                           "(the camera or recorder file the sound should line up with): adds "
-                           "the sync row: offset (FAIL over one frame at the file's rate, WARN over half) and "
-                           "drift over several windows (advisory; needs numpy)."},
-              "colour": {"type": "boolean", "default": False,
-                         "description": "Adds the colour row (advisory): every frame at 1.5 a "
-                         "second, bars masked; FAIL over 0.1 percent of the picture at hard "
-                         "clipping, WARN over 1 percent above Y 235; the low side is reported."},
-              "stabiliser": {"type": "boolean", "default": False,
-                             "description": "Adds the stabiliser row (advisory, never a gate): the "
-                             "worst of 12 bursts' frame-to-frame shake, sub-pixel (WARN; judges "
-                             "the picture, not the setting)."},
+        "FAIL-first offline QC table for a rendered file: black, freeze, scene cuts, loudness, "
+        "silence, phone proxy, sha256, privacy tags, optional deliver_check/sync/colour/stabiliser. "
+        "Read-only; never connects to Resolve.",
+        _obj({"file": {"type": "string", "description": "Absolute rendered file path."},
+              "destination": {"type": "string", "minLength": 1},
+              "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?(/\d+)?$"},
+              "size": {"type": "string", "pattern": r"^\d+x\d+$"},
+              "duration": {"type": "number", "minimum": 0},
+              "shots": {"type": "string", "description": "Absolute shot list CSV path."},
+              "words": {"type": "string", "description": "Absolute word JSON path."},
+              "stems": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+              "sha256": {"type": "string", "pattern": r"^[0-9a-fA-F]{64}$"},
+              "sync_ref": {"type": "string", "description": "Absolute reference media path."},
+              "colour": {"type": "boolean", "default": False},
+              "stabiliser": {"type": "boolean", "default": False},
               "set": {"type": "array", "items": {"type": "string"},
-                      "description": "KEY=VALUE threshold overrides (keys are in "
-                      "rpresolve/qc.py THRESHOLDS)."}}, ["file"]),
-        qc, title="QC a render", annotations=READ))
+                      "description": "KEY=VALUE threshold overrides."}}, ["file"]),
+        qc, title="QC a render", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "status": {"type": "string"},
+            "counts": {"type": "object"}, "checks": {"type": "array"}},
+            "required": ["summary", "checks"]}))
     registry.add(Tool(
         "pipeline_proof",
-        "Compare a test render with a reference render, for the G1 proof: per-frame luma and "
-        "chroma shift, range, gamma or level shift, PSNR, SSIM and VMAF (where ffmpeg has "
-        "libvmaf), PASS or FAIL per row. Compare render against render, or against Resolve's "
-        "own decode exported as a file, never against an ffmpeg decode of a log source. Never "
-        "connects to Resolve.",
+        "Compare a test render with a reference render (G1 proof): luma/chroma shift, range, "
+        "PSNR, SSIM and VMAF. Read-only; never connects to Resolve.",
         _obj({"test": {"type": "string", "description": "Absolute path of the render under test."},
               "reference": {"type": "string", "description": "Absolute path of the reference."},
               "frames": {"type": "integer", "minimum": 1, "maximum": 3000, "default": 300,
@@ -1500,7 +1357,7 @@ def register(registry):
                                "8-bit codes (default 1.5)."},
               "out": _out_prop("the full JSON report, per-frame shifts included")},
              ["test", "reference"]),
-        pipeline_proof, title="Prove a pipeline", annotations=WRITE))
+        pipeline_proof, title="Prove a pipeline", annotations=READ))
     registry.add(Tool(
         "deliver_manifest",
         "Preview the manifest.md and checksums.txt of a delivery folder "
@@ -1552,39 +1409,32 @@ def register(registry):
     quad = {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
     registry.add(Tool(
         "balance",
-        "Per-shot exposure and white balance for video (lutlab balance): each shot's neutral is put on neutral and "
-        "its cheek on L* 64, skin hue left alone, and the correction comes back as ASC CDL values cdl_apply takes, "
-        "with balance.json, balance.md, a .cc and a .cube per shot in a folder outside any git working tree. It reads "
-        "whole clips (frames from the middle 80%), not a timeline item's range. A CDL is only right on a node that "
-        "sees its code space: the footage's own (before any input transform) by default, or cdl_space di for a node "
-        "under DaVinci Wide Gamut Intermediate, where white balance and tint are approximate. A shot with no neutral "
-        "is refused unless wb_from names one in the same light. Never connects to Resolve.",
+        "Per-shot exposure and white balance (lutlab balance): returns ASC CDL values for cdl_apply "
+        "and writes balance.json, balance.md, .cc and .cube outside git. Apply a CDL only on a node "
+        "in its code space (source log or cdl_space='di'). Never connects to Resolve.",
         _obj({"shots": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"},
-                        "description": "Absolute paths of video files or folders of frames."},
-              "out": {"type": "string", "description": "Absolute path of the output folder; an existing balance.json "
-                      "there is never overwritten."},
-              "camera": {"type": "string", "description": "A camera name lutlab knows (give camera or space)."},
-              "space": {"type": "string", "description": "The footage's space: vlog, bmdfilm5, logc3, logc4 or di."},
-              "cdl_space": {"type": "string", "description": "Code space of the CDL if not the footage's: di."},
-              "frames": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Frames per shot (default 8)."},
-              "neutral_box": dict(quad, description="x0 y0 x1 y1, normalised: a grey card in every frame."),
-              "face": dict(quad, description="x y w h, normalised: one face box for the shot."),
-              "wb_from": {"type": "string", "description": "A shot name, or FILE.json:SHOT of an earlier "
-                          "balance.json, whose white balance the others take."},
-              "target_L": {"type": "number", "description": "Cheek L* to set exposure to (default 64)."},
-              "target_lab": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                             "description": "L a b: target mode, the cheek's whole Lab onto it (not with targets)."},
-              "targets": {"type": "string", "description": "Absolute path of a JSON file, {\"default\": [L, a, b], "
-                          "\"<shot>\": [L, a, b]}: target mode per shot (not with target_lab)."},
-              "matte": {"type": "string", "description": "A person matte the neutral is searched inside: vision "
-                        "(macOS), grabcut, or the absolute path of one image or a folder of one per frame. It narrows "
-                        "the search; it cannot make a neutral the person lacks."},
-              "skin_width": {"type": "number", "minimum": 1, "maximum": 180,
-                             "description": "Hue degrees of the skin sector reported with a matte (default 24)."},
-              "name": {"type": "string", "minLength": 1, "description": "Title of balance.md (default balance)."},
-              "hero": {"type": "string", "description": "Shot name the set table compares against."}},
+                        "description": "Absolute video file or frame folder paths."},
+              "out": {"type": "string", "description": "Absolute output folder outside git."},
+              "camera": {"type": "string", "description": "Camera name (give camera or space)."},
+              "space": {"type": "string", "description": "vlog, bmdfilm5, logc3, logc4 or di."},
+              "cdl_space": {"type": "string", "description": "CDL code space (e.g. di)."},
+              "frames": {"type": "integer", "minimum": 1, "maximum": 32},
+              "neutral_box": dict(quad, description="x0 y0 x1 y1 normalised."),
+              "face": dict(quad, description="x y w h normalised."),
+              "wb_from": {"type": "string", "description": "Shot name or FILE.json:SHOT."},
+              "target_L": {"type": "number"},
+              "target_lab": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "targets": {"type": "string", "description": "Absolute JSON targets path."},
+              "matte": {"type": "string", "description": "vision, grabcut, or absolute matte path."},
+              "skin_width": {"type": "number", "minimum": 1, "maximum": 180},
+              "name": {"type": "string", "minLength": 1},
+              "hero": {"type": "string"}},
              ["shots", "out"]),
-        balance, title="Balance shots", annotations=WRITE))
+        balance, title="Balance shots", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "verdict": {"type": "string"},
+            "file": {"type": "string"}, "rows": {"type": "array"}},
+            "required": ["summary", "verdict", "rows"]}))
     registry.add(Tool(
         "audio_report",
         "Loudness over time, spectrogram, peaks, clipping, clicks, silences and octave balance "
@@ -1781,13 +1631,7 @@ def register(registry):
              ["action"]),
         music, title="Music library search and excerpts", annotations=WRITE))
 
-    # These write new files (never over an existing one), so none is read-only.
+    # These always write new files (never over an existing one), so none is read-only.
     for name in ("survey", "measure", "reframe_plan", "trim_review", "perceive", "audio_report", "balance",
                  "sheets"):
         registry.get(name).description += " Always writes new files, so it is not read-only."
-    for name, when in (("detect", "out is given or the reply is paged"),
-                       ("endcheck", "out is given or the reply is paged"),
-                       ("selects", "out is given or the reply is paged"),
-                       ("shoot_table", "out is given or the reply is paged"),
-                       ("sync_measure", "out is given"), ("pipeline_proof", "out is given")):
-        registry.get(name).description += f" Writes a new file when {when}, so it is not read-only."

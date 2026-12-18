@@ -120,12 +120,14 @@ class TestHookRun(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stderr)
         self.assertEqual(self.run_cut("o-bad", "--dry-run", "--hook-text", "ONE").returncode, 2)
 
-    def test_dry_run_warns_that_the_caption_bar_enters_the_bottom_band(self):
+    def test_dry_run_default_caption_bar_is_safe_and_override_warns(self):
         r = self.run_cut("o-dry", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("WARN the caption bar (bottom edge y=1680) enters the bottom safezone band", r.stderr)
-        # the default is recorded, not moved: a bar ending at 1240 clears the band
-        self.assertNotIn("WARN", self.run_cut("o-dry", "--dry-run", "--caption-y", "1240").stderr)
+        self.assertNotIn("WARN", r.stderr)
+        # Moving the bar back into the bottom 35% UI band still warns.
+        warned = self.run_cut("o-dry", "--dry-run", "--caption-y", "1680")
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertIn("WARN the caption bar (bottom edge y=1680) enters the bottom safezone band", warned.stderr)
 
     def test_hook_json_hold_and_captions_wait(self):
         text = "AA BB CC DD EE|FF GG HH II"
