@@ -49,6 +49,17 @@ class TestRenderGuard(unittest.TestCase):
         self.tl.marks = {"video": (10, 90), "audio": (10, 90)}
         self.project = rf.Project(timelines=[self.tl], current=self.tl)
 
+    def test_empty_codec_before_puts_the_format_back_and_says_so(self):
+        p = self.project
+        p.fmt = {"format": "mp4", "codec": ""}
+        p.GetRenderCodecs = lambda f: {"H.264": "H264", "H.265": "H265"}
+        with RenderGuard(p, self.tl) as g:
+            p.SetCurrentRenderFormatAndCodec("mov", "ProRes422HQ")
+        self.assertEqual(p.fmt, {"format": "mp4", "codec": "H264"})
+        self.assertEqual(g.report()["mismatched"], [])
+        self.assertEqual([w for w in g.warnings() if "codec read empty" in w and "H264" in w],
+                         g.warnings())
+
     def test_restores_format_mode_and_marks(self):
         p = self.project
         with RenderGuard(p, self.tl) as g:

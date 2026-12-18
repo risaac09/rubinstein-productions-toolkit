@@ -106,7 +106,17 @@ class RenderGuard:
     def _restore(self):
         b, p = self.before, self.project
         fmt = b["format/codec"]
-        if fmt.get("format") and fmt["format"] != "unknown":
+        if fmt.get("format") and fmt["format"] != "unknown" and not fmt.get("codec"):
+            # Resolve can read a format with codec '' (seen 2026-12-10 and 12-18
+            # on a just-opened project); '' cannot be set, so only the format goes back.
+            first = next(iter((_call(p, "GetRenderCodecs", fmt["format"]) or {}).values()), None)
+            self._put("format", fmt["format"],
+                      lambda: (_call(p, "GetCurrentRenderFormatAndCodec") or {}).get("format"),
+                      lambda: _call(p, "SetCurrentRenderFormatAndCodec", fmt["format"], first))
+            self.problems.append(f"the Deliver page's codec read empty before, so the format "
+                                 f"{fmt['format']} went back with the codec {first}; check the "
+                                 "codec there")
+        elif fmt.get("format") and fmt["format"] != "unknown":
             self._put("format/codec", fmt, lambda: _call(p, "GetCurrentRenderFormatAndCodec") or {},
                       lambda: _call(p, "SetCurrentRenderFormatAndCodec", fmt["format"],
                                     fmt.get("codec")))

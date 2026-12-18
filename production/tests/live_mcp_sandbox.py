@@ -503,6 +503,9 @@ def main():
             made_folder = r.get("made_folder")
             check(not err and job_id and r["readback_problems"] == [], "render queued and read back")
             restore = [w for w in r.get("warnings", []) if "back to" in w or "stays" in w]
+            if not (before["format"] or {}).get("codec"):  # unreadable before: the guard says so
+                restore = [w for w in restore if "codec read empty" not in w
+                           and "had no format set before" not in w]
             check(not restore, "Deliver format and render mode put back without warnings")
         if "import_timeline" in todo:
             tl_name = f"MCP live {stamp} fcpxml [auto]"
@@ -631,7 +634,14 @@ def main():
     check(not changed, "every pre-existing clip's properties are unchanged" +
           (f" (changed: {changed})" if changed else ""))
     check(after["jobs"] == before["jobs"], "the render queue is as it was")
-    check(after["format"] == before["format"], "the Deliver format and codec are as they were")
+    was = before["format"] or {}
+    if was.get("codec"):
+        check(after["format"] == before["format"], "the Deliver format and codec are as they were")
+    elif was.get("format") not in (None, "", "unknown"):
+        check((after["format"] or {}).get("format") == was["format"],
+              "the Deliver format is as it was (its codec read empty before, so cannot be compared)")
+    else:
+        print(f"  skip  the Deliver format read {was!r} before, so nothing can be compared")
     check(ui1 == ui0, "the page and current timeline are as they were")
 
     passed, skipped = sorted(c.real_ok & writes), sorted(writes - c.real_ok)
