@@ -904,7 +904,7 @@ def finish(src, dst, size, fps, frames, over, sounds, hw, cuts=()):
             graph.append(f"[{n + j}:a]{fmt},adelay={ms}:all=1[s{j}]")
         mix = "".join(f"[s{j}]" for j in range(len(sounds)))
         graph.append(f"[a0]{mix}amix=inputs={len(sounds) + 1}:normalize=0:duration=first,"
-                     f"alimiter=limit=0.80,aresample=48000[aout]")
+                     f"alimiter=limit=0.80:level=disabled,aresample=48000[aout]")  # no auto-level: it gains back to 0 dB
         audio = ["-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"]
     if layers:
         video = ["-map", v] + encoder(hw)

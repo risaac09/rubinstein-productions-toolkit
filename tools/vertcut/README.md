@@ -164,6 +164,7 @@ because `deliver_check` fails a burn-in file with a caption file beside it.
 | `--text-color` / `--bar-color` | `#FFFFFF` / `#000000` | `#RRGGBB`, over the style file. |
 | `--bar-opacity` | `0.88` | Opacity of the bar behind each cue. |
 | `--lufs` / `--tp` / `--lra` | `-16` / `-1.5` / `11` | Loudness target, true-peak ceiling and range. `-14` suits YouTube and short-form feeds. |
+| `--two-pass` | off | Measure each clip first, then normalise with linear `loudnorm` (no gain riding; one extra audio read per clip). Off, the single dynamic pass is used as before. A silent clip falls back to the single pass with a `WARN`. |
 | `--crf` / `--preset` | `20` / `veryfast` | x264 quality and speed. `--preset slow` is smaller at the same quality. |
 | `--font FILE` | Arial Bold | Caption font file, over the style file. |
 | `--gap` | `0.6` | Seconds of silence between words that breaks a cue. |
