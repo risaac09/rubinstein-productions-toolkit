@@ -182,16 +182,17 @@ def check(folder, titles, review_log=None, stubs=None):
     # its sha is checked like a video's. Only a listed file that is truly absent is gone.
     gone, differs = [], []
     for n in sorted(n for n in sums if n not in names and n not in bases):
-        rel = next((o for o in other if o == n or os.path.basename(o) == n), None)
-        path = rel and os.path.join(folder, rel)
-        if not path or not os.path.isfile(path):
+        # the listed path itself when it is there; else every file of that name one folder down, all of which must match
+        found = [o for o in other if o == n] or [o for o in other if os.path.basename(o) == n]
+        found = [o for o in found if os.path.isfile(os.path.join(folder, o))]
+        if not found:
             gone.append(n)
             continue
         try:
-            ok = mf.sha256(path) == sums[n]
+            ok = all(mf.sha256(os.path.join(folder, o)) == sums[n] for o in found)
         except OSError as e:
-            raise ReleaseError(f"cannot read {path}: {e.strerror}")
-        other = [o for o in other if o != rel]  # checked now, so not reported as unchecked
+            raise ReleaseError(f"cannot read {n}: {e.strerror}")
+        other = [o for o in other if o not in found]  # checked now, so not reported as unchecked
         if not ok:
             differs.append(n)
     states = {s for r in rows for s, _ in r["cells"].values()}

@@ -150,6 +150,13 @@ class TestReleaseCheck(Case):
         self.assertEqual(out[2], "BLOCKED")
         self.assertIn(f"{srt}: does not match SHA256SUMS", rc.format_table(*out))
 
+    def test_a_good_copy_in_a_subfolder_does_not_cover_a_changed_listed_file(self):
+        body = b"cues"
+        srt = self.list_sidecar(body=b"changed", listed=body)
+        (self.up / "0").mkdir()          # sorts ahead of the top-level file
+        (self.up / "0" / srt).write_bytes(body)
+        self.assertEqual(self.run_check()[2], "BLOCKED")
+
     def test_listed_sidecar_one_folder_down_is_found(self):
         sub = self.up / "linkedin_9x16"
         sub.mkdir()
