@@ -49,6 +49,24 @@ class TestFlags(unittest.TestCase):
         self.assertEqual(self.v.loudnorm_filter(-14, -1.0, 9), "loudnorm=I=-14:TP=-1:LRA=9")
         self.assertEqual(self.v.video_codec_args(18, "slow")[-2:], ["-preset", "slow"])
 
+    def test_two_pass_filter_is_linear_with_the_measured_values(self):
+        from unittest import mock
+        measured = ('[Parsed_loudnorm_0 @ 0x0]\n{"input_i": "-23.50", "input_tp": "-4.10", "input_lra": "3.20", '
+                    '"input_thresh": "-33.90", "target_offset": "0.30"}')
+        with mock.patch.object(self.v.subprocess, "run", return_value=mock.Mock(returncode=0, stderr=measured)) as run:
+            f = self.v.two_pass_filter("/x/src.mov", 1.0, 5.0, -16, -1.5, 11, 48000, "1")
+        self.assertEqual(run.call_args[0][0][4:8], ["-ss", "1.000", "-to", "5.000"])   # the clip's span, not the file
+        self.assertEqual(f, "loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-23.50:measured_TP=-4.10:measured_LRA=3.20"
+                            ":measured_thresh=-33.90:offset=0.30:linear=true:print_format=json,aresample=48000")
+
+    def test_two_pass_on_a_silent_span_falls_back_to_single_pass(self):
+        from unittest import mock
+        silent = '{"input_i": "-inf", "input_tp": "-inf", "input_lra": "0.00", "input_thresh": "-70.00", "target_offset": "inf"}'
+        with mock.patch.object(self.v.subprocess, "run", return_value=mock.Mock(returncode=0, stderr=silent)), \
+                mock.patch.object(self.v.sys, "stderr") as err:
+            self.assertEqual(self.v.two_pass_filter("/x/src.mov", 0, 2, -16, -1.5, 11), self.v.loudnorm_filter())
+        self.assertIn("WARN", err.write.call_args[0][0])
+
     def test_out_of_range_targets_are_refused(self):
         for args in ((5, -1.5, 11), (-40, -1.5, 11), (-16, 1.0, 11), (-16, -12.0, 11), (-16, -1.5, 0.5),
                      (-16, -1.5, 40)):
