@@ -96,7 +96,7 @@ class TestVertcutE2E(unittest.TestCase):
         if approve:
             reviewlog.append(proj, "P-0001", "gate", "desktop", choice="approve", review_copy=copy)
         else:
-            reviewlog.append(proj, "P-0001", "gate", "desktop", choice="none", reason="not yet")
+            reviewlog.append(proj, "P-0001", "gate", "desktop", choice="none", reason="not yet", review_copy=copy)
         return os.path.join(proj, "review", "events.jsonl")
 
     def test_planted_faults_then_clean_run(self):

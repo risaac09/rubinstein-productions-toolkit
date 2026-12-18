@@ -4,6 +4,7 @@ taste-profile reads. The key (an absheet DIR.key/key.json, a mixbuild
 sealed/key.json, or the folder that has one) decodes the letter into the options
 and sets `stimulus` to the sha256 of the sheet or packet; a question no tool
 sealed gives its letters with --option instead. Append-only; refuses a
+gate answer that names neither --review-copy nor --key, a
 log inside any git working tree, an unknown letter or step, a project id that is
 not like P-0001, and a --repeat-of that names no line. A question outside the
 vocabulary is logged with a warning. Exit 2 on a refusal. Touches neither Resolve

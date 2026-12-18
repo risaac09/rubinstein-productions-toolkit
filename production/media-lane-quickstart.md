@@ -322,6 +322,8 @@ The `approval` row WARNs until the log holds a `gate` `approve` or `go` line tha
 $PY resolve_workflow.py review-log --dir "$W" --project P-0001 --step gate --device desktop --choice approve --review-copy "$F" --reason "<their words>"
 ```
 
+A hold on the release is logged the same way, with `--choice hold --review-copy "$F"`. `review-log` refuses a `gate` answer that names neither `--review-copy` nor `--key`, because a hold that names no file withdraws nothing.
+
 ### Open rulings, and the default until one lands
 
 - **Caption bar position.** vertcut puts the bar's bottom edge at y=1680, inside the bottom UI band, and prints a WARN. Default: leave it and accept the WARN; do not move it clip by clip. `--caption-y` is there when a ruling comes.

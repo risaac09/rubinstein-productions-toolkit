@@ -282,6 +282,22 @@ class TestReviewCopy(Case):
                              review_copy=str(self.copy))
         self.assertEqual(self.row()["status"], "WARN")
 
+    def test_gate_answer_naming_nothing_is_refused_and_writes_nothing(self):
+        proj = str(self.d / "proj")
+        reviewlog.append(proj, "P-0001", "gate", "desktop", "approve", review_copy=str(self.copy))
+        before = self.log.read_bytes()
+        for choice in ("hold", "none", "approve", "go"):
+            with self.assertRaises(reviewlog.Refused):
+                reviewlog.append(proj, "P-0001", "gate", "desktop", choice, reason="stop")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["review-log", "--dir", proj, "--project", "P-0001", "--step", "gate",
+                             "--device", "desktop", "--choice", "hold"])
+        self.assertEqual(code, 2)
+        self.assertIn("--review-copy", err.getvalue())
+        self.assertEqual(self.log.read_bytes(), before)
+        reviewlog.append(proj, "P-0001", "look", "desktop", "hold")  # other steps keep their bare answers
+
     def test_cli_flag_logs_the_copy(self):
         code = cli.main(["review-log", "--dir", str(self.d / "proj"), "--project", "P-0001", "--step", "gate",
                          "--device", "desktop", "--choice", "approve", "--review-copy", str(self.copy)])

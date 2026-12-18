@@ -140,6 +140,10 @@ def append(project_dir, project, step, device, choice=None, reason=None, key=Non
         raise Refused(f"review copy {review_copy} is not a file")
     if key is not None and inline_options:
         raise Refused("give a key or inline options, not both")
+    if step == "gate" and choice is not None and not review_copy and key is None:
+        # release-check matches a hold to a file by its review copy; a bare one would withdraw nothing
+        raise Refused(f"a gate {choice} must say what it is about: --review-copy FILE (the release gate) or "
+                      "--key DIR (a gate packet). Without one it withdraws and approves nothing; nothing was written")
     options, stimulus, key_noise = (inline_options or {}, None, None) if key is None else load_key(key)
     if choice is not None:
         ok = choice in options or choice in NON_LABEL or (not options and choice in RATINGS)
