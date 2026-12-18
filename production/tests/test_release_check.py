@@ -125,6 +125,49 @@ class TestReleaseCheck(Case):
         self.assertEqual(self.cell(NAMES[0], "sha")[0], "PASS")
         self.assertEqual(self.cell(NAMES[1], "sha")[0], "PASS")
 
+    def list_sidecar(self, body=b"1\n00:00:00,000 --> 00:00:01,000\nhi\n", listed=None):
+        srt = NAMES[0][:-4] + ".srt"
+        (self.up / srt).write_bytes(body)
+        with open(self.up / "SHA256SUMS", "a") as f:
+            f.write(f"{sha(body if listed is None else listed)}  {srt}\n")
+        return srt
+
+    def test_listed_sidecar_in_the_folder_is_not_an_orphan(self):
+        srt = self.list_sidecar()
+        rows, orphans, verdict, other = self.run_check()
+        self.assertEqual((orphans, verdict, other), ([], "READY", []))
+        self.assertNotIn(srt, rc.format_table(rows, orphans, verdict, other))
+
+    def test_listed_sidecar_that_is_missing_still_blocks(self):
+        srt = self.list_sidecar()
+        (self.up / srt).unlink()
+        _, orphans, verdict, _ = self.run_check()
+        self.assertEqual((orphans, verdict), ([f"{srt} (SHA256SUMS)"], "BLOCKED"))
+
+    def test_listed_sidecar_with_changed_bytes_blocks(self):
+        srt = self.list_sidecar(listed=b"other bytes")
+        out = self.run_check()
+        self.assertEqual(out[2], "BLOCKED")
+        self.assertIn(f"{srt}: does not match SHA256SUMS", rc.format_table(*out))
+
+    def test_a_good_copy_in_a_subfolder_does_not_cover_a_changed_listed_file(self):
+        body = b"cues"
+        srt = self.list_sidecar(body=b"changed", listed=body)
+        (self.up / "0").mkdir()          # sorts ahead of the top-level file
+        (self.up / "0" / srt).write_bytes(body)
+        self.assertEqual(self.run_check()[2], "BLOCKED")
+
+    def test_listed_sidecar_one_folder_down_is_found(self):
+        sub = self.up / "linkedin_9x16"
+        sub.mkdir()
+        for n in NAMES:
+            (self.up / n).rename(sub / n)
+        body = b"cues"
+        (sub / "a.srt").write_bytes(body)
+        (self.up / "SHA256SUMS").write_text("".join(f"{sha(b)}  linkedin_9x16/{n}\n" for n, b in self.data.items())
+                                            + f"{sha(body)}  linkedin_9x16/a.srt\n")
+        self.assertEqual(self.run_check()[1:3], ([], "READY"))
+
     def test_other_files_are_listed_not_checked(self):
         (self.up / "extra.srt").write_text("x")
         self.assertIn("extra.srt: not checked", rc.format_table(*self.run_check()))

@@ -282,6 +282,35 @@ class TestReviewCopy(Case):
                              review_copy=str(self.copy))
         self.assertEqual(self.row()["status"], "WARN")
 
+    def test_gate_answer_naming_nothing_is_refused_and_writes_nothing(self):
+        proj = str(self.d / "proj")
+        reviewlog.append(proj, "P-0001", "gate", "desktop", "approve", review_copy=str(self.copy))
+        before = self.log.read_bytes()
+        for choice in ("hold", "none", "approve", "go"):
+            with self.assertRaises(reviewlog.Refused):
+                reviewlog.append(proj, "P-0001", "gate", "desktop", choice, reason="stop")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["review-log", "--dir", proj, "--project", "P-0001", "--step", "gate",
+                             "--device", "desktop", "--choice", "hold"])
+        self.assertEqual(code, 2)
+        self.assertIn("--review-copy", err.getvalue())
+        self.assertEqual(self.log.read_bytes(), before)
+        reviewlog.append(proj, "P-0001", "look", "desktop", "hold")  # other steps keep their bare answers
+
+    def test_packet_hold_warns_that_no_release_is_withdrawn(self):
+        said = []
+        reviewlog.append(str(self.d / "proj"), "P-0001", "gate", "desktop", "hold", warn=said.append,
+                         inline_options=None, key=self.packet_key())
+        self.assertIn("withdraws no release approval", said[0])
+
+    def packet_key(self):
+        sealed = self.d / "packet" / "sealed"
+        sealed.mkdir(parents=True)
+        (sealed.parent / "packet.json").write_text("{}")
+        (sealed / "key.json").write_text(json.dumps({"labels": {"A": {"source": "a.mp4"}}}))
+        return str(sealed.parent)
+
     def test_cli_flag_logs_the_copy(self):
         code = cli.main(["review-log", "--dir", str(self.d / "proj"), "--project", "P-0001", "--step", "gate",
                          "--device", "desktop", "--choice", "approve", "--review-copy", str(self.copy)])

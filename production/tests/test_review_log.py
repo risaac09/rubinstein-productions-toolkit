@@ -200,7 +200,7 @@ class SlugPathTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "RP_PIPELINE_CONFIG")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = cli.main(["review-log", "--slug", "shoot-one", "--project", "P-0001", "--step", "gate",
+            code = cli.main(["review-log", "--slug", "shoot-one", "--project", "P-0001", "--step", "edit",
                              "--device", "desktop", "--choice", "go"])
         self.assertEqual(code, 0)
         log = os.path.join(work, "shoot-one", "review", "events.jsonl")

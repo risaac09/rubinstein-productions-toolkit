@@ -35,7 +35,7 @@ def add_arguments(p):
                    help="Also write a release-ledger row stub (one JSON line, keyed to the house "
                    "file name) to PATH, replacing any file there (one row per file); refused inside any git tree")
     p.add_argument("--review-log", metavar="PATH",
-                   help="Also check the review log (review/events.jsonl): an approve or go line "
+                   help="Also check the review log (review/events.jsonl): a gate approve or go line "
                    "must name this file's stem with a review copy and its sha256. WARN only, "
                    "never changes the exit code; with --ledger-row it fills the approval field")
     p.add_argument("--json", action="store_true", help="Print the result as JSON")
