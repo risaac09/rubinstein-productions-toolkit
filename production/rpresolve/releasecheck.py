@@ -59,6 +59,9 @@ def read_titles(path):
     return [(r[0].strip(), r[1].strip() if len(r) > 1 else "") for r in rows]
 
 
+DIFFERS = " (SHA256SUMS, sha differs)"  # a listed non-video file whose bytes changed
+
+
 def read_stubs(path):
     """{file name: last stub read} from a JSONL file or a folder of them (name order)."""
     out = {}
@@ -175,10 +178,26 @@ def check(folder, titles, review_log=None, stubs=None):
         rows.append({"file": name, "cells": cells})
     bases = {os.path.basename(n) for n in names}
     orphans = sorted(n for n in by_file if n not in bases)
-    gone = sorted(n for n in sums if n not in names and n not in bases)
+    # A listed file that is not a video (a caption sidecar) is in the folder when _videos saw it:
+    # its sha is checked like a video's. Only a listed file that is truly absent is gone.
+    gone, differs = [], []
+    for n in sorted(n for n in sums if n not in names and n not in bases):
+        rel = next((o for o in other if o == n or os.path.basename(o) == n), None)
+        path = rel and os.path.join(folder, rel)
+        if not path or not os.path.isfile(path):
+            gone.append(n)
+            continue
+        try:
+            ok = mf.sha256(path) == sums[n]
+        except OSError as e:
+            raise ReleaseError(f"cannot read {path}: {e.strerror}")
+        other = [o for o in other if o != rel]  # checked now, so not reported as unchecked
+        if not ok:
+            differs.append(n)
     states = {s for r in rows for s, _ in r["cells"].values()}
-    verdict = "READY" if rows and not orphans and not gone and not states & {"FAIL", "BLOCK"} else "BLOCKED"
-    return rows, orphans + [f"{n} (SHA256SUMS)" for n in gone], verdict, other
+    verdict = ("READY" if rows and not orphans and not gone and not differs
+               and not states & {"FAIL", "BLOCK"} else "BLOCKED")
+    return rows, orphans + [f"{n} (SHA256SUMS)" for n in gone] + [n + DIFFERS for n in differs], verdict, other
 
 
 def format_table(rows, orphans, verdict, other=()):
@@ -190,7 +209,8 @@ def format_table(rows, orphans, verdict, other=()):
         lines.append(f"| {r['file']} | " + " | ".join(c[k][0] for k in COLUMNS)
                      + f" | {'BLOCKED' if bad else 'READY'} |")
         notes += [f"{r['file']}: {k}: {c[k][1]}" for k in COLUMNS if c[k][0] in ("FAIL", "BLOCK") and c[k][1]]
-    notes += [f"{n}: listed but not in the folder (orphan)" for n in orphans]
+    notes += [f"{n}: listed but not in the folder (orphan)" for n in orphans if not n.endswith(DIFFERS)]
+    notes += [f"{n[:-len(DIFFERS)]}: does not match SHA256SUMS" for n in orphans if n.endswith(DIFFERS)]
     notes += [f"{n}: not checked (not an mp4 or mov)" for n in other]
     if not rows:
         notes.append("no mp4 or mov files in the folder")
