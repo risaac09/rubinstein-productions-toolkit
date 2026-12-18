@@ -367,7 +367,7 @@ class TestConfig(unittest.TestCase):
                              ["integrated_lufs"], -13.0)
             # keys other than the delivery ones keep their rule: a named file replaces the
             # defaults for them, and this overlay names none
-            self.assertEqual(cfg["default_framerate"], "23.976")
+            self.assertEqual(cfg["default_framerate"], "25")
         self.assertEqual(deliver.destination(alone, "linkedin_16x9")["loudness"]
                          ["integrated_lufs"], -18.0)
         self.assertEqual(alone["default_framerate"], "25")

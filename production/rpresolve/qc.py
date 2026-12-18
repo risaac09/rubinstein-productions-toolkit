@@ -702,7 +702,7 @@ def _social_fps(streams, dest, th):
     fps = float(r)
     bad = fps < th["social_min_fps"] - th["social_fps_tol"]
     return _srow("social_fps", WARN if bad else PASS, f"{dc.fmt_rate(r)} fps", expected,
-                 "Instagram states a 30 fps minimum; capture stays 23.976, conform only if a post is rejected")
+                 "Instagram states a 30 fps minimum; capture stays at the house rate, conform only if a post is rejected")
 
 
 def _sha256_row(path, want):
