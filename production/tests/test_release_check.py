@@ -168,6 +168,34 @@ class TestReleaseCheck(Case):
                                             + f"{sha(body)}  linkedin_9x16/a.srt\n")
         self.assertEqual(self.run_check()[1:3], ([], "READY"))
 
+    def test_a_name_listed_twice_blocks_and_is_named(self):
+        with open(self.up / "SHA256SUMS", "a") as f:
+            f.write(f"{sha(b'later line')}  {NAMES[0]}\n")
+        out = self.run_check()
+        self.assertEqual(out[2], "BLOCKED")
+        self.assertIn(f"{NAMES[0]}: listed twice in SHA256SUMS", rc.format_table(*out))
+        self.sums()
+        with open(self.up / "SHA256SUMS", "a") as f:   # the same sha twice, one with ./, is still two lines
+            f.write(f"{sha(self.data[NAMES[0]])}  ./{NAMES[0]}\n")
+        self.assertEqual(self.run_check()[2], "BLOCKED")
+
+    def test_a_subfolder_video_with_its_own_line_does_not_cover_a_missing_bare_name(self):
+        sub = self.up / "yt"
+        sub.mkdir()
+        (self.up / NAMES[0]).unlink()                      # listed by bare name, now gone
+        (sub / NAMES[0]).write_bytes(b"other bytes")       # same name one folder down, with its own line
+        with open(self.up / "SHA256SUMS", "a") as f:
+            f.write(f"{sha(b'other bytes')}  yt/{NAMES[0]}\n")
+        _, orphans, verdict, _ = self.run_check()
+        self.assertEqual((orphans, verdict), ([f"{NAMES[0]} (SHA256SUMS)"], "BLOCKED"))
+
+    def test_a_bare_name_still_covers_a_subfolder_video_with_no_line_of_its_own(self):
+        sub = self.up / "linkedin_9x16"
+        sub.mkdir()
+        for n in NAMES:
+            (self.up / n).rename(sub / n)                  # SHA256SUMS keeps the bare names
+        self.assertEqual(self.run_check()[1:3], ([], "READY"))
+
     def test_other_files_are_listed_not_checked(self):
         (self.up / "extra.srt").write_text("x")
         self.assertIn("extra.srt: not checked", rc.format_table(*self.run_check()))
