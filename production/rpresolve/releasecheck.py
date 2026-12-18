@@ -6,7 +6,7 @@ layout <folder>/<destination key>/<files>; SHA256SUMS is the only other file rea
   sha       the file matches its SHA256SUMS line (manifest.sha256)
   name      the house rule (deliver.parse_name)
   stub      a ledger stub (deliver-check --ledger-row) says pass for this sha256
-  approval  an approve or go line in the review log names it
+  approval  a gate approve or go line in the review log names it
             (delivercheck.find_approval); SKIP without a log
   title     60 characters or fewer, unique, no [UPPER CASE] placeholder, and
             a row for the file in the titles TSV (file<TAB>title)
@@ -127,7 +127,7 @@ def check(folder, titles, review_log=None, stubs=None):
     if review_log:
         from rpresolve import tastedistill
         try:
-            events = tastedistill.read_events(review_log)[0]
+            events = dc.gate_events(tastedistill.read_events(review_log)[0])
         except OSError as e:
             raise ReleaseError(f"cannot read {review_log}: {e.strerror}")
     by_file = {}

@@ -18,7 +18,7 @@ def add_arguments(p):
     p.add_argument("--titles", required=True, metavar="TSV",
                    help="file<TAB>title per line (a 'file' header line is skipped)")
     p.add_argument("--review-log", metavar="PATH",
-                   help="review/events.jsonl: an approve or go line must name each file")
+                   help="review/events.jsonl: a gate approve or go line must name each file")
     p.add_argument("--stubs", metavar="PATH",
                    help="Ledger stubs from deliver-check --ledger-row: a JSONL file or a folder of them")
     p.add_argument("--out", metavar="PATH", help="Write the table here (refused inside any git tree) "
