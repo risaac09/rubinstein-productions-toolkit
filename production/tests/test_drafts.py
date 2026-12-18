@@ -953,7 +953,7 @@ class TestNewDraws(unittest.TestCase):
             drafts.finish("/tmp/in.mp4", "/tmp/out.mp4", (1280, 720), 24, 48,
                           [], [{"path": "/tmp/whoosh.wav", "frame": 12}], False)
         fc_idx = seen["cmd"].index("-filter_complex") + 1
-        self.assertIn("alimiter=limit=0.80,aresample=48000[aout]", seen["cmd"][fc_idx])
+        self.assertIn("alimiter=limit=0.80:level=disabled,aresample=48000[aout]", seen["cmd"][fc_idx])
 
     def test_retime_is_a_setpts_before_the_scale(self):
         vf, missing = self.vf([{"effect": "retime", "params": {"speed": 0.5}}])

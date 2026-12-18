@@ -73,6 +73,25 @@ def loudnorm_filter(lufs=DEFAULT_LUFS, tp=DEFAULT_TP, lra=DEFAULT_LRA):
     return "loudnorm=I=%g:TP=%g:LRA=%g" % (lufs, tp, lra)
 
 
+def two_pass_filter(src, start, end, lufs, tp, lra, sample_rate=48000, clip_id=None):
+    """--two-pass: measure src[start:end] with loudnorm, then return the linear second-pass
+    filter (delivercheck's, as deliver-fix-loudness uses), resampled back from loudnorm's 192 kHz.
+    A silent span cannot be measured: WARN and return the single-pass filter."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-ss", "%.3f" % start, "-to", "%.3f" % end,
+                        "-i", src, "-map", "0:a:0", "-af", delivercheck.loudnorm_filter(lufs, tp, lra),
+                        "-f", "null", "-"], capture_output=True, text=True)
+    if r.returncode != 0:
+        die("clip %s: loudnorm measuring pass failed: %s" % (clip_id, r.stderr.strip()[-300:]))
+    try:
+        m = delivercheck._loudnorm_json(r.stderr)
+        if not all(math.isfinite(float(m[k])) for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")):
+            raise ValueError("silent")
+    except (delivercheck.CheckError, KeyError, TypeError, ValueError):
+        sys.stderr.write("vertcut: WARN clip %s: no loudness measurement (silent span?); single-pass loudnorm\n" % clip_id)
+        return loudnorm_filter(lufs, tp, lra)
+    return "%s,aresample=%d" % (delivercheck.loudnorm_filter(lufs, tp, lra, m), sample_rate)
+
+
 def load_destination(key):
     """The destination `key` from resolve-config.json (with $RPRESOLVE_CONFIG laid over it, as
     deliver_check reads it), which names the file's aspect, audio and loudness."""
@@ -859,6 +878,9 @@ def main():
                          "linkedin_9x16; %g when the destination names none)" % DEFAULT_LUFS)
     ap.add_argument("--tp", type=float, default=DEFAULT_TP, help="true-peak ceiling in dBTP (default %g)" % DEFAULT_TP)
     ap.add_argument("--lra", type=float, default=DEFAULT_LRA, help="loudness range target (default %g)" % DEFAULT_LRA)
+    ap.add_argument("--two-pass", action="store_true",
+                    help="measure each clip first, then normalise with linear loudnorm (one extra audio read per "
+                         "clip; default: single-pass dynamic loudnorm)")
     ap.add_argument("--only", help="comma-separated clip ids to render")
     ap.add_argument("--review", action="store_true",
                     help="render the --variant options of the one --only clip and write a blind, loudness-matched "
@@ -1042,6 +1064,10 @@ def main():
         if args.dry_run:
             continue
 
+        clip_af = audio_filter
+        if has_audio and args.two_pass:
+            clip_af = two_pass_filter(args.src, start, end, lufs, args.tp, args.lra,
+                                      int((dest.get("audio") or {}).get("sample_rate") or 48000), clip["id"])
         tmp = tempfile.mkdtemp(prefix="vertcut-")
         try:
             row_chain = plan_chains[clip["index"]] if args.plan else chain   # a plan gives each row its own crop
@@ -1085,7 +1111,7 @@ def main():
                       ] + video_codec_args(args.crf, args.preset) + [
                       "-pix_fmt", "yuv420p", "-r", str(out_rate(src_fps))]
                    + COLOR_TAG_ARGS + ["-movflags", "+faststart"]
-                   + (audio_codec_args(dest) + ["-af", audio_filter] if has_audio else ["-an"])
+                   + (audio_codec_args(dest) + ["-af", clip_af] if has_audio else ["-an"])
                    + [out])
 
             r = subprocess.run(cmd)
