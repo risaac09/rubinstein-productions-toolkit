@@ -31,7 +31,7 @@ Spans must run forward and not overlap.
 | `clips[].spans[].source` | the id of the source the span plays from. Optional when there is one source |
 | `overlays`, `sfx` | optional: PNGs over the edit and sounds under it, in timeline frames ([edit-methods.md](edit-methods.md#overlays-and-effect-sounds)) |
 | `clips[].spans[].reuse` | `true` allows a span to overlap an earlier span of the same clip and source |
-| `cutaways` | optional: B-roll laid on V2 over a talking clip ([Cutaways](#cutaways)) |
+| `cutaways` | optional: B-roll laid on the track above a talking clip ([Cutaways](#cutaways)) |
 
 `source_path`, `source_sha256`, `words` and `approved_text` do not appear at the top of a version 2 file; the loader refuses them. Spans play in list order, so they can run back and forth through a source. Two spans of one clip that overlap in one source are refused unless the later one says `reuse`: that is nearly always a slip. A source with no `approved_text` has no claim gate: `endcheck` still checks the end word and the clean cut, and reports the text verdict `none` (ok, and never counted as a pass).
 
@@ -52,7 +52,7 @@ A split edit (`audio_lead`, `audio_tail`) at a change of source is refused by `i
 
 ## Cutaways
 
-`cutaways` puts B-roll over a talking shot: the A-roll's spans stay on V1 and keep playing their own sound on A1, and each cutaway covers only the picture, on V2. The cutaway's own sound is not used.
+`cutaways` puts B-roll over a talking shot: the A-roll's spans stay on their track and keep playing their own sound on A1, and each cutaway covers only the picture, on the track above (V2, or V3 when window plates put the spans on V2). The cutaway's own sound is not used.
 
 | Field | Meaning |
 |---|---|
@@ -62,7 +62,7 @@ A split edit (`audio_lead`, `audio_tail`) at a change of source is refused by `i
 
 `cutlist.validate_manifest` checks them wherever a manifest is read: the manifest has one clip and an `fps`, each entry holds a whole frame, the entries are listed in timeline order, none overlaps another (one track) and none runs past the clip's last frame. A version 1 manifest may carry them too.
 
-`cutaway-plan` writes them ([below](#planning-cutaways)), the draft farm draws them ([edit-methods.md](edit-methods.md#drafts)), and `assemble_timeline`, `cut` and `interchange` name them as not built. Building them in Resolve is still to come.
+`cutaway-plan` writes them ([below](#planning-cutaways)), the draft farm draws them ([edit-methods.md](edit-methods.md#drafts)), and `assemble_timeline` builds them in Resolve: each goes on the track above the montage, picture only, from its file's `in`, at its `frame`, and is read back for source, start and length. The file is imported, colour-tagged and desqueezed like a span's source, and checked against the exclude list. The audio tracks must read the same after the append; any audio it brings is a problem, left in place for a person to delete. A build at another rate than the manifest's keeps each `frame` at its time, and refuses a cutaway that then overlaps the one before or runs past the spans. `cut` and `interchange` still name them as not built.
 
 A tool that moves the spans would leave each cutaway on other words, so `trim-apply` and `reel plan` refuse a manifest that carries `cutaways`, before any work, saying how many. Trim the manifest without cutaways, then run `cutaway-plan` again on the result. Tools that keep the spans as they are (`manifestup`, `reframe_plan`) carry the cutaways through unchanged.
 

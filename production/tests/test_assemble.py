@@ -1153,6 +1153,88 @@ class TestWindows(Base):
         self.assertIn("track 2", dry["summary"])
 
 
+class TestCutaways(Base):
+    """B-roll over the talking spans (manifest.md, Cutaways): picture only, on the track above
+    the montage, at its time, read back; the A-roll's sound and the music untouched."""
+
+    def setUp(self):
+        super().setUp()
+        self.broll = os.path.join(os.path.dirname(self.one), "broll.mov")
+        Path(self.broll).write_bytes(b"x")
+        tag = {"Input Color Space": UNTAGGED, "Data Level": "Auto"}
+        for new in (mock.patch.dict(rf.IMPORT_PROPS, {self.broll: {"FPS": "30.0", **tag}}),
+                    mock.patch.dict(self.detected, {self.broll: drow(self.broll)}),
+                    mock.patch.object(a, "_video_seconds", lambda path: 100.0)):
+            new.start()
+            self.addCleanup(new.stop)
+        # 42 frames of spans at 24 fps: 12 frames from frame 4, 6 frames from frame 30
+        self.manifest["cutaways"] = [{"path": self.broll, "in": 1.0, "out": 1.5, "frame": 4},
+                                     {"path": self.broll, "in": 3.0, "out": 3.25, "frame": 30}]
+
+    def build(self):
+        dry = self.go()
+        return self.go(dry_run=False, expect_sha=dry["plan_sha"])
+
+    def test_a_build_at_another_rate_keeps_the_time_and_refuses_an_overlap(self):
+        self.manifest["overlays"] = [{"path": "/x.png", "frame": 12, "frames": 4}]
+        self.manifest["sfx"] = [{"path": "/x.wav", "frame": 20}]
+        p = a.plan(self.manifest)
+        self.assertEqual([(c["frame"], c["frames"]) for c in p["cutaways"]], [(4, 12), (30, 6)])
+        self.assertEqual((p["overlays"][0]["frame"], p["overlays"][0]["frames"],
+                          p["sfx"][0]["frame"]), (12, 4, 20))
+        p = a.plan(self.manifest, fps=30)  # frame 4 at 24 is 1/6 s, frame 5 at 30
+        self.assertEqual([(c["frame"], c["frames"]) for c in p["cutaways"]], [(5, 15), (38, 8)])
+        self.assertEqual((p["overlays"][0]["frame"], p["overlays"][0]["frames"],
+                          p["sfx"][0]["frame"]), (15, 5, 25))
+        self.manifest["cutaways"] = [{"path": self.broll, "in": 0.0, "out": 0.52, "frame": 0},
+                                     {"path": self.broll, "in": 3.0, "out": 3.25, "frame": 12}]
+        a.plan(self.manifest)  # 12 frames then frame 12 at 24
+        with self.assertRaisesRegex(Refused, "cutaway 2 lands on frames 15 to 22 at 30 fps"):
+            a.plan(self.manifest, fps=30)  # 16 frames, then frame 15
+
+    def test_a_real_run_places_each_picture_only_tags_it_and_reads_it_back(self):
+        r = self.build()
+        self.assertEqual((r["exit_status"], r["problems"]), (0, []))
+        # 30 fps B-roll: 1.0 s is frame 30, 12 timeline frames are 15 source frames
+        self.assertEqual([(c["track"], c["start"], c["frames"], c["source_start"])
+                          for c in r["cutaways"]], [(2, 4, 12, 30), (2, 30, 6, 90)])
+        row = next(x for x in r["colour"]["sources"] if x["path"] == self.broll)
+        self.assertEqual(row["result"], "tagged")
+
+    def test_linked_audio_the_append_brings_is_a_problem_and_nothing_is_deleted(self):
+        real = rf._place
+
+        def place(tl, info):  # a Resolve whose picture-only append still brings the B-roll's sound
+            placed = real(tl, info)
+            if info["mediaPoolItem"].props.get("File Path") == self.broll:
+                tl.tracks["audio"][0].append(rf.Item("broll.mov", info["recordFrame"],
+                                                     info["recordFrame"] + 3,
+                                                     info["mediaPoolItem"], nodes=None))
+            return placed
+
+        with mock.patch.object(rf, "_place", place):
+            r = self.build()
+        self.assertEqual(r["exit_status"], 1)
+        self.assertIn("the cutaways' append changed the audio: 1 audio track(s) holding [3] "
+                      "item(s), planned 1 holding [1]", r["problems"][0])
+        self.assertEqual([c for c in rf.CALLS if c[1].startswith("Delete")], [])
+
+    def test_a_cutaway_from_the_wrong_source_frame_is_a_problem(self):
+        real = rf._place
+
+        def shift(tl, info):
+            placed = real(tl, info)
+            for it in placed:
+                if it.source == (90, 98):
+                    it.source = (91, 99)
+            return placed
+
+        with mock.patch.object(rf, "_place", shift):
+            r = self.build()
+        self.assertEqual(r["exit_status"], 1)
+        self.assertIn("cutaway 2 starts at source frame 91, planned 90 (its in point)", r["problems"])
+
+
 @needs_ffmpeg
 class TestRealHandleProbe(unittest.TestCase):
     """_video_seconds and plate_handles against a real file: a 3 s picture beside 5 s of sound."""

@@ -163,19 +163,28 @@ def plan(manifest, exclude=None, fps=None):
                   if e.get("effect") in transitions.IDS]
     not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze",),
                                        ("audio_lead", "audio_tail", "layer", "cutout"))
-    cutaways = []
+    total = sum(r["frames"] for r in spans)
+
+    def at(f):  # frames are counted at the manifest's rate; a build at another rate keeps the time
+        return cutlist.frame(int(f) / float(manifest["fps"]), fps)
+
+    cutaways, end = [], 0
     for i, c in enumerate(manifest.get("cutaways") or []):
-        n = cutlist.frame(c["out"], fps) - cutlist.frame(c["in"], fps)
+        f, n = at(c["frame"]), cutlist.frames(c, fps)
         if n < 1:
             raise Refused(f"cutaway {i + 1} is shorter than a frame")
+        if f < end or f + n > total:
+            raise Refused(f"cutaway {i + 1} lands on frames {f} to {f + n - 1} at {fps:g} fps, which "
+                          f"overlaps the cutaway before it or runs past the {total} frames; pass "
+                          f"fps {manifest['fps']:g} to build at the manifest's rate")
         cutaways.append({"index": i + 1, "path": c["path"], "in": float(c["in"]),
-                         "frames": n, "frame": int(c["frame"])})
-    cutaways.sort(key=lambda r: (r["frame"], r["index"]))
-    overlays = [{"index": i + 1, "path": o["path"], "frame": int(o["frame"]),
-                 "frames": int(o["frames"])}
+                         "frames": n, "frame": f})
+        end = f + n
+    overlays = [{"index": i + 1, "path": o["path"], "frame": at(o["frame"]),
+                 "frames": max(1, at(int(o["frame"]) + int(o["frames"])) - at(o["frame"]))}
                 for i, o in enumerate(manifest.get("overlays") or [])]
     overlays.sort(key=lambda r: (r["frame"], r["index"]))
-    sfx = [{"index": i + 1, "path": s["path"], "frame": int(s["frame"])}
+    sfx = [{"index": i + 1, "path": s["path"], "frame": at(s["frame"])}
            for i, s in enumerate(manifest.get("sfx") or [])]
     sfx.sort(key=lambda r: (r["frame"], r["index"]))
     if ex:
@@ -186,7 +195,8 @@ def plan(manifest, exclude=None, fps=None):
         if extra_hits:
             raise Refused("excluded take(s) in the manifest: " + "; ".join(extra_hits))
     try:
-        wide = {p: rpsqueeze.answer(p) for p in sorted(set(paths.values()))}
+        wide = {p: rpsqueeze.answer(p)
+                for p in sorted(set(paths.values()) | {c["path"] for c in cutaways})}
     except rpsqueeze.SqueezeError as e:
         raise Refused(str(e))
     # Every anamorphic source; `set` is whether this tool writes its pixel aspect ratio: from a
@@ -198,7 +208,7 @@ def plan(manifest, exclude=None, fps=None):
     squeeze = [{"path": p, "factor": f, "where": where,
                 "set": f > 1 and where in ("record", "no lens")}
                for p, (f, where) in wide.items() if f and f != 1]
-    for row in spans:
+    for row in spans + cutaways:
         f = wide[row["path"]][0]
         if f and f < 1:
             row["zoom_x"] = f
@@ -239,7 +249,7 @@ def plan(manifest, exclude=None, fps=None):
                 or fade > spans[-1]["frames"] / fps / 2):
             raise Refused("camera_sound_fade_s is a number above 0 and at most 5 seconds, and at "
                           "most half the last shot")
-    return {"fps": fps, "spans": spans, "frames": sum(r["frames"] for r in spans),
+    return {"fps": fps, "spans": spans, "frames": total,
             "black_frames": _black_frames(manifest, fps),
             "music": {"path": music["path"], "in": float(music.get("in") or 0)} if music else None,
             "track": 2 if any(r.get("plate") for r in spans) else 1,
@@ -331,7 +341,7 @@ def colour_plan(project, root, p):
     another bin) or 'none' (nothing to write; the note says why)."""
     science = str(project.GetSetting("colorScienceMode") or "")
     managed = science.startswith("davinciYRGBColorManaged")
-    paths = list(dict.fromkeys(r["path"] for r in p["spans"]))
+    paths = list(dict.fromkeys(r["path"] for r in p["spans"] + p["cutaways"]))
     notes, err = [], ""
     try:
         rows, _ = rpdetect.detect_paths(paths)
@@ -1448,9 +1458,18 @@ def _ensure_track(tl, kind, target, problems, label):
     return int(tl.GetTrackCount(kind) or 0) >= target
 
 
+def _sound(tl):
+    """Each audio track's items as (start, length, name), A1 first."""
+    return [[(it.GetStart(), it.GetDuration(), it.GetName())
+             for it in tl.GetItemListInTrack("audio", t) or []]
+            for t in range(1, int(tl.GetTrackCount("audio") or 0) + 1)]
+
+
 def _cutaways(tl, media_pool, have, p, tl_fps, width, height, problems):
     """Place B-roll cutaways on the video track directly above the montage (V2, or V3 with plates),
-    picture only, read back by count, record frame and duration."""
+    picture only, read back by count, record frame, duration, source frame and clip. The audio
+    tracks must read the same after the append; an item it brought (linked audio) is a problem and
+    stays, since the write guard allows no delete here (tests/test_mcp_writes.py)."""
     cut_track = p["track"] + 1
     if not _ensure_track(tl, "video", cut_track, problems, "cutaways"):
         return []
@@ -1463,17 +1482,33 @@ def _cutaways(tl, media_pool, have, p, tl_fps, width, height, problems):
         en = st + int(math.ceil(c["frames"] * sf / tl_fps - 1e-6))
         infos.append({"mediaPoolItem": clip, "startFrame": st, "endFrame": en,
                       "mediaType": 1, "trackIndex": cut_track, "recordFrame": first + c["frame"]})
+    before = _sound(tl)
     media_pool.AppendToTimeline(infos)
+    after = _sound(tl)
+    if after != before:
+        problems.append(f"the cutaways' append changed the audio: {len(after)} audio track(s) "
+                        f"holding {[len(x) for x in after]} item(s), planned {len(before)} holding "
+                        f"{[len(x) for x in before]}. A cutaway's sound is never used: delete "
+                        "the items it brought, and any track they made, by hand")
     got = tl.GetItemListInTrack("video", cut_track) or []
     if len(got) != len(infos):
         problems.append(f"V{cut_track} holds {len(got)} cutaway(s), the plan {len(infos)}")
     rows = []
-    for c, it in zip(p["cutaways"], got):
+    for c, it, info in zip(p["cutaways"], got, infos):
         row = {"index": c["index"], "track": cut_track, "name": it.GetName(),
-               "start": it.GetStart() - first, "frames": it.GetDuration()}
+               "start": it.GetStart() - first, "frames": it.GetDuration(),
+               "source_start": api._safe_call(it, "GetSourceStartFrame")}
         if (row["start"], row["frames"]) != (c["frame"], c["frames"]):
             problems.append(f"cutaway {c['index']} sits at frame {row['start']} for {row['frames']} "
                             f"frames, planned {c['frame']} for {c['frames']}")
+        if row["source_start"] not in (None, info["startFrame"]):
+            problems.append(f"cutaway {c['index']} starts at source frame {row['source_start']}, "
+                            f"planned {info['startFrame']} (its in point)")
+        clip_of = api._safe_call(it, "GetMediaPoolItem")
+        if clip_of is not None and api._safe_call(clip_of, "GetUniqueId") != \
+                api._safe_call(info["mediaPoolItem"], "GetUniqueId"):
+            problems.append(f"cutaway {c['index']} is {it.GetName()}, not {os.path.basename(c['path'])}")
+        row.update(_zoom(it, None, c.get("zoom_x"), problems, f"cutaway {c['index']}"))
         row.update(_fill(it, have[c["path"]], p, c["path"], width, height, problems,
                          f"cutaway {c['index']}"))
         rows.append(row)
