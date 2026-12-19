@@ -43,11 +43,11 @@ It is the foundation under the measurement framework, not a client document. The
 **Theoretical anchors.**
 
 - Standard validity theory (construct, content, ecological), implicitly underwriting all institutional metrics
-- Results-Based Accountability ("How much? How well? Is anyone better off?"), operational backbone of the CPU-HEZ engagement
-- Sullivan & Haley (2009) on multi-level assessment, used in the PPHC Data Academy practicum to keep findings within evidentiary scope
-- Wilcoxon rank-based paired testing, used in PPHC under the documented n=5 constraint
+- Results-Based Accountability ("How much? How well? Is anyone better off?"), operational backbone for community-coalition evaluation work
+- Sullivan & Haley (2009) on multi-level assessment, used to keep findings within evidentiary scope
+- Wilcoxon rank-based paired testing, used under a documented small-sample constraint
 
-**Practical instruments.** Airtable financial and outcome tables; Google Forms Likert distribution; NHTSA Countermeasures That Work as a domain reference (RIPCA); RBA scorecards.
+**Practical instruments.** Airtable financial and outcome tables; Google Forms Likert distribution; NHTSA Countermeasures That Work as a domain reference; RBA scorecards.
 
 **What it cannot do.** It cannot account for narrative coherence, relational quality, the emergence of insight, or the conditions under which measurement itself becomes possible. The inability is structural, not a defect to be repaired with better Type 1 instruments.
 
@@ -264,7 +264,7 @@ The discipline matters: per Independent Evaluator - Positioning, Deleuzian and s
 Primary references:
 - Standard validity theory (construct, content, ecological)
 - Results-Based Accountability (Friedman 2005), operational backbone for partner-level reporting
-- Sullivan & Haley (2009) on multi-level assessment, used in PPHC Data Academy
+- Sullivan & Haley (2009) on multi-level assessment
 - Wilcoxon non-parametric paired testing, used under documented small-n constraints
 
 External anchors (see Public Health Evaluation Methodology, Philosophy of Science):
