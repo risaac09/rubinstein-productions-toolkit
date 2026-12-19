@@ -262,7 +262,7 @@ Short dense edits put a white flash frame on many cuts, build their title a piec
 - `overlays`: a list of `{path, frame, frames}`, an absolute PNG made at the frame's shape and how long it shows. `python3 -m rpresolve.overlays flash OUT.png --size 1080x1920` makes the white frame; `python3 -m rpresolve.overlays title OUT_DIR --pieces "2|20|202|2026" --size 1080x1920 [--sub ...] [--font FILE] [--height 0.2] [--flip]` makes one card per piece, each the whole title so far, opaque and alternating white and black with `--flip`. The planner gives each card the frame of its beat.
 - `sfx`: a list of `{path, frame}`, an absolute audio file that plays from that frame at its own level. `python3 -m rpresolve.sfx make OUT_DIR` writes a generated `whoosh`, `hit`, `click` and `riser` and prints each one's `peak_s`: to land a sound on a cut at frame C, start it at C - round(peak_s * fps).
 
-The draft farm draws both on the finished draft, overlays over the picture and sounds mixed over the music or camera sound, then a limiter, and its notes count them. `assemble_timeline` and `cut` list both under not_built: placing stills and sounds on V2 and A2 waits for a live run in Resolve.
+The draft farm draws both on the finished draft, overlays over the picture and sounds mixed over the music or camera sound, then a limiter, and its notes count them. `assemble_timeline` places both, overlays on the top video track and sounds on the audio track after the music; built at another rate than the manifest's, each keeps its time. `cut` lists both under not_built.
 
 ## The methods
 
