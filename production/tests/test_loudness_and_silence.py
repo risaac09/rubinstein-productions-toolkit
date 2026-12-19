@@ -222,7 +222,8 @@ class TestResolve21NormalizeSafety(unittest.TestCase):
         self.assertNotEqual(dry_a["plan_sha"], dry_b["plan_sha"])
 
 
-@unittest.skipUnless(HAVE_PIL and HAS_FFMPEG, "Pillow or ffmpeg missing")
+@unittest.skipUnless(HAVE_PIL, "Pillow missing")  # its own line: the 3.9 CI job has ffmpeg and no Pillow
+@unittest.skipUnless(HAS_FFMPEG, "ffmpeg missing")
 class TestVertcutTwoPassAndSafeDefault(unittest.TestCase):
     def test_dry_run_skips_pass1_and_dynamic_fallback_warns_on_stderr(self):
         v = load_vertcut()

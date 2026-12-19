@@ -9,6 +9,7 @@ Stdlib only; no Resolve or media required.
 """
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -160,6 +161,7 @@ class TestTasteLoopRepair(unittest.TestCase):
         self.assertEqual(rule["total"], 7)
         self.assertAlmostEqual(rule["confidence"], round(6 / 7, 4), places=4)
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy missing")
     def test_footage_index_edit_reads_json_rule_prefers_and_legacy_over(self):
         import types
         stubs = {}
