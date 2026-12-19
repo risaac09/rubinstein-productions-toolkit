@@ -955,6 +955,14 @@ class TestNewDraws(unittest.TestCase):
         fc_idx = seen["cmd"].index("-filter_complex") + 1
         self.assertIn("alimiter=limit=0.80:level=disabled,aresample=48000[aout]", seen["cmd"][fc_idx])
 
+    def test_every_method_aspect_has_an_even_draft_size_of_that_shape(self):
+        from rpresolve import methods
+        self.assertEqual(set(drafts.SIZES), set(methods.ASPECTS))
+        for aspect, (w, h) in drafts.SIZES.items():
+            a, b = map(float, aspect.split(":"))
+            self.assertEqual((w % 2, h % 2), (0, 0), aspect)
+            self.assertAlmostEqual(w / h, a / b, delta=0.005, msg=aspect)
+
     def test_retime_is_a_setpts_before_the_scale(self):
         vf, missing = self.vf([{"effect": "retime", "params": {"speed": 0.5}}])
         self.assertTrue(vf.startswith("setpts=PTS/0.5,scale="), vf)
