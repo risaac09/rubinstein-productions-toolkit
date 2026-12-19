@@ -1,4 +1,13 @@
 {
+  "C0:MediaPoolItem.GetCompoundClip": {
+    "present": false
+  },
+  "C0:TimelineItem.GetCompoundClip": {
+    "present": false
+  },
+  "C0:TimelineItem.GetCompoundClip[call]": {
+    "present": false
+  },
   "I0:MediaPool.ImportTimelineFromFile": {
     "present": true
   },
