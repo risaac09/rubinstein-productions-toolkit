@@ -54,7 +54,8 @@ class TestFlags(unittest.TestCase):
         measured = ('[Parsed_loudnorm_0 @ 0x0]\n{"input_i": "-23.50", "input_tp": "-4.10", "input_lra": "3.20", '
                     '"input_thresh": "-33.90", "target_offset": "0.30"}')
         with mock.patch.object(self.v.subprocess, "run", return_value=mock.Mock(returncode=0, stderr=measured)) as run:
-            f = self.v.two_pass_filter("/x/src.mov", 1.0, 5.0, -16, -1.5, 11, 48000, "1")
+            f, fallback, _ = self.v.measure_clip_loudnorm("/x/src.mov", 1.0, 5.0, -16, -1.5, 11, 48000, "1")
+        self.assertTrue(fallback)   # +7.5 dB on a -4.1 dBTP peak passes the ceiling
         self.assertEqual(run.call_args[0][0][4:8], ["-ss", "1.000", "-to", "5.000"])   # the clip's span, not the file
         self.assertEqual(f, "loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-23.50:measured_TP=-4.10:measured_LRA=3.20"
                             ":measured_thresh=-33.90:offset=0.30:linear=true:print_format=json,aresample=48000")
@@ -64,7 +65,8 @@ class TestFlags(unittest.TestCase):
         silent = '{"input_i": "-inf", "input_tp": "-inf", "input_lra": "0.00", "input_thresh": "-70.00", "target_offset": "inf"}'
         with mock.patch.object(self.v.subprocess, "run", return_value=mock.Mock(returncode=0, stderr=silent)), \
                 mock.patch.object(self.v.sys, "stderr") as err:
-            self.assertEqual(self.v.two_pass_filter("/x/src.mov", 0, 2, -16, -1.5, 11), self.v.loudnorm_filter())
+            self.assertEqual(self.v.measure_clip_loudnorm("/x/src.mov", 0, 2, -16, -1.5, 11)[0],
+                             self.v.loudnorm_filter() + ",aresample=48000")
         self.assertIn("WARN", err.write.call_args[0][0])
 
     def test_out_of_range_targets_are_refused(self):

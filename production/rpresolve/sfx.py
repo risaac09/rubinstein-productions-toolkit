@@ -17,6 +17,7 @@ nothing is licensed and any of them can be swapped for a recorded one with the s
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -31,19 +32,27 @@ KINDS = {
     "riser": (0.6, "aevalsrc='0.35*sin(2*PI*(300*t+900*t*t))*pow(t/0.6,2)"
                    "+0.15*(2*random(0)-1)*pow(t/0.6,3)':d=0.6:s=48000", 0.6),
 }
-KEYS = ("path", "frame")
+KEYS = ("path", "frame", "gain_db")
+GAIN_DB_RANGE = (-60.0, 24.0)
 
 
 class SfxError(Exception):
     pass
 
 
+def gain_db_of(entry):
+    """Return the validated gain_db float for an sfx entry (defaults to 0.0)."""
+    g = entry.get("gain_db")
+    return 0.0 if g is None else float(g)
+
+
 def entries(m, total=None):
-    """The manifest's sfx, checked: [] when it has none. total, the draft's frame count, also
-    refuses a sound that starts after the end."""
+    """The manifest's sfx, checked: [] when it has none. Each entry carries {path, frame}
+    and optional gain_db (default 0.0). total, the draft's frame count, also refuses a sound
+    that starts after the end."""
     items = m.get("sfx") or []
     if not isinstance(items, list):
-        raise SfxError("sfx is a list of {path, frame}")
+        raise SfxError("sfx is a list of {path, frame} (with optional gain_db)")
     for i, s in enumerate(items, 1):
         if not isinstance(s, dict) or set(s) - set(KEYS):
             raise SfxError(f"sfx {i}: only {', '.join(KEYS)}")
@@ -56,17 +65,26 @@ def entries(m, total=None):
             raise SfxError(f"sfx {i}: frame is a whole number from 0")
         if total is not None and f >= total:
             raise SfxError(f"sfx {i}: frame {f} is past the edit's {total} frames")
+        if "gain_db" in s and s["gain_db"] is not None:
+            g = s["gain_db"]
+            if isinstance(g, bool) or not isinstance(g, (int, float)) or not math.isfinite(g):
+                raise SfxError(f"sfx {i}: gain_db must be a finite number")
+            if not (GAIN_DB_RANGE[0] <= float(g) <= GAIN_DB_RANGE[1]):
+                raise SfxError(
+                    f"sfx {i}: gain_db {float(g):g} is outside {GAIN_DB_RANGE[0]:g} .. {GAIN_DB_RANGE[1]:g}"
+                )
     return items
 
 
 def make(out_dir):
-    """Write the four sounds into out_dir; returns {kind: {path, seconds, peak_s}}."""
+    """Write the four 48 kHz stereo 24-bit WAV sounds into out_dir; returns {kind: {path, seconds, peak_s}}."""
     os.makedirs(out_dir, exist_ok=True)
+    ffmpeg = os.environ.get("RPRESOLVE_FFMPEG") or "ffmpeg"
     out = {}
     for kind, (secs, src, peak) in KINDS.items():
         p = os.path.join(out_dir, kind + ".wav")
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", f"{secs}",
-                            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", p],
+        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", f"{secs}",
+                            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", p],
                            capture_output=True, text=True)
         if r.returncode != 0:
             raise SfxError(f"{kind}: {r.stderr.strip()[-300:]}")

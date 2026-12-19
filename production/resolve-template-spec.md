@@ -252,7 +252,8 @@ paths, so `--out` is refused inside this repository.
 ### MCP server
 
 [`resolve_mcp.py`](resolve-mcp.md) serves the same library to Claude Code
-as 67 tools: reads of the open project, the offline checks (detect,
+as 68 tools (25 in the default `core` profile; set `RPRESOLVE_MCP_PROFILE=full`
+for the rest): reads of the open project (including `audio_state`), the offline checks (detect,
 survey, measure, endcheck, selects, reframe_plan, deliver_check,
 sync_measure, trim_review, shoot_table, qc, pipeline_proof,
 deliver_manifest, perceive, audio_report, overlay_check, ograf_template_check, edit_methods, notes, shotlist, watch, sheets), the card record (card_show, card_check, card_set), the offline caption conversion and loudness fix (deliver_captions, deliver_fix_loudness), and

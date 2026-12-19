@@ -30,6 +30,8 @@ DEFAULTS = {
     "required_folder": "",          # a folder every root must contain, or the index run refuses (guards against a wrong mount; "" = no check)
     "review_log": "",               # a JSON-lines log of picks from past reviews ("" = none)
     "taste_profile": "",            # a Markdown file of look preferences ("" = none)
+    "taste_profile_json": "",       # structured taste-profile.json emitted by tastedistill ("" = none)
+    "telemetry_log": "",            # post-publish Royal + Nomadic telemetry JSONL ("" = none)
     "methods_dir": lambda s: os.path.join(PRODUCTION, "edit-methods"),
     "tools_python": lambda s: sys.executable,  # the interpreter (a venv) that has the rpstills and lutlab packages
     "ollama_url": "http://127.0.0.1:11434",
@@ -42,7 +44,7 @@ ENV = {"db": "FOOTAGE_DB", "thumbs": "FOOTAGE_THUMBS", "edits_dir": "FOOTAGE_EDI
        "review_log": "FOOTAGE_EVENTS", "methods_dir": "FOOTAGE_METHODS", "ollama_url": "OLLAMA_HOST_URL",
        "vlm": "FOOTAGE_VLM", "siglip": "FOOTAGE_SIGLIP", "siglip_device": "FOOTAGE_SIGLIP_DEVICE",
        "slot_floor": "FOOTAGE_SLOT_FLOOR", "roots": "FOOTAGE_ROOTS"}
-PATHS = {"data_dir", "db", "thumbs", "log_file", "edits_dir", "cache_dir", "review_log", "taste_profile", "methods_dir", "tools_python"}
+PATHS = {"data_dir", "db", "thumbs", "log_file", "edits_dir", "cache_dir", "review_log", "taste_profile", "taste_profile_json", "telemetry_log", "methods_dir", "tools_python"}
 
 
 def _file():

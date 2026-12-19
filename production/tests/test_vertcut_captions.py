@@ -152,13 +152,12 @@ class TestSafeZone(unittest.TestCase):
         self.assertEqual(two[3] - two[1] - (one[3] - one[1]), lh)       # the second line adds one line height
         self.assertAlmostEqual((one[0] + one[2]) / 2, v.W / 2)           # centred
 
-    def test_default_caption_bar_sits_inside_the_bottom_band(self):
-        # Records today's default (CAPTION_BOTTOM=1680 against the lowest 35 percent, from y=1248). When
-        # the caption height is ruled, swap this for an assertion that the bar is safe.
+    def test_default_caption_bar_is_clear_of_the_bottom_band(self):
+        # Default CAPTION_BOTTOM=1240 clears the lowest 35 percent feed UI band (starts at y=1248).
         v = self.v
-        self.assertEqual(v.CAPTION_BOTTOM, 1680)
-        self.assertEqual(v.unsafe_sides(v.cue_box(["one line"], self.font, v.CAPTION_BOTTOM)), ["bottom"])
-        self.assertEqual(v.unsafe_sides(v.cue_box(["one line"], self.font, 1240)), [])
+        self.assertEqual(v.CAPTION_BOTTOM, 1240)
+        self.assertEqual(v.unsafe_sides(v.cue_box(["one line"], self.font, v.CAPTION_BOTTOM)), [])
+        self.assertEqual(v.unsafe_sides(v.cue_box(["one line"], self.font, 1680)), ["bottom"])
 
     def test_four_part_timecodes_are_ntsc_correct(self):
         v = self.v

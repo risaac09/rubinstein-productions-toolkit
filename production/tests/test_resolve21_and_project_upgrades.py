@@ -208,8 +208,11 @@ class TestResolve21Tools(unittest.TestCase):
         self.assertEqual(real["exit_status"], 0, real["problems"])
         self.assertIn("targetLoudness", seen_opts[-1])
         self.assertNotIn("targetLevel", seen_opts[-1])
+        self.assertNotIn("truePeak", dry["options"])
+        self.assertEqual(set(dry["options"].keys()), set(seen_opts[-1].keys()))
+        self.assertEqual(dry["true_peak_ceiling_dbtp"], -1.5)
 
-        # If Resolve silently drops loudness by >8 LU (the old peak-key bug), fail the read-back
+        # Undershoot: if Resolve silently drops loudness below tolerance, fail read-back
         a_track[0].AnalyzeAudioLevels = lambda mode: {"Integrated": -28.7, "TruePeak": -14.0}
         dry2 = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
                                         "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0}, self.resolve)
@@ -218,6 +221,27 @@ class TestResolve21Tools(unittest.TestCase):
                                        "dry_run": False, "plan_sha": dry2["plan_sha"]}, self.resolve)
         self.assertEqual(bad["exit_status"], 1)
         self.assertTrue(any("below target" in p for p in bad["problems"]), bad["problems"])
+
+        # Overshoot: if loudness jumps above target + tolerance, fail read-back
+        a_track[0].AnalyzeAudioLevels = lambda mode: {"Integrated": -9.5, "TruePeak": -2.0}
+        dry3 = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                        "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0}, self.resolve)
+        over = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                        "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0,
+                                        "dry_run": False, "plan_sha": dry3["plan_sha"]}, self.resolve)
+        self.assertEqual(over["exit_status"], 1)
+        self.assertTrue(any("above target" in p for p in over["problems"]), over["problems"])
+
+        # True-peak ceiling breach: loudness on target but TruePeak exceeds true_peak (-1.5 dBTP)
+        a_track[0].AnalyzeAudioLevels = lambda mode: {"Integrated": -14.1, "TruePeak": -0.4}
+        dry4 = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                        "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0,
+                                        "true_peak": -1.5}, self.resolve)
+        hot = call("normalize_audio", {"project": self.project.GetName(), "timeline": self.tl.GetName(),
+                                       "normalization_mode": "ITU-R BS.1770-4", "target_level": -14.0,
+                                       "true_peak": -1.5, "dry_run": False, "plan_sha": dry4["plan_sha"]}, self.resolve)
+        self.assertEqual(hot["exit_status"], 1)
+        self.assertTrue(any("exceeds ceiling" in p for p in hot["problems"]), hot["problems"])
 
     def test_smart_reframe_reports_failed_items_opens_edit_and_falls_back(self):
         v1 = rf.Item("A001.MOV", 86400, 86448, self.clip, source=(0, 48))

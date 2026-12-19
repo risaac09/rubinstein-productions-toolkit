@@ -23,7 +23,7 @@ class Cancelled(Exception):
 
 class Tool:
     def __init__(self, name, description, input_schema, handler, title=None,
-                 annotations=None, retired_args=None):
+                 annotations=None, retired_args=None, output_schema=None):
         self.name = name
         self.title = title or name.replace("_", " ")
         self.description = description
@@ -32,6 +32,7 @@ class Tool:
         self.annotations = dict(annotations or READ)
         # {argument name: what to do instead}. Not part of the published schema.
         self.retired_args = dict(retired_args or {})
+        self.output_schema = output_schema
 
     def explain_retired(self, problems, args):
         """problems (schema.validate's messages for args) with the generic
@@ -44,18 +45,21 @@ class Tool:
                 out[out.index(generic)] = f"arguments: '{name}' was removed. {message}"
         return out
 
-    def describe(self, with_title=True):
+    def describe(self, with_title=True, with_output_schema=False):
         d = {"name": self.name, "description": self.description,
              "inputSchema": self.input_schema, "annotations": dict(self.annotations)}
         if with_title:
             d["title"] = self.title
             d["annotations"]["title"] = self.title
+        if with_output_schema and self.output_schema is not None:
+            d["outputSchema"] = self.output_schema
         return d
 
 
 class Registry:
     def __init__(self):
         self.tools = {}
+        self._visible_filter = None
 
     def add(self, tool):
         if tool.name in self.tools:
@@ -68,6 +72,17 @@ class Registry:
 
     def list(self):
         return list(self.tools.values())
+
+    def set_visible_filter(self, fn):
+        """Set a predicate(tool) -> bool controlling which tools appear in tools/list."""
+        self._visible_filter = fn
+
+    def list_visible(self):
+        """Tools exposed by tools/list for the active profile; defaults to all registered tools."""
+        tools = list(self.tools.values())
+        if self._visible_filter is None:
+            return tools
+        return [t for t in tools if self._visible_filter(t)]
 
 
 class ToolContext:

@@ -51,25 +51,37 @@ either case, dry runs included. Unset, it does nothing.
 
 Whether the write tools sit on "ask" in Claude Code's permissions is the
 operator's call: each dry-runs first, needs its plan_sha, journals every
-run and never starts a render, so a dialog per write adds little. Their
-results name media files, people and transcript text, so treat anything
-they return as private.
+run and never starts a delivery render (only `quick_export_review` in explicit
+`personal_mode` starts a local review export on an ` [auto]` timeline), so a
+dialog per write adds little. Their results name media files, people and
+transcript text, so treat anything they return as private.
 
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 67 tools: 5 reads, 29 offline tools
+tool must name that project. There are 68 tools: 6 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
 record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 33
 writes.
 
+**Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
+`tools/list` exposes 25 core tools (all 6 live Resolve reads including
+`audio_state`, 5 high-frequency offline preflight tools `detect`,
+`deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
+keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 65
+non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
+stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
+CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
+
 | Tool | Kind | What it does |
 |---|---|---|
-| `resolve_status` | read | Toolkit commit on disk and the commit the server loaded (`stale` when they differ: restart it), dirty flag, one line per mounted media volume, whether Resolve is reachable, the open project's name, unique id, colour science, timelines and render queue, and which helper tools are installed. More: [tool notes](resolve-traps.md#resolve_status). |
+| `resolve_status` | read | Toolkit commit on disk and the commit the server loaded (`stale` when they differ: restart it), dirty flag, one line per mounted media volume, whether Resolve is reachable, the open project's name, unique id, Resolve Color Management settings (`colorScienceMode`, `colorSpaceTimeline`, `colorSpaceOutput`, `colorSpaceTimelineGamma`, `colorSpaceOutputGamma`, plus tone-mapping and 3D LUT interpolation keys when returned), timelines and render queue, and which helper tools are installed. More: [tool notes](resolve-traps.md#resolve_status). |
 | `list_timelines` | read | Every timeline: index, name, unique id, frame rate, start and end frames, track counts, which is current, which end in ` [auto]`. |
 | `timeline_items` | read | One timeline's items per track: timeline and source frames, media file, input colour space and data level, transform, and grade (version, colour group, nodes with labels, LUTs and tools). More: [tool notes](resolve-traps.md#timeline_items). |
 | `media_pool` | read | The folder tree (capped at 300 folders) and one folder's clips with their properties. |
 | `render_queue_status` | read | Every render job with its status, whether a render is running, and the Deliver page's format and codec. |
+| `audio_state` | read | One timeline's audio state from Resolve (`rpresolve.audiostate`): audio tracks, items, `Audio*` properties, Voice Isolation, source audio mapping, Deliver format/codec, queued jobs' audio fields, loudness-meter settings, and what the API cannot read. |
 | `detect` | offline | Camera and picture profile per media file, with the proposed Input Color Space and Data Level. |
 | `survey` | offline | The read-only survey of every project from Resolve's databases on disk (needs Python 3.14). |
 | `measure` | offline | Luma (p1, p5, p50, p95, p99), clipping, legal range, highlight tail slope, shadow classes (readable, sculpted, lost), skin tone and per-face lighting ratio in stops in faces found by macOS Vision, and camera match for a video file, with the transfer named. More: [tool notes](resolve-traps.md#measure). |
@@ -219,8 +231,11 @@ tree and never overwrites an `.srt`.
   item index off the track or given twice, or an entry with nothing to set; a
   clip not found, offline or named by two clips (reported, never guessed); a
   relink file that does not verify as the same take (never on a name alone);
-  starting a render (renders are queued only); opening, creating or closing a
-  project; a remote grade version (it is shared with every timeline using the
+  starting a delivery render (`queue_render` queues only; only
+  `quick_export_review` with explicit `personal_mode: true` starts a local
+  review export on an ` [auto]` timeline); opening or closing a project, or
+  creating one without `create_project` in explicit `personal_mode: true` with
+  `confirm_switch_from`; a remote grade version (it is shared with every timeline using the
   clip); a graph that is not default unless `overwrite` is true; a new timeline
   whose name exists or does not end ` [auto]`; `camera_sound` onto an A1 that
   holds items; `create_captions` on a timeline that has subtitle items; a
@@ -349,9 +364,11 @@ tree and never overwrites an `.srt`.
   It fails any file that names `LoadProject`, `CreateProject`, `SaveProject`,
   `StartRendering`, any `Delete*`, `eval`, `exec` or one of the other calls that
   close, import, restore, archive or export a project, as a name or a string.
-  The one exception is the snapshot's `project()` in `rpresolve/snapshot.py`, which
-  saves and exports the open project to a `.drp` before a write that changes a pool
-  clip or a project setting.
+  Two audited exceptions exist: `rpresolve/snapshot.py` (`SaveProject` and
+  `ExportProject` before a pool-clip or project-setting write), and
+  `rpresolve/resolve21.py` (`CreateProject` and `RenderWithQuickExport`, gated
+  behind explicit `personal_mode: true`, with `confirm_switch_from` on project
+  creation and local-only ` [auto]` review export).
   It also fails any file outside `production/rpresolve/` that names a call on
   its list of Resolve write calls (`ImportMedia`, `SetLUT`, `AddRenderJob`,
   `OpenPage`, `LoadRenderPreset`, `GrabStill`, `Quit` and the rest) or a name
@@ -377,7 +394,7 @@ use instead (the table below says the same), without connecting to Resolve.
 
 | Retired command | Do this instead |
 |---|---|
-| `new-project` | No tool creates a project: a person makes it in Resolve. `ProjectManager.CreateProject` is a documented call; the toolkit leaves it to a person by policy (`CreateProject` may make the new project current, which could drop an editor's unsaved work; the stub does not say, and probe Q1 would). Then `set_color_management` sets Color science to DaVinci YRGB Color Managed on that fresh, empty project, or set it by hand in Project Settings > Color Management. `ingest` refuses a project that is not DaVinci YRGB Color Managed, and makes its own camera bins and a Review bin; it does not make the old Audio, Selects, Timeline, Graphics and Exports tree, which you can make by hand if you want it. Set the resolution and frame rate in Project Settings too. |
+| `new-project` | For client projects, create the project by hand in Resolve, then run `set_color_management` (`managed` or `managed-dwg`) on that fresh project. For personal or scratch projects, `create_project` with explicit `personal_mode: true` and `confirm_switch_from` creates a fresh project, applies `managed-dwg` colour management (and optional Project Settings preset or frame rate), and reads every setting back. `ingest` refuses a project that is not DaVinci YRGB Color Managed, and makes its own camera bins and a Review bin; it does not make the old Audio, Selects, Timeline, Graphics and Exports tree. |
 | `import-media` | `ingest`: media goes under camera bins in `parent` (default `Source`) and each clip's Input Color Space and Data Level are tagged from `detect`. There is no custom bin and no clip colour; `timeline_items` shows each item's input colour space. |
 | `build-timeline` | No tool builds an intro and outro timeline: make it by hand. `cut`, `sync`, `duplicate_timeline_auto` and `timeline_from_clips` make ` [auto]` timelines; `timeline_from_clips` is the one for "these clips, in this order" (a test ladder, a camera comparison, a selects reel). |
 | `add-subtitles`, `auto-subtitle`, `captions` | `create_captions` on an ` [auto]` timeline. An `.srt` cannot be placed by script on Resolve 21: use File > Import > Subtitle by hand. |

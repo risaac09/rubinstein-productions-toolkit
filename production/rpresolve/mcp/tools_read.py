@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, grade, render, workflows
+from .. import api, audiostate, grade, render, workflows
 from . import __version__, journal
 from .registry import READ, Tool
 
@@ -25,6 +25,12 @@ TRANSFORM = ("ZoomX", "ZoomY", "Pan", "Tilt", "RotationAngle", "CropLeft", "Crop
              "CropTop", "CropBottom")
 CLIP_PROPS = ("File Path", "Type", "Input Color Space", "Data Level", "Resolution", "FPS",
               "Frames", "Duration", "Video Codec", "Start TC")
+RCM_KEYS = ("colorScienceMode", "colorSpaceTimeline", "colorSpaceOutput",
+            "colorSpaceTimelineGamma", "colorSpaceOutputGamma")
+RCM_OPTIONAL_KEYS = ("colorSpaceInput", "colorSpaceInputGamma",
+                     "colorSpaceOutputToneMappingMethod", "colorSpaceOutputGamutMappingMethod",
+                     "rcmPresetMode", "separateColorSpaceAndGamma",
+                     "lutInterpolation", "3dLutInterpolation")
 
 
 def _git(*args):
@@ -149,6 +155,16 @@ def _live_pass_clause(stamp):
             + ("; the write tools changed since that pass: run it again" if stamp["stale"] else ""))
 
 
+def _rcm_settings(project):
+    """Read back Resolve color-management settings; optional keys included when returned."""
+    rcm = {k: _call(project, "GetSetting", k) for k in RCM_KEYS}
+    for k in RCM_OPTIONAL_KEYS:
+        val = _call(project, "GetSetting", k)
+        if val not in (None, ""):
+            rcm[k] = val
+    return rcm
+
+
 def resolve_status(args, ctx):
     """Server, Resolve and open-project state. Succeeds with Resolve closed."""
     out = {"summary": "", "server": _server_info(), "resolve": {"connected": False},
@@ -166,9 +182,11 @@ def resolve_status(args, ctx):
                 out["project"] = {"open": False, "error": str(e)}
             else:
                 tl = project.GetCurrentTimeline()
+                rcm = _rcm_settings(project)
                 out["project"] = {
                     "open": True, "name": project.GetName(), "unique_id": project.GetUniqueId(),
-                    "color_science_mode": project.GetSetting("colorScienceMode"),
+                    "color_science_mode": rcm["colorScienceMode"],
+                    "color_management": rcm,
                     "timeline_count": project.GetTimelineCount(),
                     "current_timeline": tl.GetName() if tl else None,
                     "render_jobs": len(project.GetRenderJobList() or []),
@@ -466,20 +484,45 @@ def render_queue_status(args, ctx):
     return result
 
 
+# ---------------------------------------------------------------------------
+# audio_state
+# ---------------------------------------------------------------------------
+
+def audio_state(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        _resolve, project = _open_project(args, ctx)
+        if args.get("timeline"):
+            _index, tl = _find_timeline(project, args["timeline"])
+        else:
+            tl = _call(project, "GetCurrentTimeline")
+            if not tl:
+                raise ValueError("no current timeline; pass timeline.")
+        state = audiostate.read(project, tl)
+        result = {"project": _project_info(project), **state}
+    n_jobs = len((state.get("render") or {}).get("jobs") or [])
+    result["summary"] = (f"audio_state '{state['timeline']}': {len(state['tracks'])} audio track(s), "
+                         f"{len(state['items'])} item(s), {n_jobs} queued job(s)")
+    return result
+
+
 def register(registry):
     registry.add(Tool(
         "resolve_status",
-        "Report this server's toolkit commit, whether DaVinci Resolve is running and "
-        "reachable, and the open project's name, unique id, colour science, timeline count, "
-        "current timeline and render queue, plus which helper tools are installed. Works with "
-        "Resolve closed. Call it first: every write tool must name the open project exactly.",
+        "Report server commit, Resolve reachability, open project (name, unique id, RCM settings, "
+        "timelines, render queue), helper tools, scripting audit and live pass. Works with Resolve "
+        "closed. Call first before any write tool.",
         {"type": "object", "properties": {}, "additionalProperties": False},
-        resolve_status, title="Resolve status", annotations=READ))
+        resolve_status, title="Resolve status", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "server": {"type": "object"},
+            "resolve": {"type": "object"}, "project": {"type": ["object", "null"]},
+            "tools": {"type": "object"}, "scripting": {"type": "object"},
+            "live_pass": {"type": ["object", "null"]}},
+            "required": ["summary", "server", "resolve"]}))
 
     project_props = {
-        "project": {"type": "string",
-                    "description": "The open project's name; refused if another is open."},
-        "project_id": {"type": "string", "description": "The open project's unique id."}}
+        "project": {"type": "string", "description": "Open project name (refused if another is open)."},
+        "project_id": {"type": "string", "description": "Open project unique id."}}
     paging = lambda default: {  # noqa: E731
         "offset": {"type": "integer", "minimum": 0, "default": 0},
         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": default}}
@@ -490,48 +533,67 @@ def register(registry):
 
     registry.add(Tool(
         "list_timelines",
-        "List the open project's timelines: index, name, unique id, frame rate, start and "
-        "end frames, track counts, which is current, and which are ' [auto]' (made by these "
-        "tools). Changes nothing, not even the current timeline.",
-        obj({"name_contains": {"type": "string",
-                               "description": "Only timelines whose name contains this."},
+        "List open project timelines (index, name, unique_id, fps, frames, tracks, current, auto). "
+        "Read-only; changes nothing.",
+        obj({"name_contains": {"type": "string", "description": "Filter by substring."},
              **paging(100)}),
-        list_timelines, title="List timelines", annotations=READ))
+        list_timelines, title="List timelines", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "total", "rows"]}))
     registry.add(Tool(
         "timeline_items",
-        "The items on one timeline's tracks: timeline and source frames, media file, input "
-        "colour space and data level, and for video the transform (zoom, pan, crop) and the "
-        "grade (version, colour group, nodes with labels, LUTs and tools). index is the raw "
-        "track position, a dissolve included; a video row's clip is the clip number "
-        "apply_effect and vertical_apply count by (null for a dissolve). Reads a timeline "
-        "without making it current.",
+        "List items on a timeline's tracks: timeline/source frames, media, input colour space, "
+        "transform and video grade. Reads without switching the current timeline.",
         obj({"timeline": {"type": "string", "description": "Timeline name or unique id."},
              "track_type": {"type": "string", "enum": list(TRACK_TYPES), "default": "video"},
-             "track": {"type": "integer", "minimum": 1,
-                       "description": "Only this track (default: all)."},
-             "grades": {"type": "boolean", "default": True,
-                        "description": "Read each video item's grade."},
+             "track": {"type": "integer", "minimum": 1, "description": "Track index (default: all)."},
+             "grades": {"type": "boolean", "default": True, "description": "Include video grades."},
              **paging(100)}, ["timeline"]),
-        timeline_items, title="Timeline items", annotations=READ))
+        timeline_items, title="Timeline items", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "timeline": {"type": "object"}, "track_type": {"type": "string"},
+            "tracks": {"type": "integer"}, "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "timeline", "rows"]}))
     registry.add(Tool(
         "media_pool",
-        "The open project's media pool: the folder tree from a folder (with clip counts) and "
-        "that folder's clips with file path, type, input colour space, data level, "
-        "resolution, frame rate, duration and codec. Changes nothing, not even the "
-        "selected bin.",
-        obj({"folder": {"type": "string",
-                        "description": "Folder path from the root, e.g. 'Source/Panasonic "
-                        "DC-GH7' (default: the root)."},
-             "depth": {"type": "integer", "minimum": 0, "maximum": 6, "default": 2,
-                       "description": "Levels of subfolders to show."},
-             "clips": {"type": "boolean", "default": True,
-                       "description": "List the folder's own clips."},
+        "Read media pool folder tree and clips (path, type, input colour space, resolution, fps, "
+        "duration, codec). Read-only; never changes the selected bin.",
+        obj({"folder": {"type": "string", "description": "Folder path from root (default: root)."},
+             "depth": {"type": "integer", "minimum": 0, "maximum": 6, "default": 2},
+             "clips": {"type": "boolean", "default": True},
              **paging(100)}),
-        media_pool, title="Media pool", annotations=READ))
+        media_pool, title="Media pool", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "folder": {"type": "string"}, "tree": {"type": "object"},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "folder", "tree", "rows"]}))
     registry.add(Tool(
         "render_queue_status",
-        "The open project's render queue: every job's settings and status (queued, "
-        "rendering, complete, failed, with percentage and error), whether a render is "
-        "running, and the Deliver page's current format and codec. Changes nothing.",
+        "Read the open project's render queue jobs, status, rendering flag, and Deliver format/codec. "
+        "Read-only.",
         obj({**paging(50)}),
-        render_queue_status, title="Render queue status", annotations=READ))
+        render_queue_status, title="Render queue status", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "rendering": {"type": "boolean"}, "deliver": {"type": "object"},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "rendering", "rows"]}))
+    registry.add(Tool(
+        "audio_state",
+        "Read a timeline's audio state from Resolve: audio tracks, items, Audio* properties, "
+        "Voice Isolation, audio mapping, Deliver format/codec, queued jobs' audio fields, "
+        "loudness-meter settings, and what the API cannot read. Read-only.",
+        obj({"timeline": {"type": "string",
+                          "description": "Timeline name or unique id (default: current timeline)."}}),
+        audio_state, title="Timeline audio state", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "timeline": {"type": ["string", "null"]}, "tracks": {"type": "array"},
+            "items": {"type": "array"}, "render": {"type": "object"},
+            "loudness_settings": {"type": "object"}, "unreadable": {"type": "array"},
+            "notes": {"type": "array"}},
+            "required": ["summary", "project", "timeline", "tracks", "unreadable"]}))

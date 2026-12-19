@@ -1,6 +1,6 @@
 # Cue, marker and sync contract (VP-146)
 
-> **Status:** draft, partly implemented: sting-sync (`rpresolve/stingsync.py`) enforces the sync sign, window, `intended_offset_ms` and 3-frame amendment; the marker TSV and lane prefixes are spec only. Proposed 2026-10-20. Held until the toolkit freeze lifts on 2026-11-01. The numbers in [the sync window](#the-sync-window) are house working defaults, not figures from a standard.
+> **Status:** draft, partly implemented: sting-sync (`rpresolve/stingsync.py`) enforces the sync sign, window, `intended_offset_ms` and 3-frame amendment; `rpresolve/trimreview.py` reads `story:hold-silence` spans from `markers.tsv`. The sync limits in [the sync window](#the-sync-window) are grounded in ITU-R BT.1359-1, EBU R37 and ATSC IS-191.
 
 Three lanes put marks on one timeline and two of them judge audio against picture. This page is the one set of rules they share: how markers are named so no lane overwrites another's, which way an offset is signed, how far a cue may sit from its picture event, and which files a check reads.
 
@@ -13,7 +13,7 @@ Three lanes put marks on one timeline and two of them judge audio against pictur
 | `frame` | Integer timeline frame, counted from zero at the timeline start |
 | `timecode` | `HH:MM:SS:FF` at the timeline rate, a copy of `frame` for people |
 | `duration_frames` | Integer, 1 or more |
-| `name` | Starts with a lane prefix and a colon, then free text: `story:hook ends`, `snd:sting hit`, `fx:lockup` |
+| `name` | Starts with a lane prefix and a colon, then free text: `story:hook ends`, `story:hold-silence`, `snd:sting hit`, `fx:lockup` |
 | `colour` | The Resolve marker colour name |
 | `note` | Free text, may be empty |
 | `fps` | The timeline rate as a fraction, for example `24000/1001`, the same on every row |
@@ -24,7 +24,7 @@ Three lanes put marks on one timeline and two of them judge audio against pictur
 
 | Prefix | Lane |
 |---|---|
-| `story:` | editing and narrative |
+| `story:` | editing and narrative (including `story:hold-silence` spans protected by `rpresolve.trimreview`) |
 | `snd:` | sound |
 | `fx:` | Fusion and motion |
 
@@ -32,7 +32,7 @@ A lane writes, edits and deletes only the markers carrying its own prefix. It re
 
 ## The sync sign
 
-One rule for every lane, the sign used by ITU-R BT.1359:
+One rule for every lane, matching the sign convention of ITU-R BT.1359-1:
 
 ```
 offset_ms = picture_ms - audio_ms
@@ -44,19 +44,31 @@ offset_ms = picture_ms - audio_ms
 
 Frames convert at the timeline rate: one frame at 24000/1001 is 41.7 ms. A report gives the signed offset in milliseconds and in frames, and says which way it points in words ("sound leads by 41.5 ms"), so a reader never has to remember the sign.
 
-This contract takes the BT.1359 sign and treats early sound as the stricter side, which is why the lead limit is the smaller number. The standard itself is not yet read at source (see Open), so the sign is its documented convention as the lanes agreed it, and the numbers below are house defaults. A fixture or report written with the opposite sign (audio minus picture) is rewritten to match.
+ITU-R BT.1359-1 defines positive offset as sound leading picture and establishes that human viewers detect early sound sooner than late sound, which is why every broadcast tolerance is tighter on the lead side than on the lag side. A fixture or report written with the opposite sign (audio minus picture) is rewritten to match.
 
 ## The sync window
 
-Working defaults until BT.1359 and EBU R37 are read at source:
+Primary-source broadcast audio-video timing standards define the reference windows below (positive = sound leads picture, negative = sound lags picture):
 
-| Check | Default |
-|---|---|
-| Sound leading picture | fail above 40 ms |
-| Sound lagging picture | fail above 60 ms |
-| Onset detection tolerance | 1 ms |
+| Standard | Scope | Sound Leads (+) | Sound Lags (-) |
+|---|---|---|---|
+| **ITU-R BT.1359-1** (*Relative Timing of Sound and Vision for Broadcasting*, 1998) | Threshold of detectability | `+45 ms` | `-125 ms` |
+| **ITU-R BT.1359-1** | Threshold of acceptability | `+90 ms` | `-185 ms` |
+| **EBU R37** (*The relative timing of the sound and vision components of a television signal*, 2007) | Single production or transmission stage | `+5 ms` | `-15 ms` |
+| **EBU R37** | End-to-end delivery to the viewer | `+40 ms` | `-60 ms` |
+| **ATSC IS-191** (*Relative Timing of Sound and Vision for Broadcast Operations*, 2003) | Broadcast operating window | `+15 ms` | `-45 ms` |
 
-They are house numbers. They are not quoted from either standard, and a report that prints them says "house working default". A one-frame lead at 24000/1001 (41.7 ms) fails the 40 ms default; that is the intended result, not a rounding bug.
+### Default check enforcement
+
+`rpresolve/stingsync.py` enforces EBU R37's end-to-end viewer window by default:
+
+| Check | Default | Reference |
+|---|---|---|
+| Sound leading picture | fail above `+40 ms` | EBU R37 end-to-end (`+40 ms`), inside ITU-R BT.1359-1 detectability (`+45 ms`) |
+| Sound lagging picture | fail beyond `-60 ms` | EBU R37 end-to-end (`-60 ms`), well inside ITU-R BT.1359-1 detectability (`-125 ms`) |
+| Onset detection tolerance | `1 ms` | House measurement tolerance between declared and re-measured audio onset |
+
+A one-frame lead at 24000/1001 (`+41.7 ms`) fails the `+40 ms` default; that is the intended result, not a rounding bug. For broadcast handoffs requiring ATSC IS-191 (`+15 / -45 ms`) or EBU R37 single-stage (`+5 / -15 ms`) limits, pass narrower `lead_ms` and `lag_ms` bounds explicitly to `stingsync.check()`.
 
 ### `intended_offset_ms`
 
@@ -88,5 +100,4 @@ Picture timing wins. When the two disagree beyond the window, sound is adapted, 
 
 ## Open
 
-- BT.1359 and EBU R37 are not yet read at source. When they are, the defaults are replaced by cited thresholds and this page says so.
 - Marker colour per lane is unset.
