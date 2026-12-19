@@ -30,3 +30,6 @@ production/lutlab/braw/braw2ppm
 
 # Local caption style for vertcut (brand colours and face); the repo is public
 tools/vertcut/captions.local.json
+
+# Local evaluation runs, never tracked
+evals/
