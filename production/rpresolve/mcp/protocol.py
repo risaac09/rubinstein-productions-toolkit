@@ -243,7 +243,10 @@ class Server:
             self.reply(rid, self.initialize(params))
         elif method == "tools/list":
             with_title = self.version >= STRUCTURED_SINCE
-            self.reply(rid, {"tools": [t.describe(with_title) for t in self.registry.list()]})
+            tools = (self.registry.list_visible() if hasattr(self.registry, "list_visible")
+                     else self.registry.list())
+            self.reply(rid, {"tools": [t.describe(with_title, with_output_schema=with_title)
+                                       for t in tools]})
         elif method == "tools/call":
             self.call(rid, params)
         else:

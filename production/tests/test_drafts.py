@@ -951,9 +951,13 @@ class TestNewDraws(unittest.TestCase):
         with mock.patch("rpresolve.drafts.audio_streams", return_value=1), \
                 mock.patch("rpresolve.drafts.subprocess.run", side_effect=fake_run):
             drafts.finish("/tmp/in.mp4", "/tmp/out.mp4", (1280, 720), 24, 48,
-                          [], [{"path": "/tmp/whoosh.wav", "frame": 12}], False)
+                          [], [{"path": "/tmp/whoosh.wav", "frame": 12},
+                               {"path": "/tmp/hit.wav", "frame": 24, "gain_db": -6.0}], False)
         fc_idx = seen["cmd"].index("-filter_complex") + 1
-        self.assertIn("alimiter=limit=0.80:level=disabled,aresample=48000[aout]", seen["cmd"][fc_idx])
+        fc = seen["cmd"][fc_idx]
+        self.assertIn("alimiter=limit=0.80:level=disabled,aresample=48000[aout]", fc)
+        self.assertIn("volume=-6dB,adelay=1000:all=1[s1]", fc)
+        self.assertNotIn("volume=0dB", fc)
 
     def test_every_method_aspect_has_an_even_draft_size_of_that_shape(self):
         from rpresolve import methods

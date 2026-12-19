@@ -1563,254 +1563,151 @@ def create_project(args, ctx):
 # ---------------------------------------------------------------------------
 
 PROJECT = {
-    "project": {"type": "string", "minLength": 1,
-                "description": "The open project's exact name (resolve_status shows it)."},
-    "project_id": {"type": "string", "description": "The open project's unique id."},
+    "project": {"type": "string", "minLength": 1, "description": "Open project's exact name."},
+    "project_id": {"type": "string", "description": "Open project's unique id."},
 }
 DRY_RUN = {
-    "dry_run": {"type": "boolean", "default": True,
-                "description": "Plan only (the default). Show the plan, then run for real."},
+    "dry_run": {"type": "boolean", "default": True, "description": "Plan only (default)."},
     "plan_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
-                 "description": "The plan_sha a dry run of this same call returned; "
-                 "required for a real run."},
+                 "description": "plan_sha from a dry run; required when dry_run is false."},
 }
 
 
 def register(registry):
     registry.add(Tool(
         "ingest",
-        "Import media into the open project's media pool under camera bins (parent/Camera "
-        "model) and tag each clip's Input Color Space and Data Level from detect, reading "
-        "every tag back. Files already in the pool are skipped; nothing existing is changed. "
-        "Needs a colour-managed project. Dry run first; the real run needs its plan_sha.",
+        "Import media into camera bins (parent/Camera) and tag Input Color Space and Data Level "
+        "from detect, reading each tag back. Needs a colour-managed project. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "paths": {"type": "array", "minItems": 1, "maxItems": 500,
-                      "items": {"type": "string"},
-                      "description": "Absolute paths of media files or folders."},
-            "parent": {"type": "string", "minLength": 1, "default": "Source",
-                       "description": "The bin the camera bins go under."},
+            "paths": {"type": "array", "minItems": 1, "maxItems": 500, "items": {"type": "string"},
+                      "description": "Absolute media file or folder paths."},
+            "parent": {"type": "string", "minLength": 1, "default": "Source"},
             **DRY_RUN,
             "offset": {"type": "integer", "minimum": 0, "default": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}},
          "required": ["project", "paths"], "additionalProperties": False},
-        ingest, title="Ingest media", annotations=WRITE))
+        ingest, title="Ingest media", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "counts": {"type": "object"},
+            "results": {"type": "array"}}, "required": ["summary", "dry_run", "results"]}))
     registry.add(Tool(
         "cut",
-        "Build clip timelines from a cut manifest in the open project: one '<prefix>_<clip> "
-        "[auto]' timeline per clip from the source's frames, plus reframed 9:16 and 1:1 "
-        "versions ('<prefix>_<clip>_9x16 [auto]', '_1x1 [auto]'; aspects) whose items each "
-        "take their span's crop (from reframe_plan) or the clip's face_x, reading every item "
-        "and transform back. A manifest with several sources builds the 16:9 with each item from "
-        "its own source's media-pool clip (import every source first) and no reframed version. "
-        "A version with no reframe is not built and is named UNREFRAMED; "
-        "one whose picture does not fill the frame is built and named BARS. Clips that fail "
-        "endcheck are skipped unless force is true. Each timeline that already exists is "
-        "skipped; a missing version beside an existing 16:9 is built from it when its items "
-        "still match the manifest's spans, and refused when they do not. When the settings "
-        "guard is enabled (RPRESOLVE_SETTINGS_GUARD=on; off by default), a timeline whose "
-        "settings read differently after its custom-settings write is named SETTINGS DRIFT "
-        "(settings_drift_rows); it is reported, nothing is set back, and the exit status does "
-        "not change. "
-        "Pass the operator's exclude list as exclude: a manifest in which a span of a clip "
-        "asked for plays from a source on it is refused (endcheck or not), and the list's hash "
-        "is part of the plan_sha. Omitted, nothing is checked and the result's exclude_note "
-        "says so. "
-        "Dry run first; the real run needs its plan_sha.",
+        "Build '<prefix>_<clip> [auto]' timelines and optional 9:16/1:1 reframed versions from a "
+        "cut manifest, gated by endcheck and optional exclude list. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "manifest": {"type": "string", "description": "Absolute path of the manifest JSON."},
-            "exclude": {"type": "string",
-                        "description": "Absolute path of the operator's exclude list, JSON "
-                        "with `takes`, a list of file stems, names or path suffixes. A "
-                        "manifest naming one as a span's source is refused."},
-            "prefix": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,24}$", "default": "SW",
-                       "description": "Timeline name prefix."},
-            "clips": {"type": "array", "items": {"type": "string"},
-                      "description": "Only these clip names."},
-            "force": {"type": "boolean", "default": False,
-                      "description": "Build clips that fail endcheck too (reported)."},
-            "audio": {"type": "boolean", "default": True,
-                      "description": "Run endcheck's audio check."},
+            "manifest": {"type": "string", "description": "Absolute cut manifest path."},
+            "exclude": {"type": "string", "description": "Absolute exclude list JSON path."},
+            "prefix": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,24}$", "default": "SW"},
+            "clips": {"type": "array", "items": {"type": "string"}},
+            "force": {"type": "boolean", "default": False},
+            "audio": {"type": "boolean", "default": True},
             "make_9x16": {"type": "boolean", "default": True},
             "aspects": {"type": "array", "items": {"type": "string", "enum": ["9x16", "1x1"]},
-                        "uniqueItems": True,
-                        "description": "Versions to build beside the 16:9 (default 9x16; "
-                        "[] for none). Each item takes its span's reframe from reframe_plan, "
-                        "else the clip's face_x; a version with neither is named unreframed "
-                        "and not built."},
+                        "uniqueItems": True},
             **DRY_RUN},
          "required": ["project", "manifest"], "additionalProperties": False},
-        cut, title="Cut clip timelines", annotations=WRITE))
+        cut, title="Cut clip timelines", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "would_create": {"type": "array"},
+            "created": {"type": "array"}}, "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "duplicate_timeline_auto",
-        "Duplicate a timeline as a new timeline whose name ends ' [auto]' (default: the "
-        "same name plus ' [auto]'), then compare every item's timeline and source frames with "
-        "the origin. The origin is not touched. Duplicating makes the copy current in Resolve, "
-        "so the current timeline and page are put back. Dry run first; the real run needs "
-        "its plan_sha.",
+        "Duplicate a timeline to a new ' [auto]' name and verify every item against the origin. "
+        "Restores UI. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string", "description": "Origin timeline name or unique id."},
-            "new_name": {"type": "string", "pattern": " \\[auto\\]$",
-                         "description": "Name for the copy; must end ' [auto]'."},
+            "new_name": {"type": "string", "pattern": " \\[auto\\]$"},
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         duplicate_timeline_auto, title="Duplicate a timeline as [auto]", annotations=WRITE))
     registry.add(Tool(
         "set_current_timeline",
-        "Make a timeline the project's current timeline, so frame-reading tools "
-        "(which render only the current timeline) can look at it, then read the current timeline "
-        "back. Returns {previous, previous_unique_id, current}; pass the previous_unique_id (or "
-        "the name, if unique) as restore_to to put the operator's own timeline back. A timeline "
-        "not ending ' [auto]' gets a WARNING and no snapshot (nothing in it changes). restore_to "
-        "accepts any timeline of the project, by name or unique id. Changes nothing else: no "
-        "page switch, no playhead move beyond what Resolve itself does. Give exactly one of "
-        "timeline or restore_to. Dry run first; the real run needs its plan_sha.",
+        "Switch the project's current timeline (or restore_to a prior one) and read it back. "
+        "Warns on non-[auto] timelines; pass timeline or restore_to. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string", "minLength": 1,
-                         "description": "Name of the timeline to make current (an ' [auto]' "
-                         "one, or another with a warning)."},
-            "restore_to": {"type": "string", "minLength": 1,
-                           "description": "Unique id or name of the timeline to put back (the "
-                           "`previous_unique_id` or `previous` an earlier call returned); "
-                           "any timeline of the project is accepted, [auto] or not."},
+            "timeline": {"type": "string", "minLength": 1},
+            "restore_to": {"type": "string", "minLength": 1},
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
         set_current_timeline, title="Make a timeline current", annotations=WRITE))
     registry.add(Tool(
         "set_color_management",
-        "Set the colour-management Project Settings that `ingest` needs (preset 'managed': "
-        "colorScienceMode davinciYRGBColorManagedv2; preset 'managed-dwg' also sets the timeline "
-        "colour space DaVinci WG/Intermediate and the output Rec.709 Gamma 2.4, which the "
-        "[RCM] look cubes assume) on the open project, each value read "
-        "back, then every key read again to catch one Resolve reset. A project that is not "
-        "fresh (it has timelines or clips in the media pool) gets a WARNING, because changing "
-        "colour science under existing work changes how it looks. A real run that changes "
-        "anything saves the project and exports a .drp snapshot first, and writes nothing if "
-        "that fails. Never creates or loads a project: a person makes it in Resolve. Dry run "
-        "first; the real run needs its plan_sha.",
+        "Set Resolve Color Management ('managed' or 'managed-dwg') on the open project and read "
+        "each key back. Warns and exports a .drp snapshot if project is not empty. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "preset": {"type": "string", "enum": ["managed", "managed-dwg"], "default": "managed",
-                       "description": "The settings to apply (rpresolve.colormgmt.PRESETS)."},
+            "preset": {"type": "string", "enum": ["managed", "managed-dwg"], "default": "managed"},
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
-        set_color_management, title="Set colour management",
-        annotations=DESTRUCTIVE))
+        set_color_management, title="Set colour management", annotations=DESTRUCTIVE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "preset": {"type": "string"},
+            "would_change": {"type": "array"}}, "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "timeline_from_clips",
-        "Build a new timeline whose name ends ' [auto]' from media-pool clips, one after "
-        "another in a stated order: the clips directly in a bin (bin, as a path from the root "
-        "such as 'GH7'), or clips named in `clips` (unique ids, absolute file paths or "
-        "names). order is name or path (natural order, so P2 comes before P10) or given. "
-        "Picture only, on V1, following the project's frame rate and size; a clip at another "
-        "frame rate is conformed by Resolve to real time and the plan says so. fps 'filmed' "
-        "instead makes the timeline at the rate the clips were filmed at, each cut to the "
-        "frames its file holds; clips filmed at different rates are refused. width and height "
-        "set the timeline's size. Items in a bin "
-        "that cannot be placed (timelines, audio-only clips) are listed under skipped. Every "
-        "item is read back (the clip, its first source frame, its length, no gap or overlap). "
-        "The timeline is added to the media-pool bin that is open in Resolve (lands_in_bin). "
-        "Nothing existing is modified or removed; a timeline that does not read back is named "
-        "under left_behind. The current timeline, playhead and page are put back. Dry run "
-        "first; the real run needs its plan_sha.",
+        "Build a new ' [auto]' V1 timeline from a bin or explicit clip list in name, path or given "
+        "order, verified item by item. Restores UI. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "name": {"type": "string", "pattern": " \\[auto\\]$", "minLength": 8,
-                     "description": "Name for the timeline; must end ' [auto]'."},
-            "bin": {"type": "string", "minLength": 1,
-                    "description": "A bin path from the root; its clips are placed. Give this "
-                    "or clips."},
+            "name": {"type": "string", "pattern": " \\[auto\\]$", "minLength": 8},
+            "bin": {"type": "string", "minLength": 1},
             "clips": {"type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": True,
-                      "items": {"type": "string", "minLength": 1},
-                      "description": "Clips to place, by unique id, absolute file path or "
-                      "clip name. Give this or bin."},
-            "order": {"type": "string", "enum": ["name", "path", "given"], "default": "name",
-                      "description": "name or path: natural order of the clip name or file "
-                      "path. given: the order of clips (or the bin as Resolve lists it)."},
-            "fps": {"type": "string", "enum": ["filmed"],
-                    "description": "filmed: the timeline takes the rate the clips were filmed "
-                    "at. Default: the project's."},
-            "width": {"type": "integer", "minimum": 16, "maximum": 16384,
-                      "description": "Timeline width; give height too."},
-            "height": {"type": "integer", "minimum": 16, "maximum": 16384,
-                       "description": "Timeline height; give width too."},
+                      "items": {"type": "string", "minLength": 1}},
+            "order": {"type": "string", "enum": ["name", "path", "given"], "default": "name"},
+            "fps": {"type": "string", "enum": ["filmed"]},
+            "width": {"type": "integer", "minimum": 16, "maximum": 16384},
+            "height": {"type": "integer", "minimum": 16, "maximum": 16384},
             **DRY_RUN,
             **PAGING, "limit": _limit(100, 500)},
          "required": ["project", "name"], "additionalProperties": False},
         timeline_from_clips, title="Build a timeline from clips", annotations=WRITE))
     registry.add(Tool(
         "import_timeline",
-        "Import an FCPXML file as a new timeline whose name ends ' [auto]', its source clips "
-        "imported into the media-pool bin open in Resolve (lands_in_bin). The plan lists what "
-        "the file says: every clip with its lane, record position and length, the transitions, "
-        "and media files missing on this machine. After the real run every video clip is read "
-        "back at its record position and length on some video track (and its ZoomX where the "
-        "file set a static scale), and every transition at its position and length, with the "
-        "kind Resolve placed (a Dip to Color imports as a Cross Dissolve). Keyframed "
-        "transforms and retimes are not read back. Nothing "
-        "existing is modified or removed; a timeline that does not read back is named under "
-        "left_behind. The current timeline, playhead and page are put back. Pass the operator's "
-        "exclude list as exclude: a file with a clip that plays from a file on it is refused, "
-        "and the list's hash is part of the plan_sha. Omitted, nothing is checked and the "
-        "result's exclude_note says so. Dry run first; the real run needs its plan_sha.",
+        "Import an FCPXML file as a new ' [auto]' timeline, verifying video clips and transitions "
+        "read back. Optional exclude list. Restores UI. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "name": {"type": "string", "pattern": " \\[auto\\]$", "minLength": 8,
-                     "description": "Name for the timeline; must end ' [auto]'."},
-            "file": {"type": "string", "minLength": 1,
-                     "description": "Absolute path of the .fcpxml file (rpresolve.interchange "
-                     "or reel write one)."},
-            "exclude": {"type": "string",
-                        "description": "Absolute path of the operator's exclude list, JSON "
-                        "with `takes`, a list of file stems, names or path suffixes. A file "
-                        "with a clip from one is refused."},
+            "name": {"type": "string", "pattern": " \\[auto\\]$", "minLength": 8},
+            "file": {"type": "string", "minLength": 1, "description": "Absolute .fcpxml path."},
+            "exclude": {"type": "string", "description": "Absolute exclude list JSON path."},
             **DRY_RUN,
             **PAGING, "limit": _limit(100, 500)},
          "required": ["project", "name", "file"], "additionalProperties": False},
         import_timeline, title="Import a timeline from FCPXML", annotations=WRITE))
     registry.add(Tool(
         "apply_grade",
-        "Apply a LUT (to one node) or a .drx grade still (with its {num_nodes, labels} "
-        "manifest beside it) to items on one video track of a timeline, and "
-        "read each back. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. "
-        "Always refuses an item whose grade version is remote (shared with "
-        "other timelines); refuses one whose graph is not default unless overwrite is true. After the real run it checks every item on other "
-        "timelines that uses the same media, and reports any grade that changed there as a "
-        "leak. Applying a .drx opens the Color page; the page and timeline are put back. Dry "
-        "run first; the real run needs its plan_sha.",
+        "Apply a LUT (on one node) or a .drx grade still (with label manifest) to video track items "
+        "and read each back. Warns/snapshots non-[auto] timelines; checks for leaks. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string",
-                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
-            "track": {"type": "integer", "minimum": 1, "default": 1,
-                      "description": "The video track (default V1). A montage assembled with a "
-                      "scale-window or crop-window is on track 2; V1 holds only its plates."},
+            "timeline": {"type": "string", "description": "Timeline name or unique id."},
+            "track": {"type": "integer", "minimum": 1, "default": 1},
             "items": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1},
-                      "uniqueItems": True,
-                      "description": "Raw item positions on the track, from 1, a dissolve counted "
-                                     "(timeline_items index; default: all)."},
+                      "uniqueItems": True},
             "lut": {"type": "object", "properties": {
-                "path": {"type": "string",
-                         "description": "A .cube, absolute or relative to Resolve's LUT folder."},
+                "path": {"type": "string"},
                 "node": {"type": "integer", "minimum": 1, "default": 1}},
                 "required": ["path"], "additionalProperties": False},
             "drx": {"type": "object", "properties": {
-                "path": {"type": "string", "description": "Absolute path of the .drx."},
-                "mode": {"type": "integer", "enum": [0, 1, 2], "default": 0,
-                         "description": "0 no keyframes, 1 source timecode, 2 start frames. Mode 0 drops tracking "
-                                        "on window nodes (Resolve 21.2, measured 2026-11-21); use 1 or 2 "
-                                        "for a still with tracked windows."},
-                "manifest": {"type": "string",
-                             "description": "Expected-labels JSON (default: beside the .drx)."}},
+                "path": {"type": "string"},
+                "mode": {"type": "integer", "enum": [0, 1, 2], "default": 0},
+                "manifest": {"type": "string"}},
                 "required": ["path"], "additionalProperties": False},
-            "overwrite": {"type": "boolean", "default": False,
-                          "description": "Also replace grades that are not default."},
+            "overwrite": {"type": "boolean", "default": False},
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
-        apply_grade, title="Apply a grade", annotations=DESTRUCTIVE))
+        apply_grade, title="Apply a grade", annotations=DESTRUCTIVE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "targets": {"type": "array"}},
+            "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "apply_effect",
         "Apply a Fusion macro from production/fusion-macros (effect: its id) to items on one "
@@ -2030,31 +1927,16 @@ def register(registry):
         vertical_apply, title="Finish a montage as 9:16", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "reframe_apply",
-        "Set ZoomX, ZoomY, Pan and Tilt on video items of one track of an ' [auto]' timeline "
-        "from a framing plan (reframe_plan with items), and read each back. Each item takes "
-        "the plan entry for its file; the props are computed for this timeline's size and "
-        "input scaling, which must be the plan's. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. Refused: "
-        "an item with its own Scaling, a clip of another resolution than planned, an entry "
-        "with no crop, a zoom below the fill scale (black would show) unless allow_bars. An "
-        "entry whose move is 'none' writes nothing: centre fill already keeps the head. "
-        "After the real run every item on other timelines using the same media is compared "
-        "and any change is reported as a leak. Dry run first; the real run needs its "
-        "plan_sha.",
+        "Set ZoomX, ZoomY, Pan and Tilt on video track items from a framing plan (reframe_plan "
+        "with items) and read each back. Warns/snapshots non-[auto] timelines; checks for leaks. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string",
-                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
-            "plan": {"type": "string",
-                     "description": "Absolute path of the framing plan JSON reframe_plan wrote."},
-            "track": {"type": "integer", "minimum": 1, "default": 1,
-                      "description": "The video track (default V1). A montage assembled with a "
-                      "scale-window or crop-window is on track 2; V1 holds only its plates."},
+            "timeline": {"type": "string", "description": "Timeline name or unique id."},
+            "plan": {"type": "string", "description": "Absolute framing plan JSON path."},
+            "track": {"type": "integer", "minimum": 1, "default": 1},
             "items": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1},
-                      "uniqueItems": True,
-                      "description": "Raw item positions on the track, from 1, a dissolve counted "
-                                     "(timeline_items index; default: all)."},
-            "allow_bars": {"type": "boolean", "default": False,
-                           "description": "Allow a scale below the fill scale (black bars)."},
+                      "uniqueItems": True},
+            "allow_bars": {"type": "boolean", "default": False},
             **DRY_RUN},
          "required": ["project", "timeline", "plan"], "additionalProperties": False},
         reframe_apply, title="Apply a framing plan", annotations=DESTRUCTIVE))
@@ -2110,28 +1992,24 @@ def register(registry):
             "each node's CDL); a change is reported as a leak. ")
     registry.add(Tool(
         "cdl_apply",
-        "Set the ASC CDL of one node (slope, offset and power as three numbers each, "
-        "saturation as one) on named items of one video track from an explicit list, with "
-        "TimelineItem.SetCDL, and read each back with GetCDL (new in Resolve 21.2). A value "
-        "left out keeps the node's own. " + WARN + "Refused: an item with no node graph, a "
-        "node past its graph's count (node is from 1), a remote grade version (shared with "
-        "every timeline using the clip), an entry with nothing to set. An entry the node "
-        "already carries writes nothing; a node whose CDL is not neutral is replaced with a "
-        "warning and its old values stay in the result (current). " + LEAK +
-        "Dry run first; the real run needs its plan_sha.",
+        "Set ASC CDL (slope, offset, power, saturation) on one node of named video track items "
+        "via SetCDL and read each back with GetCDL. Warns/snapshots non-[auto] timelines; checks for leaks. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "items": {"type": "array", "minItems": 1, "maxItems": 500,
                       "items": {"type": "object", "properties": {
-                          "index": {"type": "integer", "minimum": 1,
-                                    "description": "Raw track position (timeline_items)."},
+                          "index": {"type": "integer", "minimum": 1},
                           "node": {"type": "integer", "minimum": 1, "default": 1},
                           "slope": triple, "offset": triple, "power": triple,
                           "saturation": {"type": "number", "minimum": 0, "maximum": 4}},
                           "required": ["index"], "additionalProperties": False}},
             **DRY_RUN},
          "required": ["project", "timeline", "items"], "additionalProperties": False},
-        cdl_apply, title="Set a node's CDL", annotations=DESTRUCTIVE))
+        cdl_apply, title="Set a node's CDL", annotations=DESTRUCTIVE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "targets": {"type": "array"}},
+            "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "copy_grade",
         "Copy the grade of one item (source) onto other items (targets) of the same video "
@@ -2294,85 +2172,50 @@ def register(registry):
         camera_sound, title="Place camera sound under the picture", annotations=WRITE))
     registry.add(Tool(
         "queue_render",
-        "Queue one render job for an ' [auto]' timeline for a delivery destination (with name and "
-        "target_dir), or with destinations one job for each of several (a ProRes master and the "
-        "web files in one call); a timeline whose name does not end ' [auto]' gets a WARNING and is queued "
-        "as it stands, with no snapshot (queueing changes no timeline); a destination is the only way to queue a render. It never starts a "
-        "render: the operator starts renders. A destination sets format, codec, size, frame rate, "
-        "audio, colour tags and captions, and names the file by the house rule "
-        "(SW001_Guest_01_example-clip_16x9.mp4, Client_slug_master.mov, or for a music "
-        "montage Client_slug_9x16.mp4); it warns, and still queues, when files in the target "
-        "folder or its destination subfolders carry another client prefix; it is refused "
-        "when the folder is missing, on an unmounted share or in a git repository, when the "
-        "file or its sidecar exists or a queued job writes it, and when captions are wanted "
-        "but the timeline has no subtitle track. The timeline is made current only while "
-        "queueing; the current timeline, page and the Deliver page's format and codec are put "
-        "back. The other Deliver fields it sets cannot be read back or restored, and every "
-        "result lists them, with what Resolve's job list holds. Refused while a render runs. "
-        "Dry run first; the real run needs its plan_sha.",
+        "Queue one render job for a delivery destination (or several via destinations) under the "
+        "house file name; never starts a render. Warns on non-[auto] timelines; restores UI. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string", "description": "Timeline name or unique id."},
             "destination": {"type": "string", "minLength": 1,
-                            "description": "A delivery destination, a key in the config's "
-                            "destinations (checked when called, so an overlay edit needs no "
-                            "restart; at start: " + ", ".join(destination_keys()) + ")."},
+                            "description": "Delivery destination key (" + ", ".join(destination_keys()) + ")."},
             "destinations": {"type": "array", "minItems": 2, "maxItems": 12, "uniqueItems": True,
                              "items": {"type": "string", "minLength": 1},
-                             "description": "Instead of destination: several, one job each for "
-                             "the same timeline, planned together under one plan_sha. Each takes "
-                             "the name parts its naming uses. Any refusal queues none; two that "
-                             "name one file are refused; the real run stops at the first job that "
-                             "does not come out clean and lists the rest as not queued."},
+                             "description": "Multiple destinations queued under one plan_sha."},
             "name": {"type": "object", "properties": {
-                "show": {"type": "string", "pattern": f"^{deliver.SHOW}$",
-                         "description": "Show code in capitals, such as SW."},
+                "show": {"type": "string", "pattern": f"^{deliver.SHOW}$"},
                 "episode": {"type": "integer", "minimum": 0, "maximum": 999},
-                "guest": {"type": "string", "pattern": f"^{deliver.WORD}$",
-                          "description": "Letters and digits only."},
-                "index": {"type": "integer", "minimum": 1, "maximum": 99,
-                          "description": "Clip number."},
-                "slug": {"type": "string", "pattern": f"^{deliver.SLUG}$",
-                         "description": "Lowercase words joined by hyphens."},
-                "client": {"type": "string", "pattern": f"^{deliver.WORD}$",
-                           "description": "client_master and montage destinations only."}},
+                "guest": {"type": "string", "pattern": f"^{deliver.WORD}$"},
+                "index": {"type": "integer", "minimum": 1, "maximum": 99},
+                "slug": {"type": "string", "pattern": f"^{deliver.SLUG}$"},
+                "client": {"type": "string", "pattern": f"^{deliver.WORD}$"}},
                 "additionalProperties": False,
-                "description": "Show, episode, guest, index and slug; for client_master and "
-                "the montage destinations (social_9x16_music, youtube_16x9_music), client and slug."},
-            "target_dir": {"type": "string",
-                           "description": "Absolute path of an existing folder outside any "
-                           "git repository (default: the destination's target_dir in the "
-                           "config)."},
+                "description": "File-name parts (show/episode/guest/index/slug, or client/slug)."},
+            "target_dir": {"type": "string", "description": "Absolute target folder outside git."},
             **DRY_RUN},
          "required": ["project", "timeline"],
          "additionalProperties": False},
         queue_render, title="Queue a render", annotations=WRITE,
-        retired_args=QUEUE_RENDER_RETIRED))
+        retired_args=QUEUE_RENDER_RETIRED,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}, "exit_status": {"type": "integer"}},
+            "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "create_captions",
-        "Transcribe an ' [auto]' timeline's audio into captions with Resolve's auto captions "
-        "(Timeline.CreateSubtitlesFromAudio, Resolve Studio). Characters per line and line "
-        "breaks follow the timeline's shape from the config's deliver.captions (default 42 on "
-        "one line for landscape, 16 on two lines for portrait, 24 on two lines for square), so "
-        "burnt-in captions fit a 9:16 frame. A timeline not ending ' [auto]' gets a WARNING in the dry run and is snapshotted (duplicated as '<name> [snapshot <date time>]') before the real run writes. Refused when the timeline already has any subtitle "
-        "item (additive only), while a render runs, and when Resolve lacks a constant the "
-        "settings need. The timeline is made current and the Edit page opened for the call "
-        "(from the Deliver page Resolve returns False); the current timeline and page are put "
-        "back. The subtitle tracks are read back: a call that returns True but "
-        "leaves no item is a failure. Can take about as long as the timeline runs. Dry run "
-        "first; the real run needs its plan_sha. The result's warnings name spans where a "
-        "source's <name>.kinds.json sidecar (from `vertcut transcribe`) says the audio is sung "
-        "or music, and sources with no sidecar: Resolve's auto captions cannot skip them, so "
-        "relabel or delete those caption blocks by hand.",
+        "Run Resolve Studio auto captions on a timeline with no existing subtitle items, sized "
+        "for its aspect shape. Warns/snapshots non-[auto] timelines; restores UI. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string",
-                         "description": "The timeline's name or unique id (one not ending ' [auto]' is warned and snapshotted first)."},
+            "timeline": {"type": "string", "description": "Timeline name or unique id."},
             "language": {"type": "string", "enum": sorted(workflows.CAPTION_LANGUAGES),
-                         "default": "en", "description": "The spoken language."},
+                         "default": "en"},
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
-        create_captions, title="Create auto captions", annotations=WRITE))
+        create_captions, title="Create auto captions", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}}, "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "sync",
         "Stack dual-system sound on a new ' [auto]' timeline: the reference camera clip on "
@@ -2518,25 +2361,14 @@ def register(registry):
         card_set, title="Record a card's answers", annotations=WRITE))
     registry.add(Tool(
         "deliver_captions",
-        "Offline, never Resolve: turn the caption sidecar Resolve renders beside a file for a "
-        "sidecar destination ('<stem>_<track>.ttml', IMSC1, timed from the timeline's timecode "
-        "such as 01:00:00:00) into the zero-based '<stem>.srt' a platform reads. It takes off "
-        "the file's start timecode (ffprobe's timecode tag), refuses when any cue would start "
-        "before 0 or end past the video, never overwrites an .srt, reads the new .srt back "
-        "against the TTML, and moves the TTML to ~/.Trash unless keep_ttml. Refused for a "
-        "burn-in or no-captions destination, inside a git working tree, and when several "
-        "tracks' sidecars sit there and track names none. It writes and moves files, so it "
-        "plans first like the write tools: dry run, then the real run with its plan_sha.",
+        "Offline, never Resolve: convert Resolve's TTML sidecar beside a render to a zero-based "
+        ".srt (subtracting start timecode, verifying cues, moving TTML to Trash unless keep_ttml). Dry run first.",
         {"type": "object", "properties": {
-            "file": {"type": "string", "description": "Absolute path of the rendered file."},
+            "file": {"type": "string", "description": "Absolute rendered file path."},
             "destination": {"type": "string", "minLength": 1,
-                            "description": "The sidecar destination it was rendered for (at "
-                            "start: " + ", ".join(destination_keys()) + ")."},
-            "track": {"type": "string", "minLength": 1,
-                      "description": "The subtitle track whose sidecar to convert, when Resolve "
-                      "wrote more than one."},
-            "keep_ttml": {"type": "boolean", "default": False,
-                          "description": "Leave the .ttml beside the file."},
+                            "description": "Sidecar destination key (" + ", ".join(destination_keys()) + ")."},
+            "track": {"type": "string", "minLength": 1},
+            "keep_ttml": {"type": "boolean", "default": False},
             **DRY_RUN},
          "required": ["file", "destination"], "additionalProperties": False},
         deliver_captions, title="Captions sidecar to .srt", annotations=WRITE))
@@ -2687,48 +2519,40 @@ def register(registry):
         normalize_audio, title="Normalize timeline audio levels", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "quick_export_review",
-        "Personal/scratch mode only: render an [auto] timeline via Resolve 21.1+ "
-        "Project.RenderWithQuickExport() into a local folder outside any git tree. Strictly "
-        "refused unless personal_mode is true, the timeline ends with ' [auto]', no render is "
-        "running, and the output file does not already exist. Client deliverables still use "
-        "queue_render and a human render start. Dry run first; the real run needs its plan_sha.",
+        "Personal/scratch mode only: render an [auto] timeline via RenderWithQuickExport into a "
+        "local folder outside git. Requires personal_mode=true; client renders use queue_render. Dry run first.",
         {"type": "object", "properties": {
             **PROJECT,
-            "timeline": {"type": "string", "minLength": 1,
-                         "description": "Must end with ' [auto]'."},
-            "target_dir": {"type": "string", "minLength": 1,
-                           "description": "Existing absolute folder outside git and iCloud."},
-            "custom_name": {"type": "string", "minLength": 1,
-                            "description": "Output filename stem (never overwrites existing files)."},
+            "timeline": {"type": "string", "minLength": 1, "description": "Must end ' [auto]'."},
+            "target_dir": {"type": "string", "minLength": 1, "description": "Absolute local folder outside git/iCloud."},
+            "custom_name": {"type": "string", "minLength": 1, "description": "Output filename stem."},
             "preset": {"type": "string", "minLength": 1, "default": "H.264 Master",
-                       "enum": list(resolve21.LOCAL_REVIEW_PRESETS),
-                       "description": "Local Quick Export preset installed in Resolve."},
+                       "enum": list(resolve21.LOCAL_REVIEW_PRESETS)},
             "personal_mode": {"type": "boolean", "default": False,
-                              "description": "Must be explicitly true (personal/scratch projects only)."},
+                              "description": "Must be true (personal/scratch projects only)."},
             **DRY_RUN},
          "required": ["project", "timeline", "target_dir", "custom_name"], "additionalProperties": False},
-        quick_export_review, title="Quick export a personal review cut", annotations=WRITE))
+        quick_export_review, title="Quick export a personal review cut", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}}, "required": ["summary", "dry_run"]}))
     registry.add(Tool(
         "create_project",
-        "Personal/scratch mode only: create a fresh Resolve project and apply colour management "
-        "(default preset managed-dwg) and optional Project Settings preset / frame rate, reading "
-        "every setting back. Strictly refused unless personal_mode is true, the project name does "
-        "not already exist, and confirm_switch_from matches the currently open project's exact name. "
-        "Dry run first; the real run needs its plan_sha.",
+        "Personal/scratch mode only: create a fresh Resolve project, apply colour management "
+        "(default managed-dwg) and optional preset/fps, reading back each setting. Requires "
+        "personal_mode=true and confirm_switch_from. Dry run first.",
         {"type": "object", "properties": {
-            "project": {"type": "string", "minLength": 1,
-                        "description": "Name of the new personal project to create."},
-            "confirm_switch_from": {"type": "string",
-                                    "description": "Exact name of the currently open project (required when a project is open)."},
+            "project": {"type": "string", "minLength": 1, "description": "New project name."},
+            "confirm_switch_from": {"type": "string", "description": "Exact currently open project name."},
             "color_preset": {"type": "string", "enum": ["managed", "managed-dwg"],
-                             "default": "managed-dwg",
-                             "description": "Colour management preset to apply and verify."},
-            "settings_preset": {"type": "string",
-                                "description": "Optional Resolve Project Settings preset name to load first."},
-            "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?$",
-                    "description": "Optional project timelineFrameRate (e.g. '24', '23.976', '25', '30')."},
+                             "default": "managed-dwg"},
+            "settings_preset": {"type": "string"},
+            "fps": {"type": "string", "pattern": r"^\d+(\.\d+)?$"},
             "personal_mode": {"type": "boolean", "default": False,
-                              "description": "Must be explicitly true (personal/scratch projects only)."},
+                              "description": "Must be true (personal/scratch projects only)."},
             **DRY_RUN},
          "required": ["project"], "additionalProperties": False},
-        create_project, title="Create a personal Resolve project", annotations=WRITE))
+        create_project, title="Create a personal Resolve project", annotations=WRITE,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
+            "plan_sha": {"type": "string"}}, "required": ["summary", "dry_run"]}))

@@ -359,7 +359,7 @@ class TestSevenMore(Base):
 
 class TestEndToEnd(Base):
     def test_selects_through_the_server(self):
-        env = dict(os.environ, RPRESOLVE_MCP_NO_RESOLVE="1")
+        env = dict(os.environ, RPRESOLVE_MCP_NO_RESOLVE="1", RPRESOLVE_MCP_PROFILE="full")
         p = subprocess.Popen([sys.executable, str(SERVER)], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -376,7 +376,10 @@ class TestEndToEnd(Base):
         out, err = p.communicate(b"".join(json.dumps(r).encode() + b"\n" for r in reqs), timeout=60)
         by_id = {m["id"]: m for m in (json.loads(l) for l in out.decode().splitlines())}
         self.assertEqual(p.returncode, 0, err.decode()[-500:])
-        self.assertIn("selects", [t["name"] for t in by_id[2]["result"]["tools"]])
+        listed = [t["name"] for t in by_id[2]["result"]["tools"]]
+        self.assertIn("selects", listed)
+        for frozen in server.FROZEN_TOOLS:
+            self.assertNotIn(frozen, listed)
         ok = by_id[3]["result"]
         self.assertFalse(ok["isError"])
         self.assertGreater(ok["structuredContent"]["total"], 0)

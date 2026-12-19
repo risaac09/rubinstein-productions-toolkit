@@ -281,8 +281,9 @@ class TestBoundedCaptions(unittest.TestCase):
         # captions are on screen late in the clip: the bar's pixels differ from the same clip without captions
         shot = os.path.join(self.dir, "late.png")
         ffmpeg("-ss", "40.1", "-i", out, "-frames:v", "1", shot)
+        import vertcut_cut as v
         from PIL import Image
-        bar = Image.open(shot).convert("L").crop((300, 1600, 780, 1680))
+        bar = Image.open(shot).convert("L").crop((300, v.CAPTION_BOTTOM - 80, 780, v.CAPTION_BOTTOM))
         self.assertLess(bar.getextrema()[0], 40)                 # the dark bar
         self.assertGreater(bar.getextrema()[1], 200)             # and its white text
 

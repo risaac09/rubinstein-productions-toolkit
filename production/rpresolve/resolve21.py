@@ -6,6 +6,7 @@ rpresolve.resolve21: guarded Resolve 21.1/21.2.1 write workflows:
 - create_project: ProjectManager.CreateProject() gated strictly to personal mode + explicit switch confirmation
 """
 
+import math
 import os
 import time
 
@@ -163,13 +164,31 @@ def smart_reframe_fallback(resolve, project_name, timeline_name, smart_result, p
 
 
 PEAK_NORMALIZE_MODES = ("Sample Peak Program", "True Peak")
+LOUDNESS_TOLERANCE_SINGLE_LU = 3.0
+LOUDNESS_TOLERANCE_RELATIVE_LU = 8.0
+
+
+def _finite_metric(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
 def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
                     normalization_mode="ITU-R BS.1770-4", target_level=-14.0,
                     set_level_mode="relative", true_peak=-1.5,
                     dry_run=True, project_id=None, expect_sha=None, check_cancel=None):
-    """Run Resolve 21.1+ Timeline.NormalizeAudioLevel() on audio items of a track."""
+    """Run Resolve 21.1+ Timeline.NormalizeAudioLevel() on audio items of a track.
+
+    Resolve's NormalizeAudioLevel applies clip gain only and does not accept a brickwall
+    true-peak limiter option; `true_peak` (when not None) is therefore NOT sent in
+    NormalizeAudioOptions, and is enforced as a read-back ceiling check against
+    AnalyzeAudioLevels()["TruePeak"]."""
+    if not _finite_metric(target_level):
+        raise workflows.Refused(f"target_level must be a finite number, got {target_level!r}")
+    true_peak_ceiling = None
+    if true_peak is not None:
+        if not _finite_metric(true_peak) or not (-24.0 <= float(true_peak) <= 0.0):
+            raise workflows.Refused(f"true_peak must be a finite number in -24..0 dBTP, got {true_peak!r}")
+        true_peak_ceiling = float(true_peak)
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     _, tl = api.find_timeline(project, timeline_name)
     tl_name = tl.GetName()
@@ -183,19 +202,21 @@ def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
     policy_warnings = _check_timeline_policy(tl_name)
     is_peak_mode = normalization_mode in PEAK_NORMALIZE_MODES
     level_key = "targetLevel" if is_peak_mode else "targetLoudness"
+    # Keep opts strictly aligned with the keys actually passed to Resolve's NormalizeAudioLevel.
     opts = {"normalizationMode": normalization_mode, level_key: float(target_level),
             "setLevelMode": set_level_mode}
-    if true_peak is not None:
-        opts["truePeak"] = float(true_peak)
-    sha = workflows.plan_sha("normalize_audio", pin.unique_id, tl.GetUniqueId(), track, rows, opts)
+    sha = workflows.plan_sha("normalize_audio", pin.unique_id, tl.GetUniqueId(), track, rows, opts,
+                             true_peak_ceiling)
     out = {"project": {"name": pin.name, "id": pin.unique_id},
            "timeline": {"name": tl_name, "unique_id": tl.GetUniqueId(), "track": track},
-           "options": opts, "targets": rows, "plan_sha": sha, "dry_run": dry_run,
+           "options": opts, "true_peak_ceiling_dbtp": true_peak_ceiling,
+           "targets": rows, "plan_sha": sha, "dry_run": dry_run,
            "policy_warnings": policy_warnings, "results": [], "problems": [],
            "ui_restore_problems": [], "exit_status": 0}
     if dry_run:
+        tp_note = f", verify TruePeak <= {true_peak_ceiling:g} dBTP" if true_peak_ceiling is not None else ""
         out["summary"] = (f"DRY RUN: would normalize {len(rows)} audio item(s) on '{tl_name}' A{track} "
-                          f"to {target_level:g} ({normalization_mode}, {set_level_mode}; plan_sha {sha})")
+                          f"to {target_level:g} ({normalization_mode}, {set_level_mode}{tp_note}; plan_sha {sha})")
         return out
     if expect_sha and expect_sha != sha:
         raise workflows.Refused("the plan changed since the dry run; run the dry run again")
@@ -218,14 +239,30 @@ def normalize_audio(resolve, project_name, timeline_name, track=1, items=None,
         ok = bool(api._safe_call(tl, "NormalizeAudioLevel", [it for _, it in chosen], api_opts))
         if not ok:
             out["problems"].append(f"NormalizeAudioLevel returned False on '{tl_name}' A{track}")
+        tol = (LOUDNESS_TOLERANCE_SINGLE_LU
+               if set_level_mode == "independent" or len(chosen) == 1
+               else LOUDNESS_TOLERANCE_RELATIVE_LU)
         for (idx, it), row in zip(chosen, rows):
             levels = api._safe_call(it, "AnalyzeAudioLevels", normalization_mode) if ok else None
-            if ok and not is_peak_mode and isinstance(levels, dict):
-                integ = levels.get("Integrated")
-                if isinstance(integ, (int, float)) and integ < float(target_level) - 8.0:
+            if ok and isinstance(levels, dict):
+                if not is_peak_mode:
+                    integ = levels.get("Integrated")
+                    if _finite_metric(integ):
+                        if integ < float(target_level) - tol:
+                            out["problems"].append(
+                                f"item {idx} ({row['name']}): Integrated {integ:.1f} LUFS is more than "
+                                f"{tol:g} LU below target {target_level:g} LUFS after normalize"
+                            )
+                        elif integ > float(target_level) + tol:
+                            out["problems"].append(
+                                f"item {idx} ({row['name']}): Integrated {integ:.1f} LUFS is more than "
+                                f"{tol:g} LU above target {target_level:g} LUFS after normalize"
+                            )
+                tp = levels.get("TruePeak") if "TruePeak" in levels else levels.get("True Peak")
+                if true_peak_ceiling is not None and _finite_metric(tp) and tp > true_peak_ceiling + 1e-6:
                     out["problems"].append(
-                        f"item {idx} ({row['name']}): Integrated {integ:.1f} LUFS is more than 8 LU "
-                        f"below target {target_level:g} LUFS after normalize"
+                        f"item {idx} ({row['name']}): TruePeak {tp:.1f} dBTP exceeds ceiling "
+                        f"{true_peak_ceiling:g} dBTP after normalize"
                     )
             out["results"].append({"index": idx, "name": row["name"], "ok": ok, "levels": levels})
     out["ui_restore_problems"] = snap.problems

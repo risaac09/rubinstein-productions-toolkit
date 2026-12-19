@@ -794,18 +794,79 @@ def _take_key(relpath):
     return _norm(os.path.splitext(os.path.basename(str(relpath).split("@")[0]))[0])
 
 
-def taste(looks):
-    """(take keys picked in the review log, looks that won: chosen in the log, or before "over" in a profile line).
+_RULE_PREFERS_RE = re.compile(r"^\s*-\s*rule:\s*prefers\s+(.+?)(?:\s*\(\d+\s+of\s+\d+\))?\s*$", re.I)
+
+
+def _parse_taste_json(path):
+    """Extract preferred directions from structured taste-profile.json."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(doc, dict):
+        return []
+    out = []
+    for r in doc.get("rules") or ():
+        if isinstance(r, dict) and r.get("direction"):
+            out.append(str(r["direction"]).lower())
+    prefers = doc.get("prefers")
+    if isinstance(prefers, dict):
+        for val in prefers.values():
+            if val:
+                out.append(str(val).lower())
+    return out
+
+
+def _parse_taste_md(path):
+    """Extract preferred directions from taste-profile.md ('- Rule: prefers <dir>' and legacy ' over ')."""
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        m = _RULE_PREFERS_RE.match(line)
+        if m:
+            out.append(m.group(1).strip().lower())
+        elif " over " in line.lower():
+            out.append(line.lower().split(" over ")[0])
+    return out
+
+
+def taste(looks, taste_path=None, events_path=None, taste_json_path=None):
+    """(take keys picked in the review log, looks that won from taste-profile.json,
+    '- Rule: prefers <direction>' or legacy ' over ' Markdown lines, and review events).
     The profile orders; it never chooses."""
+    tpath = TASTE if taste_path is None else taste_path
+    epath = EVENTS if events_path is None else events_path
     won = []
-    for line in (open(TASTE).read().lower().splitlines() if os.path.exists(TASTE) else []):
-        if " over " in line:
-            won.append(line.split(" over ")[0])
+    if taste_json_path:
+        won.extend(_parse_taste_json(taste_json_path))
+    if tpath:
+        if str(tpath).lower().endswith(".json"):
+            won.extend(_parse_taste_json(tpath))
+        else:
+            sibling_json = os.path.splitext(tpath)[0] + ".json"
+            if sibling_json != taste_json_path:
+                won.extend(_parse_taste_json(sibling_json))
+            won.extend(_parse_taste_md(tpath))
     picked = set()
-    for line in open(EVENTS) if os.path.exists(EVENTS) else []:
+    event_lines = []
+    if epath and os.path.exists(epath):
+        with open(epath, encoding="utf-8") as f:
+            event_lines = f.read().splitlines()
+    for line in event_lines:
         try:
             e = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("record_type") == "publish_telemetry":
             continue
         opts, ch = e.get("options"), e.get("choice")
         val = e.get("decoded") or (opts.get(ch) if isinstance(opts, dict) else ch)
