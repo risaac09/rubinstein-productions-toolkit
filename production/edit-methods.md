@@ -47,7 +47,7 @@ Run from `production/`; stdlib only, except that `watch sheets` needs ffmpeg and
 | `id` | lowercase words joined by hyphens, the file name |
 | `name`, `summary` | a title and one line |
 | `fits` | tags from `travel`, `event`, `outdoor`, `people`, `food`, `night`, `motion`, `portrait`, `nature`: what footage the method suits |
-| `aspect` | `"16:9"` or `"9:16"` |
+| `aspect` | `"16:9"`, `"9:16"` or `"2.39:1"` (1280x536 drafts, for desqueezed anamorphic) |
 | `fps` | the frame rate the timing was written at |
 | `length_s` | the slots' seconds plus the end black, within one frame |
 | `bpm` | `[low, high]`, the music tempo the cuts suit, or `null` |

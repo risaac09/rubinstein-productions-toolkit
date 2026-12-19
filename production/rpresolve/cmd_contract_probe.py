@@ -411,6 +411,23 @@ def i0(ctx, t):
     ctx.note("Resolve.export_constants", "all present" if not missing else "absent: " + ", ".join(missing))
 
 
+def c0(ctx, t):
+    """CompoundClip object (scripting changelog after 21.2.1): present? Reads only; OpenInTimeline
+    and every editing call are looked up, never made, because they change the open timeline."""
+    ctx.look("TimelineItem.GetCompoundClip", t["video_item"], "GetCompoundClip")
+    ctx.look("MediaPoolItem.GetCompoundClip", t["clip"], "GetCompoundClip")
+    item = t["video_item"]
+    cc = ctx.call("TimelineItem.GetCompoundClip[call]", item, "GetCompoundClip")
+    if cc is None:
+        ctx.note("CompoundClip", "no compound clip object: not on this Resolve, or the first video item is not a compound clip")
+        return
+    for m in ("GetName", "GetUniqueId", "GetStartFrame", "GetEndFrame", "GetTrackCount"):
+        ctx.call(f"CompoundClip.{m}", cc, m)
+    ctx.call("CompoundClip.GetItemListInTrack[video,1]", cc, "GetItemListInTrack", "video", 1)
+    for m in ("OpenInTimeline", "SetTrackEnable", "MoveItems", "CreateCompoundClip"):
+        ctx.look(f"CompoundClip.{m}", cc, m)
+
+
 READ_CHECKS = [
     ("Q0", "Build and product stamp", q0),
     ("Q1", "Project create and settings presets: calls present, reads", q1),
@@ -433,6 +450,7 @@ READ_CHECKS = [
     ("S9", "Audio render formats and codecs", s9),
     ("M0", "Fusion, comp export and import, title insert calls present", m0),
     ("I0", "Timeline import and export calls and export constants present", i0),
+    ("C0", "CompoundClip object: calls present, inner track reads", c0),
 ]
 
 
