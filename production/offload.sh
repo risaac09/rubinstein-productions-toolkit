@@ -32,6 +32,10 @@
 # card is safe when the full copy verifies and `rclone check --one-way <lite-dir> <remote>`
 # passes; no full offsite copy is required. <copy>.offsite.txt records "tier lite" or "tier full".
 #
+# `lite` must know the card to never write onto it. <copy>.card-root records where the card folder was.
+# For a copy made from a folder on the card (DCIM, with no volume UUID of its own) it also records the
+# UUID of the volume that held it, and `lite` works while that volume is still at that path.
+#
 # The lite copy names its card, and is made by this tool: `offload.sh lite <new-lite-dir> <copy-dir>`
 # transcodes each video from the verified copy (ffmpeg; a BRAW's proxy is copied as is) into a folder that does not exist yet (or is
 # empty), and writes <lite-dir>/offload-lite-manifest.txt in the same step: the card id, and per lite
@@ -100,6 +104,19 @@ volume_uuid() {
 
 # dev_of PATH: the device number of the filesystem holding PATH (GNU stat first; macOS stat has no -c). Fails when unknown.
 dev_of() { local d; d=$("$STAT_BIN" -c %d "$1" 2>/dev/null) || d=$("$STAT_BIN" -f %d "$1" 2>/dev/null) || return 1; [ -n "$d" ] && echo "$d"; }
+
+# holding_uuid DIR: the volume UUID of DIR or of the nearest folder above it on the same device (diskutil
+# answers for mount points only, so a card's DCIM folder needs the walk up); none when there is none.
+holding_uuid() {
+  local d u dv
+  d=$(cd -P "$1" 2>/dev/null && pwd -P) && dv=$(dev_of "$d") || { echo none; return; }
+  while u=$(volume_uuid "$d"); [ "$u" = none ] && [ "$d" != / ] && [ "$(dev_of "$(dirname "$d")")" = "$dv" ]; do d=$(dirname "$d"); done
+  echo "$u"
+}
+
+# <copy>.card-root: line 1 where the card folder was. A folder with no volume UUID of its own (VUUID,
+# from card_id) gets a line 2: the UUID of the volume that held it.
+write_root() { (cd -P "$1" && pwd -P && { [ "$VUUID" != none ] || holding_uuid .; }) > "$2"; }
 
 # Sets ID, LHASH, NFILES, NBYTES, VUUID for card $1.
 card_id() {
@@ -172,7 +189,7 @@ cmd_copy() {
 
   if [ -e "$final" ]; then
     if [ -f "$json" ] && grep -q "\"card_id\": \"$ID\"" "$json"; then
-      (cd -P "$card" && pwd -P) > "$parent/$name.card-root" || die "cannot write $parent/$name.card-root"
+      write_root "$card" "$parent/$name.card-root" || die "cannot write $parent/$name.card-root"
       echo "already offloaded: $final (card $ID)"; exit 0
     fi
     die "destination exists: $final; never offloading into it"
@@ -237,7 +254,7 @@ cmd_copy() {
   [ "$ID" = "$id_before" ] || fail "card changed during the copy ($id_before -> $ID); $partial kept"
 
   # Where the card was mounted: `lite` compares devices against it to never write onto the card.
-  (cd -P "$card" && pwd -P) > "$parent/$name.card-root" || fail "cannot write $parent/$name.card-root"
+  write_root "$card" "$parent/$name.card-root" || fail "cannot write $parent/$name.card-root"
   cp "$tmp/sums" "$sums" || fail "cannot write $sums"
   printf '{\n  "card_id": "%s",\n  "listing_hash": "%s",\n  "volume_uuid": "%s",\n  "cam": "%s",\n  "files": %s,\n  "bytes": %s,\n  "offloaded_utc": "%s"\n}\n' \
     "$ID" "$LHASH" "$VUUID" "$cam" "$NFILES" "$NBYTES" "$(now)" > "$tmp/json"
@@ -253,7 +270,9 @@ REMOTE_RE='^[A-Za-z0-9_][A-Za-z0-9_. -]+:'
 # lite_names: copy-relative paths on stdin; stdout is "L <lite file a video needs>" or
 # "C <path>" for a video whose lite name another video also needs, "U <path>" for a file that blocks the verdict: an unknown extension, or a video the lite
 # builder cannot make (r3d, and dng, which may be a CinemaDNG frame sequence). Fail closed: only the known non-video list needs nothing.
-# Panasonic card index files (.b00 .d00 .tbl .cpc .cpg) and DJI sidecars (.lrf, the camera's low-res copy of the .mp4 beside it; .scr; .db) are on that list.
+# Panasonic card index files (.b00 .d00 .tbl .cpc .cpg) and DJI sidecars (.lrf, the camera's low-res copy of the .mp4 beside it; .scr; .db) are on that list,
+# and so are .log and .seq dumps beside the footage. shortcut: .seq counts as a dump, but thermal and machine-vision
+# cameras write video as .seq; move it to the video list before one of those is offloaded.
 # The video list must cover production/rpresolve/card.py VIDEO (test-offload.sh checks it).
 lite_names() {
   awk '
@@ -265,7 +284,7 @@ lite_names() {
         if (!match(b, /\.[^.]*$/)) { print "U " f; continue }
         e = tolower(substr(b, RSTART + 1)); st = substr(b, 1, RSTART - 1)
         if (e ~ /^(r3d|dng)$/) { print "U " f; continue }
-        if (e ~ /^(jpg|jpeg|heic|heif|png|tif|tiff|arw|cr2|cr3|nef|raf|rw2|orf|xml|bin|txt|json|csv|xmp|thm|wav|aif|aiff|mp3|aac|m4a|flac|srt|cpi|bim|bdm|mpl|clpi|sif|rmd|ale|b00|d00|tbl|cpc|cpg|lrf|scr|db)$/) continue
+        if (e ~ /^(jpg|jpeg|heic|heif|png|tif|tiff|arw|cr2|cr3|nef|raf|rw2|orf|xml|bin|txt|json|csv|xmp|thm|wav|aif|aiff|mp3|aac|m4a|flac|srt|cpi|bim|bdm|mpl|clpi|sif|rmd|ale|b00|d00|tbl|cpc|cpg|lrf|scr|db|log|seq)$/) continue
         if (e !~ /^(mov|mp4|m4v|mts|m2ts|mxf|avi|mkv|braw)$/) { print "U " f; continue }
         v++; D[v] = d; B[v] = b; S[v] = st; E[v] = e; cnt[d "/" st]++
         if (e == "braw") braw[d "/" st] = 1
@@ -398,14 +417,20 @@ cmd_lite() {
   [ ! -f "$lite.SHA256SUMS" ] || die "lite dir $lite is an offloaded card folder; the lite tier needs its own tree"
   # Fail closed: refuse on the card's device, and when either device cannot be read (no recorded card root, card gone).
   local cu; cu=$(sed -n 's/.*"volume_uuid": "\([^"]*\)".*/\1/p' "$dir.card.json")
-  [ -n "$cu" ] && [ "$cu" != none ] || die "this copy recorded no volume UUID, so it cannot tell its card from another with the same listing; run copy on the card's mount point (the card's root, not a folder inside it), then lite"
-  local croot; croot=$(cat "$dir.card-root" 2>/dev/null)
+  local croot; croot=$(sed -n 1p "$dir.card-root" 2>/dev/null)
+  local cv="" # set for a copy of a folder on a card (DCIM), which is known by the volume that held it
+  if [ -z "$cu" ] || [ "$cu" = none ]; then
+    cv=$(sed -n 2p "$dir.card-root" 2>/dev/null)
+    [ -n "$cv" ] && [ "$cv" != none ] && [ "$(volume_uuid "$croot")" = none ] \
+      || die "this copy recorded no volume UUID, so it cannot tell its card from another with the same listing; run copy on the same folder again, or on the card's mount point (the card's root), then lite"
+  fi
   [ -n "$croot" ] || die "cannot tell whether $lite is on the card: no mount point is recorded for it; run copy on the card again where it is mounted to record it"
   [ -d "$croot" ] || die "the card's recorded path $croot is not a folder (the card is ejected or mounted elsewhere); run copy on it again where it is now mounted, then lite"
   local id; id=$(sed -n 's/.*"card_id": "\([0-9a-f]*\)".*/\1/p' "$dir.card.json")
   [ -n "$id" ] || die "no card_id in $dir.card.json"
   # A stale mount folder or a same-named card is not the card: its listing must give this copy's card id.
   command -v "$DISKUTIL_BIN" > /dev/null || die "no diskutil ($DISKUTIL_BIN): cannot read the card's volume to check it is the card at $croot"
+  [ -z "$cv" ] || [ "$(holding_uuid "$croot")" = "$cv" ] || die "the volume at $croot is not the one this copy was made from (another card with the same files?); put that card back, or run copy on this one, then lite"
   local got; got=$( (card_id "$croot" 2>/dev/null && echo "$ID") ) || die "cannot list the card at $croot (no files, or unreadable); run copy on it again where it is now mounted, then lite"
   [ "$got" = "$id" ] || die "the card at $croot is not card $id (another card, or this card has changed since the copy: it is $got); run copy on the right card where it is mounted, then lite"
   local near="$lite"; while [ ! -e "$near" ]; do near=$(dirname "$near"); done
@@ -447,7 +472,8 @@ cmd_lite() {
       # so the lite hash is one SHA256SUMS recorded at offload (checked below).
       cp "$dir/$r" "$work/$l" || fail "cannot copy the proxy $r for $s; no lite copy made"
     else
-      "$FFMPEG_BIN" -nostdin -v error -y -i "$dir/$r" -map 0:v:0 -map '0:a?' -c:v libx264 -preset veryfast -crf 28 \
+      # -map_metadata 0: FFmpeg 9.1 otherwise drops creation_time, which the mirror check compares.
+      "$FFMPEG_BIN" -nostdin -v error -y -i "$dir/$r" -map 0:v:0 -map '0:a?' -map_metadata 0 -c:v libx264 -preset veryfast -crf 28 \
         -vf scale=-2:720 -c:a aac -b:a 96k -movflags +faststart "$work/$l" < /dev/null \
         || fail "ffmpeg failed on $s; no lite copy made"
     fi

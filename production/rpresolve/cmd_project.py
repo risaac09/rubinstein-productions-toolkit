@@ -6,7 +6,8 @@ project: start a project from a camera card, resumable (production/project-start
                                   list open questions, index, contact sheets, then the Resolve colour
                                   step; stops at the first step that needs a person; run it again to resume
     project answer SLUG --squeeze F [--clip ID]... [--replace] [--apply]
-                                  record a squeeze answer through `card set`
+                                  record a squeeze answer through `card set`: on the card holding each
+                                  --clip, or with none named on every card not already answered
     project answer SLUG [--resolved] [--resolve-project NAME [--resolve-project-id ID]] [--replace] [--apply]
                                   pin the project by name offline, or capture the open name and id
                                   with --resolved, which also confirms the colour setup
