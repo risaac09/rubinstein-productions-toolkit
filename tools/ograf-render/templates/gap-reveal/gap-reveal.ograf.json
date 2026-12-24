@@ -1,0 +1,44 @@
+{
+  "$schema": "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json",
+  "id": "gap-reveal",
+  "version": "1.0.0",
+  "name": "Gap Reveal",
+  "description": "Progressive word or character reveal with an optional highlighted keyword, inside safe zones for 16:9, 9:16 and 1:1.",
+  "main": "gap-reveal.js",
+  "supportsRealTime": false,
+  "supportsNonRealTime": true,
+  "stepCount": 1,
+  "actionDurations": [
+    { "type": "playAction", "duration": 1000 },
+    { "type": "updateAction", "duration": 0 },
+    { "type": "stopAction", "duration": 416 }
+  ],
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "type": "string", "title": "Text", "gddType": "single-line",
+        "default": "THE GAP BETWEEN SAYING AND DOING"
+      },
+      "highlight": {
+        "type": "string", "title": "Highlighted keyword (optional)", "gddType": "single-line",
+        "default": "GAP"
+      },
+      "mode": {
+        "type": "string", "title": "Reveal mode", "gddType": "select",
+        "gddOptions": { "labels": { "word": "Word by word", "char": "Character by character" } },
+        "enum": ["word", "char"], "default": "word"
+      },
+      "accentColor": {
+        "type": "string", "title": "Accent Color", "gddType": "color-rrggbb",
+        "pattern": "^#[0-9a-f]{6}$", "default": "#c8923a"
+      }
+    },
+    "required": ["text"]
+  },
+  "renderRequirements": [
+    { "resolution": { "width": { "ideal": 1920 }, "height": { "ideal": 1080 } }, "frameRate": { "ideal": 24 } }
+  ],
+  "v_bmd": { "duration": 4 }
+}

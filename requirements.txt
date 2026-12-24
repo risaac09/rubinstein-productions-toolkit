@@ -1,0 +1,133 @@
+# Interpreters and packages, one place. `pip install -r requirements.txt` installs
+# the packages for the Python 3.14 column into a venv outside the repository; CI does
+# exactly that (.github/workflows/ci.yml). On the Mac:
+#   /opt/homebrew/bin/python3.14 -m venv ~/.venvs/rp-tools
+#   ~/.venvs/rp-tools/bin/python -m pip install -r requirements.txt
+# Pillow 11.3.0 was the last release for 3.9, and its security fixes (12.2 and later) need 3.10+,
+# so lutlab, rpstills and vertcut moved off Xcode's 3.9 (ROADMAP, Amendment 3, item 30).
+#
+# Interpreter per tool
+#   scripts/*.sh, tools/vertcut/vertcut             bash 3.2+ and coreutils.
+#   production/resolve_mcp.py (Resolve MCP server)  /usr/bin/python3 (Xcode's 3.9). Stdlib only. Stays on 3.9.
+#   production/rpresolve/, resolve_workflow.py      3.9 under the MCP server. numpy for measure, sync, color, trim review:
+#                                                   the 3.9 line below (numpy 2.0.2, the last NumPy for 3.9), which CI's
+#                                                   rpresolve-tests-3-9 job installs alone; the 3.14 pins also run them.
+#   production/lutlab/                              ~/.venvs/rp-tools (Homebrew 3.14). numpy, scipy, Pillow, OpenCV.
+#   production/rpstills/                            ~/.venvs/rp-tools (3.14). numpy, Pillow, OpenCV, imagehash.
+#   tools/vertcut/lib/vertcut_cut.py                ~/.venvs/rp-tools (3.14). Pillow.
+#   production/resolve_survey.py                    /opt/homebrew/bin/python3.14. Stdlib only, but it
+#                                                   reads Resolve's zstd blobs with compression.zstd,
+#                                                   which exists only from 3.14. On 3.9 its 24 zstd tests skip.
+#
+# Programs outside pip
+#   ffmpeg, ffprobe   production/, tools/vertcut. Homebrew on the Mac; preinstalled on CI's ubuntu-26.04.
+#   exiftool          optional, read by detect when present.
+#   mlx-whisper       vertcut transcribe only, Apple silicon, so not pinned in this file (CI runs on Linux).
+#                     Into the same venv, held at these pins:
+#                     ~/.venvs/rp-tools/bin/python -m pip install -c requirements.txt mlx-whisper==0.4.3
+#   whisperx          rpresolve wordalign only (wordsnap runs without it). Brings torch and torchaudio, about
+#                     1.5 GB, plus the alignment model, fetched once by hand (wordalign says how). Not in CI:
+#                     its tests use stand-ins. Tried at 3.8.6 on Python 3.12 in a venv of its own; run
+#                     wordalign with that venv's python:
+#                     python3.12 -m venv ~/.venvs/whisperx && ~/.venvs/whisperx/bin/pip install whisperx==3.8.6
+#   DaVinci Resolve   its own scripting module, loaded by the MCP server at run time. Not on pip.
+#
+# Environment overrides
+# Every variable the tools read. The defaults suit a Homebrew Mac; set the variable when a program
+# lives elsewhere (Intel Mac, MacPorts, Linux, CI). Unset means the default.
+#
+#   Variable                     Read by                           Default                                   Set it when
+#   RPRESOLVE_FFMPEG             rpresolve measure, sync,          /opt/homebrew/bin/ffmpeg                  ffmpeg is not at the default path.
+#                                delivercheck, reframe, cutlist,
+#                                vertcut segkind
+#   RPRESOLVE_FFPROBE            rpresolve measure, sync,          /opt/homebrew/bin/ffprobe                 ffprobe is not at the default path.
+#                                delivercheck, detect
+#   RPRESOLVE_EXIFTOOL           rpresolve detect                  /usr/local/bin/exiftool                   exiftool is not at the default path.
+#   RPRESOLVE_SURVEY_PYTHON      rpresolve workflows (survey)      /opt/homebrew/bin/python3.14              a Python 3.14+ lives elsewhere.
+#   BRAW2PPM                     lutlab braw-proxy.sh              braw2ppm beside the script                the decoder lives elsewhere.
+#   BRAW_PROXY_LANES             lutlab braw-proxy.sh              2                                         you want more or fewer clips at once.
+#   RPRESOLVE_CONFIG             Resolve MCP deliver_check         none (resolve-config.json alone)          you keep a local overlay of the config.
+#   RPRESOLVE_OVERLAY_CHECK      Resolve MCP queue_render          none (no check)                           your config overlay is derived and a command can say if it is stale.
+#   RPRESOLVE_LOCK               rpresolve ResolveLock             ~/Library/Caches/rpresolve/resolve.lock   the lock file needs another place.
+#   RP_PIPELINE_CONFIG           rpresolve project                 none (paths on the command line)         you keep the landing, work, sheets and indexer settings in a JSON file.
+#   RPRESOLVE_MCP_OUT            Resolve MCP server                ~/Library/Caches/rpresolve/mcp            tool output needs another folder.
+#   RPRESOLVE_MCP_JOURNAL        Resolve MCP server                ~/Library/Logs/rpresolve-mcp/writes.jsonl the write journal needs another file.
+#   RPRESOLVE_MCP_SNAPSHOTS      Resolve MCP server                snapshots/ beside the write journal       project snapshots (.drp) need another folder; never iCloud.
+#   RPRESOLVE_MCP_NO_RESOLVE     Resolve MCP session               unset                                     tests: 1 makes every Resolve connect fail.
+#   RPRESOLVE_MCP_PROFILE        Resolve MCP server                core                                      set full to expose all non-frozen tools in tools/list.
+#   RPRESOLVE_MCP_FROZEN         Resolve MCP server                unset (off)                               set 1 to include frozen tools (apply_effect, vertical_apply, perceive) in tools/list.
+#   RPRESOLVE_SETTINGS_GUARD     rpresolve settingsguard           off                                       you want new-timeline settings reported: on, 1, yes or true.
+#   VERTCUT_PYTHON               tools/vertcut/vertcut             ~/.venvs/rp-tools/bin/python              the Python with Pillow is another one.
+#   VERTCUT_MLX_WHISPER          tools/vertcut/vertcut transcribe  ~/.venvs/rp-tools/bin/mlx_whisper         mlx_whisper is installed elsewhere.
+#   RPSTILLS_LIGHTCRAFT          rpstills develop (trial backend)  unset (apple backend only)                you trial the LightCraft RAW backend: the lightcraft-cli path.
+#   FFMPEG, FFPROBE, PYTHON, CP  tools/ipad-probe (CP: only       ffmpeg, ffprobe, python3, cp from PATH    a-Shell or another shell names them differently.
+#                                verify-copy)
+#   LUTLAB_OUT                   production/lutlab                 none                                      always, unless every command gets --out.
+#   LUTLAB_BRAW2PPM              lutlab/verify.py (BRAW)            lutlab/braw/braw2ppm, beside the source   the BRAW helper was built elsewhere.
+#   BRAW_SDK                     lutlab/braw/build.sh, braw2ppm    /Applications/Blackmagic RAW/Blackmagic   the Blackmagic RAW SDK is installed elsewhere.
+#                                                                  RAW SDK/Mac
+#   BRAW2PPM_OUT                 lutlab/braw/build.sh               lutlab/braw/braw2ppm                      the helper should be built somewhere else.
+#   BRAW_TEST_CLIP               tests/test_braw2ppm.py             unset, so the late-frame test skips       a BRAW clip of many frames is at hand.
+#   LUTLAB_SKIP_RENDER_VERIFY    production/tests/test_lutlab.py   unset                                     tests: any value skips the render-verify test. Needed with
+#                                                                                                            an ffmpeg build whose colour differs from Homebrew's (CI's apt build).
+#   RPRESOLVE_WHISPER_MODEL      rpresolve transcribe (mlx)        mlx-community/whisper-large-v3-turbo      another mlx-whisper model or a local folder.
+#   RPRESOLVE_WHISPER_CPP_MODEL  rpresolve transcribe              none (--model required)                   the whisper.cpp model file lives in one place.
+#                                (whisper.cpp)
+#   RPRESOLVE_WHISPER_CPP_TIMEOUT_S
+#                                rpresolve transcribe              4x the audio length, at least 600 s;      whisper-cli needs longer or shorter: seconds, positive.
+#                                (whisper.cpp)                     6 h when the length is unreadable
+#   RPRESOLVE_RNNOISE_MODEL      rpresolve mixbuild (arnndn)       none (the step's model: required)         one .rnnn model serves every arnndn step.
+#   CHROME                       tools/ograf-render                Google Chrome, then chromium on PATH      Chrome is elsewhere (or --chrome PATH).
+#   OGRAF_LINT                   tools/ograf-render --lint         Resolve's lint-ograf.py                   Resolve's OGraf linter is elsewhere.
+#   RCLONE_BIN                   production/offload.sh safe        rclone from PATH                          rclone has another name or path.
+#   FFMPEG_BIN                   production/offload.sh lite        ffmpeg from PATH                          ffmpeg has another name or path; tests: a stand-in. It must be a real ffmpeg: it makes the lite files the manifest vouches for.
+#   FFPROBE_BIN                  production/offload.sh safe        ffprobe from PATH                         ffprobe has another name or path; tests: a stand-in. safe --lite reads clip durations with it for a lite tree with no manifest.
+#   CI                           tools/ograf-render                unset                                     set by CI runners: Chrome starts with --no-sandbox.
+#   BURST_GATE_DENYLIST          scripts/burst-gate                unset (no extra patterns)                 you keep private regexes for the G2 privacy scan.
+#   DD_BIN, DF_BIN               production/offload.sh             dd, df from PATH                          tests: stand-ins for the system tools.
+#   DISKUTIL_BIN                 production/offload.sh             diskutil from PATH                        tests: a stand-in for diskutil.
+#   STAT_BIN                     production/offload.sh lite        stat from PATH                            tests: a stand-in for stat (the card-volume refusal compares device numbers).
+#   OFFLOAD_NOW                  production/offload.sh             unset (the clock)                         tests: a fixed UTC time stamp.
+#   SMBUTIL_BIN                  production/offload.sh             smbutil from PATH                         tests: a stand-in for smbutil.
+#   OFFLOAD_SMB_ROOT             production/offload.sh             /Volumes                                  shares mount elsewhere; tests: a temp root.
+#   OFFLOAD_FAST_HOST            production/offload.sh             10.10.10.2                                the wired NAS address differs.
+#   OFFLOAD_ROUTE_OVERRIDE       production/offload.sh             unset                                     take a slow route on purpose (--route-override sets it).
+#   RESOLVE_WORKFLOW             tools/ograf-render/test.mjs       production/resolve_workflow.py            tests: another copy of the workflow script.
+#   RP_PIPELINE_CONFIG           footage_index                     none (every setting at its default)       you keep settings in a JSON file: its footage_index section; footage_index/config.example.json lists them.
+#   FOOTAGE_<KEY>                footage_index                     the setting's default                     one setting needs another value than the file's (key in capitals, e.g. FOOTAGE_DB).
+#   FOOTAGE_ROOT                 footage_index                     none (needs --root or roots in the file)  you index one folder with no config file.
+#   FOOTAGE_PYTHON               footage_index/run-weekly.sh       python3 from PATH                         the interpreter with the indexer's packages is another one.
+#   FOOTAGE_LOG                  footage_index/run-weekly.sh       ~/.local/share/footage-index/footage-index.log   the scheduled run logs elsewhere.
+#   OLLAMA_HOST_URL              footage_index captions            http://127.0.0.1:11434                    Ollama listens elsewhere.
+#   FFMPEG_DEB_CACHE            scripts/ci-install-ffmpeg         unset (apt downloads every time)          CI: a directory that keeps the ffmpeg packages between runs.
+#
+# The tools do not find ffmpeg the same way. rpresolve reads RPRESOLVE_FFMPEG and RPRESOLVE_FFPROBE and
+# otherwise uses the Homebrew paths. lutlab and tools/vertcut call bare ffmpeg and ffprobe from PATH, so
+# for lutlab the fix is PATH, and RPRESOLVE_FFMPEG does not reach it.
+#
+# markdown serves scripts/build-site.py (the GitHub Pages site build) and nothing else. The deploy workflow and
+# the pull-request site build both install the version pinned below.
+#
+# Pins are the versions CI installs and the suite was run against on 3.14 (numpy 2.3.5 and scipy 1.16.3
+# have 3.14 wheels; Pillow 13.0.0 is the lowest release that clears the open security alerts). The marked numpy line is for
+# rpresolve on 3.9 only. The Mac's own 3.9 set (numpy 2.0.2, scipy 1.13.1, opencv 5.0.0.93) gave
+# identical lutlab Delta E figures.
+numpy==2.3.5; python_version >= "3.10"
+numpy==2.0.2; python_version < "3.10"
+scipy==1.16.3
+Pillow==13.0.0
+opencv-python-headless==4.10.0.84
+imagehash==4.3.2
+markdown==3.9
+# OpenTimelineIO is a test-only reader: production/tests/test_interchange_otio.py reads the EDL,
+# FCPXML and OTIO files rpresolve.interchange writes back with OTIO's own adapters (the EDL and
+# FCPXML adapters are separate packages since OTIO 0.17; all three Apache-2.0). Nothing in the tools
+# imports it. 0.18.1 ships no 3.14 wheel, so pip builds it from source (cmake and a C++ compiler;
+# CI's runner has both, about 40 s). On the Mac, Homebrew clang needs hidden symbol visibility or
+# OTIO fails at import with "bad any cast" (fixed upstream after 0.18.1), and pybind11 must be
+# pointed at the venv's Python when another Homebrew python3 is first on PATH:
+#   CMAKE_ARGS="-DPYBIND11_FINDPYTHON=ON -DCMAKE_CXX_VISIBILITY_PRESET=hidden" \
+#     ~/.venvs/rp-tools/bin/python -m pip install --no-cache-dir --no-binary opentimelineio -r requirements.txt
+opentimelineio==0.18.1
+otio-cmx3600-adapter==1.0.0
+otio-fcpx-xml-adapter==1.0.0

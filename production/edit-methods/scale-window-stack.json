@@ -1,0 +1,22 @@
+{
+  "edit_method": 1,
+  "id": "scale-window-stack",
+  "name": "Scale window stack",
+  "summary": "One long performance hold, a hard cut, then four shots that each grow from a small window and snap to full frame on the beat, ending on a still hold.",
+  "fits": ["travel", "outdoor", "people", "portrait", "nature"],
+  "aspect": "16:9",
+  "fps": 24,
+  "length_s": 28.58,
+  "bpm": [75, 80],
+  "look": null,
+  "rules": {"reuse": false, "min_shot_s": 1.0, "snap_to_beat": true, "end": null},
+  "slots": [
+    {"role": "hero", "seconds": 11.25, "query": "locked-off medium-wide of a person dancing, playing or working, held for a long time", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "movement", "seconds": 1.5, "query": "person from behind walking away toward a view, they leave frame", "move": "handheld", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "face", "seconds": 4.05, "query": "person facing the camera, calm, centred", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "scale-window", "scale": null, "text": null},
+    {"role": "group", "seconds": 2.15, "query": "group at a table or bench, wide", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "scale-window", "scale": null, "text": null},
+    {"role": "movement", "seconds": 3.45, "query": "person moving toward the lens and out of frame, leaving the place empty", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "scale-window", "scale": null, "text": null},
+    {"role": "figure", "seconds": 3.05, "query": "a person in silhouette, wide to medium", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "scale-window", "scale": null, "text": null},
+    {"role": "closer", "seconds": 3.13, "query": "person in profile standing still over a wide view", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null}
+  ]
+}

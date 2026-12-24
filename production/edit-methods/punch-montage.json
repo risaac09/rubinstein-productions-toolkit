@@ -1,0 +1,30 @@
+{
+  "edit_method": 1,
+  "id": "punch-montage",
+  "name": "Punch montage",
+  "summary": "A long establishing hold with a push and a punch-in, a word beat, then two accelerating bursts of 4 to 5 frame shots into black.",
+  "fits": ["travel", "outdoor", "people", "night", "motion"],
+  "aspect": "16:9",
+  "fps": 24,
+  "length_s": 13.463,
+  "bpm": [140, 145],
+  "look": null,
+  "rules": {"reuse": false, "min_shot_s": 0.12, "snap_to_beat": true, "end": "black:0.7"},
+  "slots": [
+    {"role": "establishing", "seconds": 1.71, "query": "wide of an entrance, gate or main building with people below, daylight, slow push", "move": "push-in", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "zoom-push", "scale": null, "text": null},
+    {"role": "establishing", "seconds": 3.337, "query": "the same take continued, tighter, held nearly still", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": [1.15, 1.15], "text": null},
+    {"role": "place", "seconds": 3.003, "query": "locked-off long-lens view with empty sky or wall for a word", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "text-word", "scale": null, "text": "word"},
+    {"role": "detail", "seconds": 0.5, "query": "a lit sign, lamp or fire at dusk or night, locked off", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "group", "seconds": 0.21, "query": "busy interior with people in the foreground, wide lens", "move": "handheld", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "detail", "seconds": 0.17, "query": "small lit object on a stall or table, mid shot", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "movement", "seconds": 0.2, "query": "moving forward along a path or road, wide, light glide", "move": "forward", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "group", "seconds": 1.21, "query": "high or wide view of a crowd with foreground figures, handheld drift, high frame rate", "move": "handheld", "speed": 0.7, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "movement", "seconds": 1.422, "query": "slow tilt up a wall, tree or structure with a person walking into the lower frame", "move": "tilt-up", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "place", "seconds": 0.167, "query": "low-angle wide of a pale building or bright sky in sun", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": "exposure-flash", "scale": null, "text": null},
+    {"role": "movement", "seconds": 0.166, "query": "walking forward toward people, wide", "move": "forward", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "movement", "seconds": 0.209, "query": "shot from a moving vehicle or bike, wide", "move": "forward", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "group", "seconds": 0.125, "query": "people along a path or waterfront, mid-wide, slight pan", "move": "pan", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "detail", "seconds": 0.167, "query": "a moving object against the sky, bold colour", "move": "static", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null},
+    {"role": "detail", "seconds": 0.167, "query": "a flag, banner or branch against the sky, low angle, slight tilt up", "move": "tilt-up", "speed": 1.0, "transition_out": {"type": "cut", "frames": 0}, "effect": null, "scale": null, "text": null}
+  ]
+}

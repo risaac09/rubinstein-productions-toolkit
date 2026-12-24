@@ -1,0 +1,11 @@
+{
+  "effortLevel": "medium",
+  "permissions": {
+    "deny": [
+      "mcp__Desktop_Commander__write_file",
+      "mcp__Desktop_Commander__edit_block",
+      "mcp__Desktop_Commander__move_file"
+    ],
+    "ask": []
+  }
+}
