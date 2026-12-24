@@ -718,12 +718,17 @@ check "lite covers a card holding .LOG and .SEQ dumps" '[ "$rc" -eq 0 ]'
 run safe --lite "$T/lmd" "$mdd" remote:bucket/lite
 check "and it is safe by the lite tier" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT"'
 
-# 20. A folder's id is file names and sizes only. Another card's folder with the same ones and other bytes
-#     (fixed-size stills under restarted numbers) is not "already offloaded".
-lcard tw; mkdir "$T/atw"; run copy "$T/tw/DCIM" "$T/atw" --cam GH7
-head -c 5000 /dev/urandom > "$T/tw/DCIM/A/C0001.MOV"
-run copy "$T/tw/DCIM" "$T/atw" --cam GH7
-check "a folder with the same names and sizes but other bytes is not called offloaded" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "not its bytes" && ! printf "%s" "$out" | grep -q "already offloaded"'
+# 20. The same id is not proof of the same card: a folder's id is file names and sizes only, and a volume
+#     UUID can repeat (a FAT volume with serial 0). Other bytes are never "already offloaded".
+for twin in folder card; do
+  lcard "tw$twin"; mkdir "$T/atw$twin"; src="$T/tw$twin"; [ "$twin" = card ] || src="$src/DCIM"
+  run copy "$src" "$T/atw$twin" --cam GH7
+  head -c 5000 /dev/urandom > "$T/tw$twin/DCIM/A/C0001.MOV"
+  run copy "$src" "$T/atw$twin" --cam GH7
+  check "a $twin with the same names and sizes but other bytes is not called offloaded" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "not its bytes" && ! printf "%s" "$out" | grep -q "already offloaded"'
+done
+rm -f "$T"/atwcard/*.SHA256SUMS; run copy "$T/twcard" "$T/atwcard" --cam GH7
+check "with the sums gone the refusal is the tool's own line alone" '[ "$rc" -eq 2 ] && [ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" -eq 1 ]'
 
 # 21. An all-zero volume UUID (a FAT volume with serial 0) names no volume.
 lcard z0; mkdir "$T/az0"; FAKE_UUID=00000000-0000-0000-0000-000000000000 run copy "$T/z0/DCIM" "$T/az0" --cam GH7

@@ -18,7 +18,9 @@
 # <CAM>-<id6>.card.json beside it. It works inside _partial-<CAM>-<id6>/ and
 # renames only after every file's read-back hash equals the card's. It never
 # writes to the card, never deletes, and never creates <dest-parent>: a parent
-# that is missing is how a dropped network share looks, so it refuses.
+# that is missing is how a dropped network share looks, so it refuses. Run again
+# on an offloaded card, it compares the card's bytes with SHA256SUMS before it
+# says "already offloaded".
 #
 # The card id is the first 12 hex of sha256(VolumeUUID + the sorted
 # "relpath size" listing), OS junk excluded and mtimes ignored, so a time-zone
@@ -34,8 +36,7 @@
 #
 # `lite` must know the card to never write onto it. <copy>.card-root records where the card folder was.
 # For a copy made from a folder on the card (DCIM, with no volume UUID of its own) it also records the
-# UUID of the volume that held it, and `lite` works while that volume is still at that path. Such a
-# folder's id is file names and sizes only, so `copy` run on it again compares the bytes first.
+# UUID of the volume that held it, and `lite` works while that volume is still at that path.
 #
 # The lite copy names its card, and is made by this tool: `offload.sh lite <new-lite-dir> <copy-dir>`
 # transcodes each video from the verified copy (ffmpeg; a BRAW's proxy is copied as is) into a folder that does not exist yet (or is
@@ -191,9 +192,9 @@ cmd_copy() {
 
   if [ -e "$final" ]; then
     if [ -f "$json" ] && grep -q "\"card_id\": \"$ID\"" "$json"; then
-      # With no volume UUID (a folder on a card) the id is file names and sizes only, which other fixed-size
-      # files under the same names repeat: compare the bytes before calling this card offloaded.
-      [ "$VUUID" != none ] || (cd "$card" && shasum -a 256 -c - > /dev/null 2>&1) < "$sums" \
+      # The same id is not proof of the same card (a folder has no volume UUID, a FAT volume can report
+      # serial 0): compare the bytes before calling this card offloaded.
+      (cd "$card" && shasum -a 256 -c - > /dev/null 2>&1) 2> /dev/null < "$sums" \
         || die "$card has the file names and sizes of $final but not its bytes (or $sums is unreadable), so it is not offloaded; copy it into another destination folder"
       write_root "$card" "$parent/$name.card-root" || die "cannot write $parent/$name.card-root"
       echo "already offloaded: $final (card $ID)"; exit 0
