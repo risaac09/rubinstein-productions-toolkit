@@ -211,6 +211,35 @@ class Chain(unittest.TestCase):
         self.assertIn("CAMA-012345", "\n".join(out))
         self.assertEqual(self.ran("copy"), [])
 
+    def test_a_card_id_of_names_and_sizes_alone_never_takes_a_copy_unread(self):
+        """A folder, or a volume with serial 0: `offload.sh copy` has to compare the bytes before a copy stands for it."""
+        vol = os.path.join(self.dir, "vol")
+        os.makedirs(vol)
+        self.cfg["landing_root"] = os.path.dirname(self.card)
+        cid = self.record()["card_id"]
+        dest = os.path.join(self.dir, "land", "CAMA-" + cid[:6])
+        for suf in ("", ".card.json", ".SHA256SUMS"):
+            os.rename(self.card + suf, dest + suf)
+        uuid = ["11111111-2222-3333-4444-555555555555"]
+
+        def fake(argv, **kw):
+            if argv[1:2] == ["id"]:
+                return 0, f"card_id {cid}\nvolume_uuid {uuid[0]}\n", ""
+            if argv[1:2] == ["copy"]:
+                self.calls.append(argv)
+                return 2, "", "offload: the file names and sizes of the copy but not its bytes"
+            return self.fake(argv, **kw)
+        mock.patch.object(project, "RUN", fake).start()
+        self.go(apply=True, card=vol, cam="CAMA")  # a real volume UUID: taken without a re-read
+        self.assertEqual((self.state()["cards"], self.ran("copy")), ([dest], []))
+        for n, weak in enumerate(("none", "00000000-0000-0000-0000-000000000000"), 1):
+            uuid[0] = weak
+            rc, out = self.go(apply=True, card=vol)
+            self.assertIn("needs --cam", out)
+            rc, out = self.go(apply=True, card=vol, cam="CAMA")
+            self.assertEqual((rc, len(self.ran("copy"))), (2, n))
+            self.assertIn("not its bytes", out)
+
     def test_a_resume_needs_the_copy_itself_not_only_its_record(self):
         """The five shortcuts past a copy: only a folder that is there, for this very card, with every listed file, is taken."""
         vol = os.path.join(self.dir, "vol")
@@ -224,7 +253,7 @@ class Chain(unittest.TestCase):
 
         def fake(argv, **kw):
             if argv[1:2] == ["id"]:
-                return 0, f"card_id {ids[0]}\nfiles 2\n", ""
+                return 0, f"card_id {ids[0]}\nvolume_uuid 11111111-2222-3333-4444-555555555555\nfiles 2\n", ""
             return self.fake(argv, **kw)
         mock.patch.object(project, "RUN", fake).start()
 

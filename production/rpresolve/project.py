@@ -304,12 +304,13 @@ def _sheets_out(cfg, slug, what, card):
 
 
 def _volume_id(target):
-    """The full card id `offload.sh id` gives a mounted card."""
+    """The full card id `offload.sh id` gives a mounted card, and whether it is weak: with no volume UUID (a folder,
+    a FAT volume with serial 0) it is file names and sizes only, which another card can share."""
     rc, out, err = RUN([OFFLOAD, "id", target])
     ids = dict(l.split(" ", 1) for l in out.splitlines() if " " in l)
     if rc != 0 or "card_id" not in ids:
         raise Stop(f"offload.sh id failed: {(err or out).strip()[-200:]}")
-    return ids["card_id"]
+    return ids["card_id"], ids.get("volume_uuid", "none").strip("0-") in ("", "none")
 
 
 def _prove_copy(card, card_id=None, after="nothing was copied or changed"):
@@ -343,20 +344,22 @@ def step_copy(ch, target, cam):
         ch.mark("copy", "skipped", "a card folder with its record: not copied again")
         return target
     if ch.st["cards"] and not cam:  # a volume again, with no --cam: the resume of the copy made earlier
-        cid = _volume_id(target)
-        held = [c for c in ch.st["cards"] if os.path.basename(c).endswith("-" + cid[:6])] or ch.st["cards"][-1:]
-        _prove_copy(held[-1], cid)
-        ch.add_card(held[-1])
-        ch.mark("copy", "done", "card " + ch.card)
-        return ch.card
+        cid, weak = _volume_id(target)
+        if not weak:
+            held = [c for c in ch.st["cards"] if os.path.basename(c).endswith("-" + cid[:6])] or ch.st["cards"][-1:]
+            _prove_copy(held[-1], cid)
+            ch.add_card(held[-1])
+            ch.mark("copy", "done", "card " + ch.card)
+            return ch.card
     if not cam:
-        raise Stop("needs --cam CAM (2 to 12 of A-Z 0-9) to copy a card volume")
+        raise Stop("needs --cam CAM (2 to 12 of A-Z 0-9) to copy a card volume, or to compare one "
+                   "with no volume UUID with its copy again")
     land = ch.cfg["landing_root"]
     if not land:
         raise Stop("needs a landing root (--landing, or landing_root in the pipeline config)")
-    cid = _volume_id(target)
+    cid, weak = _volume_id(target)
     dest = os.path.join(land, f"{cam}-{cid[:6]}")
-    if os.path.isfile(dest + rpcard.RECORD):
+    if os.path.isfile(dest + rpcard.RECORD) and not weak:  # weak: `copy` compares the bytes first
         _prove_copy(dest, cid)
         ch.add_card(dest)
         ch.mark("copy", "done", "already copied to " + dest)
