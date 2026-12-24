@@ -34,7 +34,8 @@
 #
 # `lite` must know the card to never write onto it. <copy>.card-root records where the card folder was.
 # For a copy made from a folder on the card (DCIM, with no volume UUID of its own) it also records the
-# UUID of the volume that held it, and `lite` works while that volume is still at that path.
+# UUID of the volume that held it, and `lite` works while that volume is still at that path. Such a
+# folder's id is file names and sizes only, so `copy` run on it again compares the bytes first.
 #
 # The lite copy names its card, and is made by this tool: `offload.sh lite <new-lite-dir> <copy-dir>`
 # transcodes each video from the verified copy (ffmpeg; a BRAW's proxy is copied as is) into a folder that does not exist yet (or is
@@ -111,7 +112,8 @@ holding_uuid() {
   local d u dv
   d=$(cd -P "$1" 2>/dev/null && pwd -P) && dv=$(dev_of "$d") || { echo none; return; }
   while u=$(volume_uuid "$d"); [ "$u" = none ] && [ "$d" != / ] && [ "$(dev_of "$(dirname "$d")")" = "$dv" ]; do d=$(dirname "$d"); done
-  echo "$u"
+  # A FAT volume with serial 0 reports an all-zero UUID, which names no volume.
+  case "$u" in *[1-9a-fA-F]*) echo "$u" ;; *) echo none ;; esac
 }
 
 # <copy>.card-root: line 1 where the card folder was. A folder with no volume UUID of its own (VUUID,
@@ -189,6 +191,10 @@ cmd_copy() {
 
   if [ -e "$final" ]; then
     if [ -f "$json" ] && grep -q "\"card_id\": \"$ID\"" "$json"; then
+      # With no volume UUID (a folder on a card) the id is file names and sizes only, which other fixed-size
+      # files under the same names repeat: compare the bytes before calling this card offloaded.
+      [ "$VUUID" != none ] || (cd "$card" && shasum -a 256 -c - > /dev/null 2>&1) < "$sums" \
+        || die "$card has the file names and sizes of $final but not its bytes (or $sums is unreadable), so it is not offloaded; copy it into another destination folder"
       write_root "$card" "$parent/$name.card-root" || die "cannot write $parent/$name.card-root"
       echo "already offloaded: $final (card $ID)"; exit 0
     fi
