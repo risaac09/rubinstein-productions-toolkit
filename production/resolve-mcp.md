@@ -543,28 +543,62 @@ choose the file.
 `resolve_status` compares Blackmagic's scripting `CHANGELOG.md` with
 `SCRIPTING_AUDITED_DATE` and `SCRIPTING_AUDITED_VERSION` in
 `rpresolve/mcp/tools_read.py`; set both after an audit. Last audited:
-21.2.1 (changelog of 27 Nov 2026), on Resolve Studio 21.2.1.7, 2026-12-10.
-Each item of its changelog, checked in `DaVinciResolveScript.pyi`:
+21.2.2 (changelog of 11 Dec 2026), read against the code on 2026-12-25. The
+21.2.1 rows were first written on Resolve Studio 21.2.1.7, 2026-12-10. Each item
+of the two changelogs, checked in `DaVinciResolveScript.pyi`, 21.2.2 first:
 
 | Change | Here |
 |---|---|
-| Database APIs deprecated for Project Library APIs (`GetCurrentProjectLibrary`, `GetProjectLibraryList`, `SetCurrentProjectLibrary`) | Unused. The toolkit never switches databases or libraries, and no tool opens a project. Could add the library's name to `resolve_status`, for a project name held in two libraries. |
+| `CompoundClip` object, from `GetCompoundClip` on a timeline item or a pool clip, with the inner tracks, items, markers, stills and edits | Unused: no tool builds or opens a compound clip. Only `contract-probe` looks for it, reads only. |
+| Compound clips need `OpenInTimeline` before track and delete calls | Not used, as above. |
+| `MediaPoolItem.SetClipProperty` applies custom FPS values | Used: `link_proxies` sets a clip no timeline uses to the rate it was filmed at (`FPS`), reads it back and says when it did not take. Whether a rate that failed before takes now is not run live. |
+| `TimelineItem.SetClipEnabled` works inside a compound clip that is not open | Used: `clip_state` `enable` and `disable`, on the items of a timeline only. Not run live. |
+| `TimelineItem` marker calls count from the clip on stills, single frames and adjustment clips | Read only: `copy_attributes` compares `GetMarkers` of the source and the targets. `trim_review_markers` uses the timeline's own markers, which this does not touch. |
+| Database APIs deprecated for Project Library APIs (`GetCurrentProjectLibrary`, `GetProjectLibraryList`, `SetCurrentProjectLibrary`) | Unused. The toolkit never switches databases or libraries, and no tool opens a saved project. Could add the library's name to `resolve_status`, for a project name held in two libraries. |
 | `Get/SetLeftOffset`, `Get/SetRightOffset` now fail on items that are not media-backed | Used: `GetLeftOffset` is read in `timeline_items` and in `apply_effect`'s frame check, both through a safe call, so a Fusion comp, generator or adjustment clip now reads `left_offset` null. Nothing sets an offset. |
 | `TimelineItem.DecomposeInPlace` | Unused, not needed: no tool builds compound clips. |
-| `TimelineItem.SetStart`, `SetEnd` | Unused, useful: `assemble_timeline` and `cut` report an item one frame off its plan ("item 29 is 30 frames, planned 29") and stop there; `SetEnd` could trim it to the plan and read it back. `trim_review` could apply a reviewed trim the same way. |
+| `TimelineItem.SetStart`, `SetEnd` | `SetEnd` is used: `assemble_timeline` trims each overlay still to its planned length with it and reads the length back. `SetStart` is unused. A span one frame off its plan ("item 29 is 30 frames, planned 29") is still reported and not trimmed, and `trim_review` applies no trim. |
 | `Folder.SetName` | Unused, not needed: bins are named when made. |
 | `GetClipProperty` option `skipEmpty` | Unused, not needed. |
 | Render settings `RenderAtSourceResolution`, `DisableSizingAndBlankingOutput`, `FlatPass` | `FlatPass` and `DisableSizingAndBlankingOutput` are used by `queue_render` (`flat_pass`, `disable_sizing`), read back from the job list and switched off on the Deliver page after the job; not run live. `RenderAtSourceResolution` is unused: by the stub it works in Individual clips mode only, and a destination job is one file in Single clip mode. |
 | Remote rendering workstations | Unused, not needed: one machine renders. |
 | `ImportTimelineFromFile` option `setProjectSettings` (default True) | Used: `import_timeline` passes False, so a file cannot reset the open project's settings. Run live 2026-12-10: a 29.97 FCPXML imported into a 24 fps project, every clip read back. |
-| `Timeline.GetSelectedClips` returns transitions | Unused. |
+| `Timeline.GetSelectedClips` returns transitions | Used: `save_powergrade` grabs only when the one item asked for is what is selected on the video tracks. |
+| `Project.GetTimelineFromUniqueId`, `Timeline.GetItemsByUniqueIds` | Unused, not needed: every tool finds a timeline by walking the list, by id or exact name, and refuses a name two timelines have; items go by track position. |
 | `SetFades` changes are saved with the project | Unused. May explain T18 (a music fade that read back and did not render); `assemble_timeline` keeps baking the fade until a render shows `SetFades` working. |
 | A conflicting timeline name no longer opens a modal dialog | Used: every builder calls `CreateEmptyTimeline` and refuses an existing name first, so this only removes a way to hang. |
 | Fusion calls deferred while a save is in progress | Used: `apply_effect` and `vertical_apply` build comps, and a snapshot saves the project just before a write. |
 | README audio-mapping offsets were swapped | Not used: `SetAudioMapping` here sets `track_mapping` only (T39). |
 
-The stub of 21.2 was not kept, so the stub was not diffed; each change
-above was found in the 21.2.1 stub.
+No older stub was kept, so none was diffed; each change above was found in the
+21.2.2 stub, or, where it names no call, in the changelog alone.
+
+What the stub offers and no tool calls (by name, so a name two classes share
+counts as called when either is; `contract-probe` is left out). A test holds the
+first column to the code:
+
+| Not called | Why |
+|---|---|
+| Photo page: `GetPhotoAlbumCount`, `GetPhotoAlbumByIndex`, `GetCurrentPhotoAlbum`, `SetCurrentPhotoAlbum`, `GetPhotoAlbum`, `GetPhotoList`, `GetCurrentItem`, `DeletePhotos`, `GetRatings`, `SetRatings`, `CreateEmptyPhotoAlbum`, `CreatePhotoAlbumFromPhotos`, `DeletePhotoAlbums`, `AddToPhotoAlbum`, `GetPhotosInPhotoAlbum`, `GetPhotoQuickExportRenderPresets`, `SetPhotoRenderSettings`, `RenderPhotosWithQuickExport` | Stills go through `rpstills/`. |
+| Compound and Fusion clips: `GetCompoundClip`, `OpenInTimeline`, `CreateCompoundClip`, `CreateFusionClip`, `DecomposeInPlace` | No tool builds one. |
+| Projects and libraries: `LoadProject`, `CloseProject`, `DeleteProject`, `ImportProject`, `ArchiveProject`, `RestoreProject`, `CreateFolder`, `DeleteFolder`, `OpenFolder`, `GotoRootFolder`, `GotoParentFolder`, `GetFolderListInCurrentFolder`, `GetProjectLastModifiedTime`, `GetProjectAttributesInCurrentFolder`, `GetCurrentProjectLibrary`, `GetProjectLibraryList`, `SetCurrentProjectLibrary`, `LoadCloudProject`, `CreateCloudProject`, `ImportCloudProject`, `RestoreCloudProject` | Which project is open is a person's choice. |
+| Render control: `StartRendering`, `StopRendering`, `DeleteAllRenderJobs`, `GetRemoteRenderingWorkstations`, `SetRenderJobRemoteWorkstation`, `GetRenderJobRemoteWorkstation` | A person starts renders, and a delete names one job. |
+| Presets: `GetRenderPresetList`, `LoadRenderPreset`, `SaveAsNewRenderPreset`, `UpdateRenderPreset`, `DeleteRenderPreset`, `ImportRenderPreset`, `ExportRenderPreset`, `SetQuickExportEnabledForRenderPreset`, `GetProjectSettingsPresetList`, `SaveCurrentProjectSettingsAsNewPreset`, `UpdateProjectSettingsPreset`, `DeleteProjectSettingsPreset`, `ImportProjectSettingsPreset`, `ExportProjectSettingsPreset`, `GetBurnInPresetList`, `LoadBurnInPreset`, `DeleteBurnInPreset`, `ImportBurnInPreset`, `ExportBurnInPreset`, `GetFairlightPresets`, `ApplyFairlightPresetToCurrentTimeline`, `GetAudioRenderFormats`, `GetAudioRenderCodecs` | A delivery destination sets each field itself. |
+| The application: `Quit`, `GetVersion`, `IsStudio`, `SetHighPriority`, `DisableBackgroundTasksForCurrentResolveSession`, `GetKeyframeMode`, `SetKeyframeMode`, `GetLayoutPresetList`, `LoadLayoutPreset`, `UpdateLayoutPreset`, `SaveLayoutPreset`, `DeleteLayoutPreset`, `ImportLayoutPreset`, `ExportLayoutPreset`, `GetKeyboardPresetList`, `GetCurrentKeyboardPreset`, `LoadKeyboardPreset`, `DeleteKeyboardPreset`, `ImportKeyboardPreset`, `ExportKeyboardPreset`, `GetUserPreferencesPresetList`, `LoadUserPreferencesPreset`, `SaveUserPreferencesPreset`, `DeleteUserPreferencesPreset`, `ImportUserPreferencesPreset`, `ExportUserPreferencesPreset` | The person's own setup. `GetVersionString` gives the version. |
+| Media storage: `GetMediaStorage`, `GetMountedVolumeList`, `GetFileList`, `RevealInStorage`, `AddItemListToMediaPool`, `AddClipMattesToMediaPool`, `AddTimelineMattesToMediaPool`, `StartCloneMedia`, `StopCloneMedia`, `GetCloneStatus`, `SetCloneToolSettings` | `ingest` imports by path, and card copies are made outside Resolve. |
+| Pool clips and bins: `SetName`, `GetMediaId`, `GetTimeline`, `GetParentFolder`, `GetIsFolderStale`, `RefreshFolders`, `ImportFolderFromFile`, `DeleteFolders`, `MoveFolders`, `DeleteTimelines`, `CreateTimelineFromClips`, `CreateStereoClip`, `CreateMulticamClip`, `SetSelectedClip`, `ExportMetadata`, `GetThirdPartyMetadata`, `SetThirdPartyMetadata`, `UnlinkClips`, `UnlinkProxyMedia`, `LinkFullResolutionMedia`, `ReplaceClip`, `ReplaceClipPreserveSubClip`, `MonitorGrowingFile`, `GetClipMatteList`, `GetTimelineMatteList`, `DeleteClipMattes` | Not asked for. `timeline_from_clips` appends clip by clip, so each length is checked. |
+| Analysis and speech: `AnalyzeForIntellisearch`, `ResetIntellisearchAnalysis`, `AnalyzeForSlate`, `PerformAudioClassification`, `ClearAudioClassification`, `SetTranscription`, `ClearTranscription`, `GenerateSpeech` | Not asked for. |
+| Moving and cutting items: `MoveItems`, `DeleteGaps`, `SetClipsLinked`, `AutoAlignClips`, `RippleDeleteSilence`, `SetStart`, `SetLeftOffset`, `SetRightOffset`, `GetRightOffset`, `GetPosition`, `SetPosition`, `ImportIntoTimeline`, `InsertTitleIntoTimeline`, `InsertFusionTitleIntoTimeline`, `InsertFusionCompositionIntoTimeline`, `InsertAudioToCurrentTrackAtPlayhead`, `PerformMulticamSmartSwitch`, `FlattenMulticam` | The tools build new timelines and leave a person's edit alone. A scripted title ripples (T53). |
+| Tracks and timelines: `Export`, `SetTrackName`, `SetTrackEnable`, `SetTrackLock`, `GetIsTrackLocked`, `GetTrackTypeAndIndex`, `GetStartTimecode`, `SetStartTimecode`, `ConvertTimelineToStereo`, `AnalyzeDolbyVision`, `SetVoiceIsolationState`, `GetSourceAudioChannelMapping`, `SetSourceAudioChannelMapping` | Not asked for; `interchange` writes FCPXML and EDL offline. |
+| Item details: `GetType`, `GetSourceStartTime`, `GetSourceEndTime`, `GetFades`, `SetFades`, `AddFlag`, `ClearFlags`, `SetClipColor`, `ClearClipColor`, `GetStereoConvergenceValues`, `GetStereoLeftFloatingWindowParams`, `GetStereoRightFloatingWindowParams`, `UpdateSidecar` | Not asked for; fades are baked (T18). |
+| Markers by custom data and marker deletes: `GetMarkerByCustomData`, `GetMarkerCustomData`, `UpdateMarkerCustomData`, `DeleteMarkersByColor`, `DeleteMarkerAtFrame`, `DeleteMarkerByCustomData` | Markers are added only. |
+| Takes and Fusion comps: `AddTake`, `GetTakeByIndex`, `DeleteTakeByIndex`, `FinalizeTake`, `GetFusionCompByIndex`, `GetFusionComp`, `ImportFusionComp`, `DeleteFusionCompByName` | `color_versions` selects a take; a comp is emptied and used again, since the delete failed (T9). |
+| Colour: `ResetAllGrades`, `ResetAllNodeColors`, `ApplyArriCdlLut`, `EncryptDCTL`, `GetClipsInTimeline` | A reset wipes a grade with no name in the call; ARRI and DCTL encryption are not asked for; group members are read item by item. |
+| Covered by another call: `ExportCurrentFrameAsStill`, `GetCurrentClipThumbnailImage`, `GetTimelineFromUniqueId`, `GetItemsByUniqueIds` | `ExportFrame`, `ExportThumbnails` and a walk of the timelines. |
+
+`GetProperty`, `SetProperty`, `GetSetting` and `SetSetting` are deprecated in the
+stub's README and still called where a tool writes one value and reads it back;
+`transform_apply`'s newer keys and `settings_set` use the replacements.
 
 Pan and Tilt were re-checked on 21.2.1 (10 Dec 2026) with the stock
 `tilt-fixture` (9:16 at scale entire image to fit), set through

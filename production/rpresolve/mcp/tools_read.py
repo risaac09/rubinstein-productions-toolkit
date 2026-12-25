@@ -78,7 +78,7 @@ def _server_info():
 SCRIPTING_CHANGELOG = ("/Library/Application Support/Blackmagic Design/DaVinci Resolve/"
                        "Developer/Scripting/CHANGELOG.md")
 # What the toolkit's API knowledge was last audited against; update both after a scripting audit.
-SCRIPTING_AUDITED_DATE, SCRIPTING_AUDITED_VERSION = "27 Nov 2026", "21.2.1"
+SCRIPTING_AUDITED_DATE, SCRIPTING_AUDITED_VERSION = "11 Dec 2026", "21.2.2"
 
 
 def _scripting_info():
