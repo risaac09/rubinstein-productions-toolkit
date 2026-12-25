@@ -148,8 +148,9 @@ class TestOutputBlanking(Base):
                                   timelineOutputResolutionHeight="1080")
         with self.assertRaisesRegex(workflows.Refused, "output resolution of 'Look .auto.'"):
             call("output_blanking", self.args("set_timeline"), self.resolve)
-        self.look.settings["timelineOutputResMatchTimelineRes"] = "1"  # then the two are stale
-        call("output_blanking", self.args("set_timeline"), self.resolve)
+        for holder in (self.look, self.project):  # then the two are stale; the project's counts too
+            with mock.patch.dict(holder.settings, timelineOutputResMatchTimelineRes="1"):
+                call("output_blanking", self.args("set_timeline"), self.resolve)
 
     def test_refusals(self):
         cases = [(self.args("set_timeline", 1), "takes no items"),
@@ -170,6 +171,8 @@ class TestOutputBlanking(Base):
             _, real = self.run_tool("output_blanking", self.args("set_timeline"))
         self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
         self.assertIn("FAILED", real["summary"])
+        self.assertIn(f"edges from the top left corner read {rf.NO_BLANKING}, asked {SET}",
+                      real["summary"])
         with mock.patch.object(rf.Item, "SetOutputBlanking", lambda it, b: True):
             _, real = self.run_tool("output_blanking", self.args("set_items", 1))
         row = real["results"][0]

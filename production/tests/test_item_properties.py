@@ -111,6 +111,16 @@ class TestSetProperties(Base):
         self.assertIn("FAILED: AnchorPointY reads -25.3125, asked -30.0 (the rest reads as asked)",
                       real["summary"])
 
+    def test_a_refused_call_and_a_moved_group_are_reported(self):
+        with mock.patch.object(rf.Item, "SetProperties", lambda it, p: False):
+            _, real = self.run_tool("transform_apply", self.args({"index": 1, "opacity": 80}))
+        self.assertIn("'returned': False", real["summary"])
+        self.assertNotIn("the rest reads as asked", real["summary"])
+        with mock.patch("rpresolve.grade.changed_graphs", return_value=["pre-clip"]):  # T67
+            _, real = self.run_tool("transform_apply", self.args({"index": 1, "opacity": 80}))
+        self.assertIn("(T67)", real["summary"])
+        self.assertEqual(real["exit_status"], 1)
+
     def test_the_timeline_is_current_for_the_write_and_pixels_are_unknown_without_it(self):
         self.project.current = self.edit
         current, takes = [], rf.Item.SetProperties

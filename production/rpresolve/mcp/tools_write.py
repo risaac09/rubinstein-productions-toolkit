@@ -580,11 +580,14 @@ def transform_apply(args, ctx):
                                       "transform", what="properties or grade")
         for x in r["results"]:
             if not x["ok"]:
-                d = x["detail"]
+                d = x["detail"]  # text when the item's colour group moved (T67)
+                short = (isinstance(d, dict) and d.get("returned") is True
+                         and d["differs"] and not d["also_changed"])
                 r["summary"] += f"; #{x['index']} {x['name']} FAILED: " + (", ".join(
                     f"{p} reads {v['read_back']}, asked {v['asked']}"
-                    for p, v in d["differs"].items()) + " (the rest reads as asked)"
-                    if d.get("differs") and not d["also_changed"] else str(d))
+                    for p, v in d["differs"].items()) + (
+                        " (the rest reads as asked)" if len(d["differs"]) < len(d["read_back"])
+                        else "") if short else str(d))
         return r
 
     def run():
@@ -794,7 +797,8 @@ def output_blanking(args, ctx):
             r["applied"] = int(r["results"][0]["ok"])
             r["summary"] = (
                 (f"set {where} to {bars}, read back" if r["applied"] else
-                 f"FAILED to set {where}: it reads {r['results'][0]['detail']['read_back']}")
+                 f"FAILED to set {where}: the picture's edges from the top left corner read "
+                 f"{r['results'][0]['detail']['read_back']}, asked {r['edges']}")
                 + (f"; BLANKING LEAKED to {len(r['leaks'])} other timeline(s) or item(s)"
                    if r["leaks"] else "; no other timeline's and no item's own changed")
                 + _ui(r))
@@ -862,7 +866,8 @@ def clip_state(args, ctx):
         what = (f"set the render cache of the {output} output to {r['wanted']} on" if output else
                 args["action"])
         r["summary"] = _items_summary(r, what, f"did {what}", "clip state", what="state")
-        no = [f"#{x['index']}" for x in r["results"] if x["detail"].get("refused")]
+        no = [f"#{x['index']}" for x in r["results"]
+              if isinstance(x["detail"], dict) and x["detail"].get("refused")]
         if no:
             r["summary"] += (f"; RESOLVE REFUSED {', '.join(no)}: the call answered False and "
                              "the state reads as before, so set it on screen")

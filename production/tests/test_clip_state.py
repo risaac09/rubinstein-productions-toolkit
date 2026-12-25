@@ -79,6 +79,12 @@ class TestCaches(StateBase):
                               "RESOLVE REFUSED #1" in real["summary"]),
                              (False, refused, 1, refused))
 
+    def test_a_moved_colour_group_is_reported(self):
+        with mock.patch("rpresolve.grade.changed_graphs", return_value=["pre-clip"]):  # T67
+            _, real = self.run_state("disable", 1)
+        self.assertIn("(T67)", real["results"][0]["detail"])
+        self.assertEqual(real["exit_status"], 1)
+
     def test_an_answer_is_read_however_it_is_spelled_and_shown_as_it_came(self):
         for answer, word in ((True, "enabled"), ("Enabled", "enabled"), (" ON ", "enabled"),
                              (1.0, "enabled"), (0, "disabled"), (False, "disabled"),

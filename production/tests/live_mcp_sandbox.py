@@ -594,6 +594,7 @@ def main():
                             items=[{"index": 1, **values}])
             d = ((r.get("results") or [{}])[0].get("detail")) or {}
             named = (what.startswith("anchor_y") and not err and r.get("leaks") == []
+                     and isinstance(d, dict) and d.get("returned") is True
                      and list(d.get("differs") or {}) == ["AnchorPointY"]
                      and not d.get("also_changed"))
             check(items_ok(err, r) or named, f"transform_apply set {what} "

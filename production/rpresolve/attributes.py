@@ -167,10 +167,13 @@ def _known(name, edges, size):
 def _one_size(project, tl, size):
     """Refused where the output resolution reads as another than the timeline's: which of the
     two the blanking counts in is not known, and a wrong guess would read as bars."""
-    if str(api._safe_call(tl, "GetSetting", "timelineOutputResMatchTimelineRes")) == "1":
+    def read(key):
+        return api._safe_call(tl, "GetSetting", key) or api._safe_call(project, "GetSetting", key)
+
+    if str(read("timelineOutputResMatchTimelineRes")) == "1":
         return
     for key, now in zip(("timelineOutputResolutionWidth", "timelineOutputResolutionHeight"), size):
-        got = api._safe_call(tl, "GetSetting", key) or api._safe_call(project, "GetSetting", key)
+        got = read(key)
         if got not in (None, "") and api._as_number(got) != now:
             raise Refused(f"the output resolution of '{tl.GetName()}' is not its own "
                           f"{size[0]}x{size[1]} ({key} reads {got}); which of the two the "
