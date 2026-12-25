@@ -7,7 +7,8 @@ not ending [auto] warns and snapshots first (a failed snapshot writes nothing). 
 back decides each result whatever the call answered, and effects that cannot be read are
 kept apart from none, so nothing is added to an item whose list is unknown.
 
-The fakes stand in for calls no live Resolve has answered here yet (resolve-traps.md T69).
+The fake refuses AddEffect on a timeline that is not current, as Resolve Studio 21.2.2 did
+on 2026-12-25 (resolve-traps.md T69); SetIsEnabled and SetIndex are the stub's, not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_item_effects
 """
@@ -24,7 +25,7 @@ sys.path.insert(0, str(HERE))
 import resolve_fakes as rf  # noqa: E402
 from test_ported_tools import Base  # noqa: E402
 from test_reframe_apply import call  # noqa: E402
-from rpresolve import snapshot, workflows  # noqa: E402
+from rpresolve import api, snapshot, workflows  # noqa: E402
 
 BLUR = {"category": "ofx", "id": "ofx.blur", "name": "Gaussian Blur"}
 GLOW = {"category": "ofx", "id": "ofx.glow", "name": "Glow"}
@@ -198,7 +199,7 @@ class TestItemEffectSet(FxBase):
         self.assertEqual((glow.enabled, real["results"][0]["ok"], real["exit_status"]),
                          (True, False, 1))
 
-        self.items[0].on_add_effect = lambda: self.other.AddEffect("ofx", "ofx.blur")
+        self.items[0].on_add_effect = lambda: self.put(self.other, "ofx.blur")
         _, real = self.run_tool("item_effect_set", add)
         self.assertEqual((real["results"][0]["ok"], real["leaks"]), (True, ["Edit V1 #1"]))
         self.assertIn("EFFECT LEAKED to 1 item(s)", real["summary"])
@@ -307,6 +308,88 @@ class TestItemEffectSet(FxBase):
         self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]["returned"],
                           real["exit_status"]), (True, [None], 0))
         self.assertEqual(self.ids(self.items[0]), ["ofx.blur", "ofx.blur", "ofx.glow"])
+
+    def test_each_write_is_made_with_its_timeline_current_and_the_ui_is_put_back(self):
+        self.assertIsNot(self.project.current, self.look)
+        self.put(self.items[0], "ofx.glow")
+        current = []
+
+        def noting(method):
+            def call_it(*a):
+                current.append((method.__name__, self.project.current.name))
+                return method(*a)
+            return call_it
+
+        with mock.patch.object(rf.Item, "AddEffect", noting(rf.Item.AddEffect)), \
+                mock.patch.object(rf.Effect, "SetIsEnabled", noting(rf.Effect.SetIsEnabled)), \
+                mock.patch.object(rf.Effect, "SetIndex", noting(rf.Effect.SetIndex)):
+            for args in (self.args("add", category="ofx", effect_id="ofx.blur"),
+                         self.args("disable", effect_id="ofx.blur"),
+                         self.args("enable", effect_id="ofx.blur"),
+                         self.args("move", effect_id="ofx.blur", to_index=1)):
+                _, real = self.run_tool("item_effect_set", {**args, "items": [1]})
+                self.assertEqual((real["results"][0]["ok"], real["exit_status"],
+                                  real["ui_restore_problems"]), (True, 0, []))
+                self.assertIs(self.project.current, self.edit)
+        self.assertEqual(current, [(name, "Look [auto]") for name in
+                                   ("AddEffect", "SetIsEnabled", "SetIsEnabled", "SetIndex")])
+
+    def test_a_timeline_that_cannot_be_made_current_is_not_written_to(self):
+        add = self.args("add", category="ofx", effect_id="ofx.blur")
+        dry = call("item_effect_set", add, self.resolve)
+        with mock.patch.object(rf.Project, "SetCurrentTimeline", lambda p, tl: False):
+            with self.assertRaisesRegex(api.WriteNotApplied, "'Look \\[auto\\]' current to write"):
+                call("item_effect_set", {**add, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                     self.resolve)
+        self.assertNotIn("AddEffect", self.names())
+
+    def test_what_the_switch_shows_is_what_is_written_to(self):
+        """The items and effects are fetched again once the timeline is current."""
+        add = {**self.args("add", category="ofx", effect_id="ofx.blur"), "items": [1]}
+        dry = call("item_effect_set", add, self.resolve)
+        real_run = {**add, "dry_run": False, "plan_sha": dry["plan_sha"]}
+        switch, listed = rf.Project.SetCurrentTimeline, rf.Item.GetEffects
+
+        # A build that lists an item's effects only with its timeline current.
+        self.put(self.items[0], "ofx.blur")
+
+        def only_current(it, category):
+            return listed(it, category) if self.project.current is self.look else []
+
+        with mock.patch.object(rf.Item, "GetEffects", only_current):
+            real = call("item_effect_set", real_run, self.resolve)
+        self.assertIn("nothing was added", real["results"][0]["detail"]["not_written"])
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+        self.assertNotIn("AddEffect", self.names())
+
+        # The handles from before the switch are stale: a disable must use the new ones.
+        stale = self.items[0]
+        off = {**self.args("disable", effect_id="ofx.blur"), "items": [1]}
+
+        def renew(project, tl):
+            if tl is self.look:
+                tl.tracks["video"][0] = [rf._copy_item(it) for it in tl.tracks["video"][0]]
+            return switch(project, tl)
+
+        with mock.patch.object(rf.Project, "SetCurrentTimeline", renew):
+            _, real = self.run_tool("item_effect_set", off)
+        self.assertEqual((real["results"][0]["ok"], stale.effects[0].enabled,
+                          self.look.tracks["video"][0][0].effects[0].enabled),
+                         (True, True, False))
+
+        # An edit between the plan and the switch: the positions no longer name the plan's items.
+        def edited(project, tl):
+            if tl is self.look:
+                tl.tracks["video"][0] = tl.tracks["video"][0][1:]
+            return switch(project, tl)
+
+        dry = call("item_effect_set", {**add, "items": [2]}, self.resolve)
+        with mock.patch.object(rf.Project, "SetCurrentTimeline", edited):
+            with self.assertRaisesRegex(workflows.Refused, "changed since the plan"):
+                call("item_effect_set", {**add, "items": [2], "dry_run": False,
+                                         "plan_sha": dry["plan_sha"]}, self.resolve)
+        self.assertNotIn("AddEffect", self.names())
+        self.assertIs(self.project.current, self.edit)
 
     def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
         self.put(self.other, "ofx.glow")

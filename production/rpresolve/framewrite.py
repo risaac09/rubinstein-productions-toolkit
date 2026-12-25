@@ -8,9 +8,10 @@ With `compare` it writes an off and on pair for a before and after sheet: the fr
 is, then the same frame with the named colour nodes (Graph.SetNodeEnabled) or the one item
 effect (Effect.SetIsEnabled) switched off, and then each is switched back on and read back,
 also when the second export fails. That changes the project for a moment, so it is a write:
-it keeps gradewrite's snapshot, UI restore and leak check. Whether ExportFrame shows a node
-or effect toggle at once is not run live by this toolkit; a pair that comes out identical
-is refused, and its files are removed.
+it keeps gradewrite's snapshot, UI restore and leak check. ExportFrame showed a node toggle
+at once on Resolve Studio 21.2.2 on 2026-12-25; an effect toggle is not run live, and it is
+made with the timeline current (T69). A pair that comes out identical is refused, and its
+files are removed.
 
 Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
 src/server.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5 (timeline_frame,
@@ -45,9 +46,9 @@ def _roi(roi):
 def _switches(item, n, compare):
     """What `compare` names on item n, as (rows, flip, sig). rows are the colour nodes
     [{what, node, label, enabled}] or the one effect [{what, category, index, id, name,
-    enabled}]; flip(row, on) switches one and answers whether it then reads as asked (the
-    read decides, whatever the setter answered or raised); sig is what a leak would change
-    on another item."""
+    enabled}]; flip(item, row, on) switches one and answers whether it then reads as asked
+    (the read decides, whatever the setter answered or raised); sig is what a leak would
+    change on another item."""
     nodes, effect = compare.get("nodes"), compare.get("effect")
     if bool(nodes) == bool(effect):
         raise Refused("compare names colour nodes (nodes, each an index or a label) or one "
@@ -58,14 +59,16 @@ def _switches(item, n, compare):
         at = {i: g["nodes"][i - 1] for g, i in found}
         rows = [{"what": f"node {i}", "node": i, "label": at[i]["label"],
                  "enabled": at[i]["enabled"]} for i in sorted(at)]
-        return rows, (lambda r, on: gradewrite._node_write(
-            item, "SetNodeEnabled", r["node"], on, "enabled", on)[0]), gradewrite._node_sig
-    e, row = effects._select(item, n, effect["category"], None, effect["index"])[0]
+        return rows, (lambda it, r, on: gradewrite._node_write(
+            it, "SetNodeEnabled", r["node"], on, "enabled", on)[0]), gradewrite._node_sig
+    row = effects._select(item, n, effect["category"], None, effect["index"])[0][1]
 
-    def flip(r, on):
-        api._safe_call(e, "SetIsEnabled", on)
+    def flip(it, r, on):
+        for e, x in effects._live(it, r["category"]) or []:
+            if (x["index"], x["id"]) == (r["index"], r["id"]):
+                api._safe_call(e, "SetIsEnabled", on)
         return any((x["index"], x["id"], x["enabled"]) == (r["index"], r["id"], on)
-                   for _, x in effects._live(item, r["category"]) or [])
+                   for _, x in effects._live(it, r["category"]) or [])
 
     return [{"what": f"{row['category']} effect {row['index']}", **row}], flip, effects._sig
 
@@ -79,10 +82,10 @@ def _shot(tl, frame, opts, path):
     return res, res.get("error") or f"ExportFrame wrote no {os.path.basename(path)}"
 
 
-def _back_on(flip, row):
+def _back_on(flip, it, row):
     """Whether the node or effect reads as on after switching it back on."""
     try:
-        return flip(row, True)
+        return flip(it, row, True)
     except Exception:  # a read that fails is not on; it must not stop the other switches
         return False
 
@@ -195,13 +198,13 @@ def export_frame(resolve, project_name, timeline, path, frame=0, roi=None, max_d
     pin.check(pm)
     playhead = api._safe_call(tl, "GetCurrentTimecode")
 
-    def one(_item, _target):
+    def one(it, _target):
         done, res, error = [], {}, None
         try:
             res, error = _shot(tl, frame, opts, pair["on"])
             for r in ([] if error else todo):
                 done.append(r)  # before the call: a switch that did not read back may have landed
-                if not flip(r, False):
+                if not flip(it, r, False):
                     error = f"{r['what']} did not read back as off"
                     break
             if not error:
@@ -209,7 +212,7 @@ def export_frame(resolve, project_name, timeline, path, frame=0, roi=None, max_d
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
         finally:  # each one back as it was, also after a failed export, and read back
-            stuck = [r["what"] for r in done if not _back_on(flip, r)]
+            stuck = [r["what"] for r in done if not _back_on(flip, it, r)]
         if not error:
             same, out["pixels_compared"] = _same_picture(pair["on"], pair["off"])
             if same:
@@ -234,7 +237,8 @@ def export_frame(resolve, project_name, timeline, path, frame=0, roi=None, max_d
     if compare:
         gradewrite._write(resolve, project, pm, pin, tl, all_items,
                           [{"index": n, "name": item.GetName(), "media_id": _media_id(item)}],
-                          out, check_cancel, out["policy_warnings"], one, sig=sig)
+                          out, check_cancel, out["policy_warnings"], one, sig=sig,
+                          current=bool(compare.get("effect")))
     else:
         snap = api.UISnapshot(resolve, project)
         with snap:

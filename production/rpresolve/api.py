@@ -445,11 +445,12 @@ def set_setting_checked(obj, key, value):
 @contextlib.contextmanager
 def timeline_current(resolve, project, tl):
     """Make `tl` current for the block and put the UI back after. An item's Pan and Tilt are
-    read and written in the current timeline's pixels (trap T27), so framing is written here."""
+    read and written in the current timeline's pixels (trap T27), so framing is written here,
+    and AddEffect answers False on a timeline that is not current (T69)."""
     with UISnapshot(resolve, project):
         if not project.SetCurrentTimeline(tl) or \
                 _safe_call(_safe_call(project, "GetCurrentTimeline"), "GetUniqueId") != tl.GetUniqueId():
-            raise WriteNotApplied(f"could not make '{tl.GetName()}' current to write its framing")
+            raise WriteNotApplied(f"could not make '{tl.GetName()}' current to write to it")
         yield
 
 

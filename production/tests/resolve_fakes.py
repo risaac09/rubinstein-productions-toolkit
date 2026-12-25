@@ -186,8 +186,9 @@ _ITEM_IDS = itertools.count(1)
 
 
 class Effect(Fake):
-    """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). Not seen
-    live: the index is taken as the 1-based place among the item's effects of one category."""
+    """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). The index
+    is the stub's: the 1-based place among the item's effects of one category. What the two
+    setters do is not seen live."""
 
     def __init__(self, item, category, id, name=None, enabled=True):
         self.item, self.category, self.id = item, category, id
@@ -242,15 +243,19 @@ class Item(Fake):
         return t
 
     effects = ()  # Effect objects, every category together
-    add_effect_returns = True  # False: AddEffect answers None
+    add_effect_returns = True  # False: AddEffect answers False and adds nothing
 
     def AddEffect(self, category, id):
         _log(self, "AddEffect", self.uid, category, id)
         hook = self.__dict__.get("on_add_effect")
         if hook:
             hook()
-        if not self.add_effect_returns:
-            return None
+        # Live (Resolve Studio 21.2.2, 2026-12-25): False, and nothing added, on a timeline that
+        # is not current. The timeline is the one that handed this item out.
+        tl = self.__dict__.get("handed_out_by")
+        project = tl.__dict__.get("project") if tl else None
+        if not self.add_effect_returns or (project is not None and project.current is not tl):
+            return False
         e = Effect(self, category, id)
         self.effects = [*self.effects, e]  # a new list: a copy made earlier keeps its own
         return e
@@ -348,7 +353,11 @@ class Timeline(Fake):
 
     def GetItemListInTrack(self, kind, index):
         tracks = self.tracks.get(kind, [])
-        return list(tracks[index - 1]) if 1 <= index <= len(tracks) else None
+        if not 1 <= index <= len(tracks):
+            return None
+        for it in tracks[index - 1]:
+            it.handed_out_by = self  # Item.AddEffect asks whether this timeline is current
+        return list(tracks[index - 1])
 
     def holds_items(self):
         return any(track for tracks in self.tracks.values() for track in tracks)

@@ -2137,8 +2137,7 @@ def register(registry):
         "a new_name the item already has, an item that is not a take selector or a take past "
         "its count, a group the project does not have (create_group makes it), a create_group "
         "name the project already has. An item already in that state writes nothing. " + LEAK +
-        "create_group, remove_from_group and rename_version are not run live. Dry run first; "
-        "the real run needs its plan_sha.",
+        "Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(gradewrite.ACTIONS)},
@@ -2180,7 +2179,9 @@ def register(registry):
         "count. An item already in that state writes nothing. After the real run the "
         "effect lists of every other item on this track and of every item on other "
         "timelines using the same media are compared with before; a change is reported as "
-        "a leak. Not run live yet (T69). Dry run first; the real run needs its plan_sha.",
+        "a leak. The real run makes the timeline current, which AddEffect needs (T69), and "
+        "puts the UI back. enable, disable and move are not run live yet. Dry run first; the "
+        "real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(effects.ACTIONS)},
@@ -2211,8 +2212,8 @@ def register(registry):
         "the action does not take or lacks, an item with no node graph, a node past the "
         "graph's count, a label that matches no node or more than one, a remote grade "
         "version. An item whose node is already in that state writes nothing. " + LEAK +
-        "Node colour and cache mode are compared too. The four setters are not run live "
-        "yet (T70). Dry run first; the real run needs its plan_sha.",
+        "Node colour and cache mode are compared too. Dry run first; the real run needs its "
+        "plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(gradewrite.NODE_ACTIONS)},
@@ -2253,9 +2254,9 @@ def register(registry):
         "outside the item, a node or effect the item does not have, a remote grade "
         "version, nothing that is on. A pair whose two pictures are identical (the same "
         "bytes, or the same pixels where Pillow is installed) is refused and no file is "
-        "kept: the preview was stale or the node does nothing at that frame. Whether "
-        "ExportFrame shows a toggle at once is not run live. Dry run first; the real run "
-        "needs its plan_sha.",
+        "kept: the preview was stale or the node does nothing at that frame. compare on an "
+        "effect makes the timeline current for the write and is not run live. Dry run first; "
+        "the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string", "minLength": 1,

@@ -6,8 +6,8 @@ fakes: dry run then plan_sha, the write read back, the journal, the refusals, a 
 another timeline, and on a timeline not ending [auto] the warning and the snapshot taken
 first (a failed snapshot writes nothing). color_versions' create_group, remove_from_group
 and rename_version are this toolkit's own and are covered here too. export_frame's compare (an off and on pair) is
-covered too: the fake's picture changes with every node and effect switch, which no live
-Resolve has shown this toolkit yet.
+covered too: the fake's picture changes with every node and effect switch. Resolve Studio
+21.2.2 showed a node switch at once on 2026-12-25; an effect switch is not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_ported_tools
 """
@@ -131,8 +131,8 @@ class GItem(rf.Item):
 
 class GTimeline(rf.Timeline):
     """A timeline with ExportFrame (which moves the playhead, to test the put back). The
-    picture it writes changes with every node and effect switch on its video items; whether
-    Resolve's own export shows a switch at once is not run live."""
+    picture it writes changes with every node and effect switch on its video items, as
+    Resolve's did for a node (T70); for an effect that is not run live."""
 
     on_export = None  # on_export(opts) -> an answer to give instead of writing; it may raise
 
@@ -542,8 +542,16 @@ class TestExportFramePair(Base):
     def test_one_item_effect_is_switched_off_and_back_on(self):
         fx = self.items[0].AddEffect("ofx", "blur")
         rf.CALLS.clear()
-        _, real = self.run_tool("export_frame",
-                                self.args({"effect": {"category": "ofx", "index": 1}}))
+        current, takes = [], rf.Effect.SetIsEnabled
+
+        def noting(e, on):
+            current.append(self.project.current.name)
+            return takes(e, on)
+
+        with mock.patch.object(rf.Effect, "SetIsEnabled", noting):
+            _, real = self.run_tool("export_frame",
+                                    self.args({"effect": {"category": "ofx", "index": 1}}))
+        self.assertEqual((current, self.project.current), (["Look [auto]"] * 2, self.edit))
         self.assertEqual(self.trace(), ["pair.on.jpg", ("SetIsEnabled", "blur", False),
                                         "pair.off.jpg", ("SetIsEnabled", "blur", True)])
         self.assertEqual((fx.enabled, real["written"], real["exit_status"]), (True, True, 0))
