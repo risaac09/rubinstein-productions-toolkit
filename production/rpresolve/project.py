@@ -298,17 +298,19 @@ class Chain:
         return rc, out, err
 
 
-def _sheets_out(cfg, slug, what):
-    return os.path.join(cfg["sheets_root"], slug, what) if cfg["sheets_root"] else None
+def _sheets_out(cfg, slug, what, card):
+    # one folder a card: `sheets` refuses an -o folder that exists, so a second card needs its own
+    return os.path.join(cfg["sheets_root"], slug, what, os.path.basename(card)) if cfg["sheets_root"] else None
 
 
 def _volume_id(target):
-    """The full card id `offload.sh id` gives a mounted card."""
+    """The full card id `offload.sh id` gives a mounted card, and whether it is weak: with no volume UUID (a folder,
+    a FAT volume with serial 0) it is file names and sizes only, which another card can share."""
     rc, out, err = RUN([OFFLOAD, "id", target])
     ids = dict(l.split(" ", 1) for l in out.splitlines() if " " in l)
     if rc != 0 or "card_id" not in ids:
         raise Stop(f"offload.sh id failed: {(err or out).strip()[-200:]}")
-    return ids["card_id"]
+    return ids["card_id"], ids.get("volume_uuid", "none").strip("0-") in ("", "none")
 
 
 def _prove_copy(card, card_id=None, after="nothing was copied or changed"):
@@ -342,20 +344,22 @@ def step_copy(ch, target, cam):
         ch.mark("copy", "skipped", "a card folder with its record: not copied again")
         return target
     if ch.st["cards"] and not cam:  # a volume again, with no --cam: the resume of the copy made earlier
-        cid = _volume_id(target)
-        held = [c for c in ch.st["cards"] if os.path.basename(c).endswith("-" + cid[:6])] or ch.st["cards"][-1:]
-        _prove_copy(held[-1], cid)
-        ch.add_card(held[-1])
-        ch.mark("copy", "done", "card " + ch.card)
-        return ch.card
+        cid, weak = _volume_id(target)
+        if not weak:
+            held = [c for c in ch.st["cards"] if os.path.basename(c).endswith("-" + cid[:6])] or ch.st["cards"][-1:]
+            _prove_copy(held[-1], cid)
+            ch.add_card(held[-1])
+            ch.mark("copy", "done", "card " + ch.card)
+            return ch.card
     if not cam:
-        raise Stop("needs --cam CAM (2 to 12 of A-Z 0-9) to copy a card volume")
+        raise Stop("needs --cam CAM (2 to 12 of A-Z 0-9) to copy a card volume, or to compare one "
+                   "with no volume UUID with its copy again")
     land = ch.cfg["landing_root"]
     if not land:
         raise Stop("needs a landing root (--landing, or landing_root in the pipeline config)")
-    cid = _volume_id(target)
+    cid, weak = _volume_id(target)
     dest = os.path.join(land, f"{cam}-{cid[:6]}")
-    if os.path.isfile(dest + rpcard.RECORD):
+    if os.path.isfile(dest + rpcard.RECORD) and not weak:  # weak: `copy` compares the bytes first
         _prove_copy(dest, cid)
         ch.add_card(dest)
         ch.mark("copy", "done", "already copied to " + dest)
@@ -437,7 +441,7 @@ def step_ask(ch, card):
         return
     names = [next((k["relpath"] for k in c["clips"] if k["clip_id"] == o[len("squeeze "):]), None) for o in squeeze]
     only = [os.path.join(card, n) for n in names if n]
-    out = _sheets_out(ch.cfg, ch.slug, "questions")
+    out = _sheets_out(ch.cfg, ch.slug, "questions", card)
     ch.say(f"  open: squeeze for {len(squeeze)} clip(s): " + ", ".join(o[len('squeeze '):] for o in squeeze[:6])
            + (" ..." if len(squeeze) > 6 else ""))
     if out and only:
@@ -465,7 +469,7 @@ def step_index(ch, card):
 
 
 def step_sheets(ch, card):
-    out = _sheets_out(ch.cfg, ch.slug, "sheets")
+    out = _sheets_out(ch.cfg, ch.slug, "sheets", card)
     if not out:
         ch.mark("sheets", "skipped", "no sheets root configured")
         ch.say("  no sheets root: skipped")
@@ -615,6 +619,34 @@ def _squeeze_held(card, clips):
     else:
         hit = [c for c in card["clips"] if c["clip_id"] not in own] or card["clips"]
     return [c["clip_id"] for c in hit if rpcard.squeeze_answer(card, c)[0] is not None]
+
+
+def _squeeze_plan(st, clips, replace):
+    """[(card, [name])] that `card set --squeeze` writes: each card with the named clips it holds,
+    or with none named every card not already answered (no names then: the card's default), and
+    with `replace` every card. Refused for a name no card holds, when nothing is left to answer,
+    and, without `replace`, when an answer a card holds would change."""
+    plan, seen, answered = [], set(), None
+    for card in st["cards"]:
+        c = rpcard.load(card)
+        names = sorted(clips & {n for k in c["clips"] for n in (k["clip_id"], os.path.basename(k["relpath"]))})
+        seen.update(names)
+        if clips and not names:
+            continue
+        held = [] if replace else _squeeze_held(c, clips)
+        if held:
+            why = (f"{os.path.basename(card)}: squeeze is already answered for {len(held)} clip(s) "
+                   f"({', '.join(held[:3])}{' ...' if len(held) > 3 else ''}); give --replace to change it")
+            if clips or any(o.startswith("squeeze ") for o in c["open"]):
+                raise ProjectError(why)
+            answered = answered or why  # nothing open on this card: the answer is for another one
+            continue
+        plan.append((card, names))
+    if clips - seen:
+        raise ProjectError(f"no such clip on the project's cards: {', '.join(sorted(clips - seen))}")
+    if not plan:
+        raise ProjectError(answered)
+    return plan
 
 
 def _profile_plan(st, profile, clips, replace):
@@ -768,19 +800,12 @@ def answer(cfg, slug, apply, squeeze=None, clips=(), resolved=False, say=print,
     if not ch.st["cards"]:
         raise ProjectError(f"{slug}: no card in {ch.path}; run project start first")
     profiles = _profile_plan(ch.st, profile, set(clips), replace) if profile is not None else []
-    if squeeze is not None:
-        for card in ch.st["cards"] if not replace else ():
-            held = _squeeze_held(rpcard.load(card), set(clips))
-            if held:
-                raise ProjectError(f"{os.path.basename(card)}: squeeze is already answered for {len(held)} clip(s) "
-                                   f"({', '.join(held[:3])}{' ...' if len(held) > 3 else ''}); "
-                                   "give --replace to change it")
-        args = ["--squeeze", f"{squeeze:g}"] + [a for c in clips for a in ("--clip", c)]
-        for card in ch.st["cards"]:
-            rc, out, err = RUN(module("card", "set", card, *args, *(["--apply"] if apply else [])))
-            say(out.strip() or err.strip())
-            if rc != 0:
-                return 1
+    for card, names in _squeeze_plan(ch.st, set(clips), replace) if squeeze is not None else ():
+        rc, out, err = RUN(module("card", "set", card, "--squeeze", f"{squeeze:g}",
+                                  *[a for n in names for a in ("--clip", n)], *(["--apply"] if apply else [])))
+        say(out.strip() or err.strip())
+        if rc != 0:
+            return 1
     for card, ids in profiles:
         rc, out, err = RUN(module("card", "set", card, "--profile", profile, *[a for c in ids for a in ("--clip", c)],
                                   *(["--apply"] if apply else [])))

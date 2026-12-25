@@ -23,6 +23,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from rpresolve import paths as rppaths  # noqa: E402
 from rpresolve import project  # noqa: E402
 
 
@@ -210,6 +211,35 @@ class Chain(unittest.TestCase):
         self.assertIn("CAMA-012345", "\n".join(out))
         self.assertEqual(self.ran("copy"), [])
 
+    def test_a_card_id_of_names_and_sizes_alone_never_takes_a_copy_unread(self):
+        """A folder, or a volume with serial 0: `offload.sh copy` has to compare the bytes before a copy stands for it."""
+        vol = os.path.join(self.dir, "vol")
+        os.makedirs(vol)
+        self.cfg["landing_root"] = os.path.dirname(self.card)
+        cid = self.record()["card_id"]
+        dest = os.path.join(self.dir, "land", "CAMA-" + cid[:6])
+        for suf in ("", ".card.json", ".SHA256SUMS"):
+            os.rename(self.card + suf, dest + suf)
+        uuid = ["11111111-2222-3333-4444-555555555555"]
+
+        def fake(argv, **kw):
+            if argv[1:2] == ["id"]:
+                return 0, f"card_id {cid}\nvolume_uuid {uuid[0]}\n", ""
+            if argv[1:2] == ["copy"]:
+                self.calls.append(argv)
+                return 2, "", "offload: the file names and sizes of the copy but not its bytes"
+            return self.fake(argv, **kw)
+        mock.patch.object(project, "RUN", fake).start()
+        self.go(apply=True, card=vol, cam="CAMA")  # a real volume UUID: taken without a re-read
+        self.assertEqual((self.state()["cards"], self.ran("copy")), ([dest], []))
+        for n, weak in enumerate(("none", "00000000-0000-0000-0000-000000000000"), 1):
+            uuid[0] = weak
+            rc, out = self.go(apply=True, card=vol)
+            self.assertIn("needs --cam", out)
+            rc, out = self.go(apply=True, card=vol, cam="CAMA")
+            self.assertEqual((rc, len(self.ran("copy"))), (2, n))
+            self.assertIn("not its bytes", out)
+
     def test_a_resume_needs_the_copy_itself_not_only_its_record(self):
         """The five shortcuts past a copy: only a folder that is there, for this very card, with every listed file, is taken."""
         vol = os.path.join(self.dir, "vol")
@@ -223,7 +253,7 @@ class Chain(unittest.TestCase):
 
         def fake(argv, **kw):
             if argv[1:2] == ["id"]:
-                return 0, f"card_id {ids[0]}\nfiles 2\n", ""
+                return 0, f"card_id {ids[0]}\nvolume_uuid 11111111-2222-3333-4444-555555555555\nfiles 2\n", ""
             return self.fake(argv, **kw)
         mock.patch.object(project, "RUN", fake).start()
 
@@ -319,6 +349,64 @@ class Chain(unittest.TestCase):
         self.go(apply=True)
         self.assertEqual((len(self.ran("rpresolve.cmd_card")), len(self.ran("rpresolve.cmd_detect"))),
                          (sets, detects))
+
+    def _new_card(self, name, *clips):
+        """Another card, with its own clips and nothing answered."""
+        card = os.path.join(self.dir, "land", name)
+        os.makedirs(os.path.join(card, "DCIM"))
+        for n in clips:
+            Path(card, "DCIM", n).write_bytes(b"y" * 10)
+        project.run_cmd([sys.executable, "-m", "rpresolve.cmd_card", "init", "--retrofit", card,
+                         "--cam", "CAMA", "--apply"])
+        return card
+
+    def test_a_squeeze_answer_reaches_a_second_card_and_leaves_the_first(self):
+        quiet = lambda m: None  # noqa: E731
+
+        def squeeze(card):
+            with open(card + ".card.json", encoding="utf-8") as f:
+                return json.load(f)["answers"]["squeeze"]
+        self.go(apply=True)
+        self.assertEqual(project.answer(self.cfg, "demo", True, 1.0, (), False, say=quiet), 0)
+        other = self._new_card("CAMA-222222", "B001.mov", "B002.mov")
+        self.go(apply=True, card=other)  # added: its two clips have no answer
+        self.assertEqual(project.answer(self.cfg, "demo", True, 1.5, (), False, say=quiet), 0)
+        self.assertEqual(squeeze(other)["default"], 1.5)
+        self.assertEqual((squeeze(self.card)["default"], squeeze(self.card)["clips"]), (1.0, {}))
+        with self.assertRaisesRegex(project.ProjectError, "already answered"):  # nothing left open
+            project.answer(self.cfg, "demo", True, 2.0, (), False, say=quiet)
+        # a clip only the second card holds is answered there, not looked for on the first
+        self.assertEqual(project.answer(self.cfg, "demo", True, 2.0, ("B001.mov",), False, say=quiet,
+                                        replace=True), 0)
+        self.assertEqual(list(squeeze(other)["clips"].values()), [2.0])
+        with self.assertRaisesRegex(project.ProjectError, "no such clip"):
+            project.answer(self.cfg, "demo", True, 2.0, ("NOPE.mov",), False, say=quiet)
+
+    def test_a_second_card_draws_its_sheets_beside_the_firsts(self):
+        real, drawn = self.fake, []
+
+        def sheets(argv, **kw):  # the real command refuses an -o folder that exists (paths.out_problem)
+            if "rpresolve.cmd_sheets" not in argv:
+                return real(argv, **kw)
+            out = argv[argv.index("-o") + 1]
+            problem = rppaths.out_problem(out)
+            if problem:
+                return 1, "", "ERROR: " + problem
+            os.makedirs(out)
+            drawn.append(out)
+            return 0, "6 cell(s)", ""
+        mock.patch.object(project, "RUN", sheets).start()
+        self.go(apply=True)
+        project.answer(self.cfg, "demo", True, 1.0, (), False, say=lambda m: None)
+        self.go(apply=True)  # the first card: questions, then sheets
+        other = self._new_card("CAMA-222222", "B001.mov")
+        _, asked = self.go(apply=True, card=other)
+        self.assertIn("sheets of those clips:", asked)
+        project.run_cmd(project.module("card", "set", other, "--squeeze", "1", "--apply"))
+        _, out = self.go(apply=True, card=other)
+        self.assertNotIn("sheets failed", out)
+        self.assertEqual(self.state()["card_done"]["sheets"], [self.card, other])
+        self.assertEqual(len(set(drawn)), 4)
 
     def test_a_second_card_is_added_and_gets_its_own_identify_index_and_sheets(self):
         self.go(apply=True)

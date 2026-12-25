@@ -67,6 +67,7 @@ EOF
 # is a function of its original and two different clips never make the same lite file.
 cat > "$T/bin/ffmpeg-stub" <<'EOF'
 #!/bin/sh
+[ -z "${FAKE_FFMPEG_ARGS:-}" ] || printf '%s\n' "$*" >> "$FAKE_FFMPEG_ARGS"
 while [ $# -gt 1 ]; do case "$1" in -i) in="$2" ;; esac; shift; done
 printf 'lite of %s\n' "$(shasum -a 256 < "$in" | cut -d' ' -f1)" > "$1"
 EOF
@@ -670,6 +671,70 @@ h1=$(awk -F'\t' '$2=="DCIM/A/C0001.mp4"{print $3}' "$T/lcdup/offload-lite-manife
 awk -F'\t' -v h="$h1" 'BEGIN{OFS="\t"} $2=="DCIM/A/c0002.mp4"{$3=h} {print}' "$T/lcdup/offload-lite-manifest.txt" > "$T/lcdup/m" && mv "$T/lcdup/m" "$T/lcdup/offload-lite-manifest.txt"
 run safe --lite "$T/lcdup" "$dB" remote:bucket/lite
 check "safe refuses lite files with the same bytes for different originals" '[ "$rc" -eq 1 ] && ! printf "%s" "$out" | grep -q "SAFE TO FORMAT"'
+
+# 17. A copy made from a card's DCIM folder, which has no volume UUID of its own: lite knows the card by
+#     the volume that holds the folder.
+lcard dc; mkdir "$T/adc"; run copy "$T/dc/DCIM" "$T/adc" --cam GH7
+dcd=$(ls -d "$T/adc"/GH7-*/); dcd=${dcd%/}
+run lite "$T/ldc" "$dcd"
+check "lite works on a copy made from a card's DCIM folder" '[ "$rc" -eq 0 ] && [ -s "$T/ldc/offload-lite-manifest.txt" ]'
+run safe --lite "$T/ldc" "$dcd" remote:bucket/lite
+check "and that lite copy is safe" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT"'
+run lite "$T/dc/LITE" "$dcd"
+check "lite on the DCIM copy's own card is still refused" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "card.s own volume" && [ ! -e "$T/dc/LITE" ]'
+FAKE_UUID=22222222-3333-4444-5555-666666666666 run lite "$T/ldc2" "$dcd"
+check "another volume with the same listing at that path is refused" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "not the one this copy" && [ ! -e "$T/ldc2" ]'
+sed -n 1p "$dcd.card-root" > "$T/root1"; cp "$T/root1" "$dcd.card-root"
+run lite "$T/ldc2" "$dcd"
+check "a DCIM copy made before the volume was recorded says to run copy again" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "no volume UUID" && [ ! -e "$T/ldc2" ]'
+run copy "$T/dc/DCIM" "$T/adc" --cam GH7; run lite "$T/ldc2" "$dcd"
+check "and after copy runs on it again lite works" '[ "$rc" -eq 0 ]'
+
+# 18. The lite files carry the capture time, so a tree without its manifest still passes as a mirror
+#     (ffmpeg drops creation_time unless asked to map the metadata).
+lcard ct; mkdir "$T/act"; run copy "$T/ct" "$T/act" --cam GH7
+ctd=$(ls -d "$T/act"/GH7-*/); ctd=${ctd%/}
+FAKE_FFMPEG_ARGS="$T/ffargs" run lite "$T/lct" "$ctd"
+check "lite asks ffmpeg to keep the original's metadata" '[ "$rc" -eq 0 ] && grep -q -- "-map_metadata 0" "$T/ffargs"'
+if command -v ffmpeg > /dev/null && command -v ffprobe > /dev/null; then
+  mkdir -p "$T/cr/DCIM" "$T/acr"
+  ffmpeg -v error -nostdin -f lavfi -i testsrc2=s=320x240:r=25:d=1 -pix_fmt yuv420p -metadata creation_time=2026-03-04T05:06:07.000000Z "$T/cr/DCIM/C0001.MOV"
+  run copy "$T/cr" "$T/acr" --cam GH7
+  crd=$(ls -d "$T/acr"/GH7-*/); crd=${crd%/}
+  FFMPEG_BIN=ffmpeg run lite "$T/lcr" "$crd"
+  rm -f "$T/lcr/offload-lite-manifest.txt"; cp "$crd.SHA256SUMS" "$T/lcr.SHA256SUMS"
+  FFPROBE_BIN=ffprobe run safe --lite "$T/lcr" "$crd" remote:bucket/lite
+  check "a real lite copy carries the capture time and passes as a mirror" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT"'
+else
+  echo "skip the real-ffmpeg capture time test: no ffmpeg or ffprobe"
+fi
+
+# 19. Dump files (.LOG, .SEQ) need no lite file: a whole-card copy that holds them can get a verdict.
+lcard md; mkdir "$T/md/DUMP" "$T/amd"; echo dump > "$T/md/DUMP/A.LOG"; head -c 700 /dev/urandom > "$T/md/DUMP/A.SEQ"
+run copy "$T/md" "$T/amd" --cam GH7
+mdd=$(ls -d "$T/amd"/GH7-*/); mdd=${mdd%/}
+run lite "$T/lmd" "$mdd"
+check "lite covers a card holding .LOG and .SEQ dumps" '[ "$rc" -eq 0 ]'
+run safe --lite "$T/lmd" "$mdd" remote:bucket/lite
+check "and it is safe by the lite tier" '[ "$rc" -eq 0 ] && printf "%s" "$out" | grep -q "SAFE TO FORMAT"'
+
+# 20. The same id is not proof of the same card: a folder's id is file names and sizes only, and a volume
+#     UUID can repeat (a FAT volume with serial 0). Other bytes are never "already offloaded".
+for twin in folder card; do
+  lcard "tw$twin"; mkdir "$T/atw$twin"; src="$T/tw$twin"; [ "$twin" = card ] || src="$src/DCIM"
+  run copy "$src" "$T/atw$twin" --cam GH7
+  head -c 5000 /dev/urandom > "$T/tw$twin/DCIM/A/C0001.MOV"
+  run copy "$src" "$T/atw$twin" --cam GH7
+  check "a $twin with the same names and sizes but other bytes is not called offloaded" '[ "$rc" -eq 2 ] && printf "%s" "$out" | grep -q "not its bytes" && ! printf "%s" "$out" | grep -q "already offloaded"'
+done
+rm -f "$T"/atwcard/*.SHA256SUMS; run copy "$T/twcard" "$T/atwcard" --cam GH7
+check "with the sums gone the refusal is the tool's own line alone" '[ "$rc" -eq 2 ] && [ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" -eq 1 ]'
+
+# 21. An all-zero volume UUID (a FAT volume with serial 0) names no volume.
+lcard z0; mkdir "$T/az0"; FAKE_UUID=00000000-0000-0000-0000-000000000000 run copy "$T/z0/DCIM" "$T/az0" --cam GH7
+z0d=$(ls -d "$T/az0"/GH7-*/); z0d=${z0d%/}
+FAKE_UUID=00000000-0000-0000-0000-000000000000 run lite "$T/lz0" "$z0d"
+check "a folder copy from an all-zero-UUID volume gets no lite copy" '[ "$rc" -eq 2 ] && [ ! -e "$T/lz0" ]'
 
 # 13. Help is the header only.
 out=$("$O" --help)
