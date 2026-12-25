@@ -7,7 +7,7 @@ output_blanking sets the black bars of a timeline or of single items, with Timel
 TimelineItem.SetOutputBlanking and GetOutputBlanking and the item's
 SetUseTimelineForOutputBlanking and GetUseTimelineForOutputBlanking (Resolve 21.1).
 
-The setters are not run live. Two things decide what a value means and are guarded here:
+All six calls ran on Resolve Studio 21.2.2 on 2026-12-25. Two things decide what a value means and are guarded here:
 - The stub calls each value "blanking in pixels" of its side, but an untouched 3840x2160
   timeline read Bottom 2160 and Right 3840 on Resolve Studio 21.2.2 (2026-12-25, T71). So the
   four are taken as the edges of the picture, counted from the top left corner: the tool takes
@@ -35,7 +35,7 @@ clip_state sets an item's render cache for its colour output (SetColorOutputCach
 Fusion output (SetFusionOutputCache), and switches an item on or off (SetClipEnabled, which ran
 on 21.2.2). The stub gives the two cache calls a bool and a string; 21.2.2 refused both and
 answered the getters with the cache constants' numbers (T74), so those numbers, README.txt's
-cache_value, are what is sent. That form is not run live. An answer is read by STATE_WORDS; one
+cache_value, are what is sent, and 21.2.2 took them. An answer is read by STATE_WORDS; one
 it does not hold counts as not read, and is shown.
 
 The writes keep gradewrite's plan, snapshot, UI restore and leak check, with the blanking or

@@ -6,7 +6,7 @@ read; bars are checked against the timeline's resolution, and so is what is ther
 leak check sees blanking on other timelines and items.
 
 Resolve counts the four as the picture's edges from the top left corner (an untouched timeline
-read so on 21.2.2, T71), and the tool takes bar sizes. The setters are not run live.
+read so on 21.2.2, T71), and the tool takes bar sizes. The setters ran there too.
 
 Run: /usr/bin/python3 -m unittest tests.test_output_blanking
 """

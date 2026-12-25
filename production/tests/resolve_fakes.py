@@ -369,7 +369,7 @@ class Item(Thumbnails, Fake):
                     t.cdls = dict(self.cdls)
         return True
 
-    # Output blanking (Resolve 21.1), as the stub describes it and not seen live: an item uses
+    # Output blanking (Resolve 21.1), as Resolve 21.2.2 answered (T71): an item uses
     # its timeline's until told otherwise, and answers an empty dict while it does.
     uses_timeline_blanking, own_blanking = True, None
 
@@ -389,8 +389,8 @@ class Item(Thumbnails, Fake):
         return True
 
     # The render cache of an item's two outputs. Seen on 21.2.2: the getters answer the cache
-    # constants' numbers, and the setters refuse the stub's bool and words (T74). That they take
-    # the numbers is not seen live.
+    # constants' numbers, and the setters refuse the stub's bool and words (T74) and
+    # take the numbers.
     color_cache, fusion_cache = 0, -1
 
     def GetIsColorOutputCacheEnabled(self): return self.color_cache
@@ -508,7 +508,7 @@ class Timeline(Thumbnails, Fake):
 
     def GetOutputBlanking(self): return dict(self.blanking)
 
-    def SetOutputBlanking(self, blanking):  # the stub's, not seen live
+    def SetOutputBlanking(self, blanking):
         _log(self, "SetOutputBlanking", self.uid, dict(blanking))
         self.blanking = dict(blanking)
         return True

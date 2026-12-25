@@ -2876,8 +2876,8 @@ def register(registry):
         "a leak: for set_timeline the blanking of every other timeline and of every video "
         "item of this one; for items the blanking and grade of the other items of the track "
         "and of every item on other timelines using the same media, and this timeline's own. "
-        "The real run makes the timeline current and puts the UI back. The setters are "
-        "not run live yet. Dry run first; the real run needs its plan_sha.",
+        "The real run makes the timeline current and puts the UI back. Every action "
+        "ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(attributes.BLANKING_ACTIONS)},
@@ -2945,7 +2945,7 @@ def register(registry):
         "OUT OF THE PICTURE AND OF EVERY RENDER, and the plan names each. Linked sound is not "
         "switched by the call: every item on every track is compared, and one that switched "
         "along is a leak, named in `linked_changed`. Resolve 21.2.2 refused the cache calls with the stub's bool and "
-        "words, so the cache constants' numbers are sent, which is not run live yet; the detail "
+        "words, so the cache constants' numbers are sent, which it took; the detail "
         "gives what was `sent`, Resolve's own `answer`, what the call `returned` and whether "
         "Resolve `refused` it. " + WARN + "Refused: a word the action does not take, a state that reads as "
         "none of the words. An item already in that state writes nothing. " + LEAK + "The cache "

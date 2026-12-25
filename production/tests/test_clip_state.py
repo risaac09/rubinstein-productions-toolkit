@@ -6,7 +6,7 @@ known words is not read, and refuses. An item is switched on or off; the plan of
 that it leaves the picture and the render, and sound that switches along is a leak.
 
 SetClipEnabled ran on Resolve Studio 21.2.2. The cache setters refused the stub's bool and words
-there (T74), as the fakes do; the numbers sent now are not run live.
+there (T74), as the fakes do; it took the numbers sent now.
 
 Run: /usr/bin/python3 -m unittest tests.test_clip_state
 """
