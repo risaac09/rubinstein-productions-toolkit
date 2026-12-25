@@ -236,7 +236,9 @@ def _wait_for_cuts(project, was, returned, check_cancel):
     while True:
         job = resolve21.read_job(project, "scene_cuts")
         state = resolve21._job_state(job["status"])
-        seen = seen or bool(state) and (state not in JOB_ENDED or state != was)
+        # A stale Inactive can come before the job shows (workflows._wait_for_captions).
+        seen = seen or bool(state) and (state not in JOB_ENDED or
+                                        state not in (was, "inactive"))
         waited = time.monotonic() - start
         if (seen and state in JOB_ENDED) or \
                 waited >= (JOB_WAIT_S if seen else JOB_START_S if returned else 0):

@@ -460,15 +460,22 @@ def _group_delete(resolve, project_name, project_id, group, dry_run, check_cance
     nodes = dict(zip(("pre_clip_nodes", "post_clip_nodes"),
                      (None if fp is None else len(fp) for fp in mine[0][1:])))
     own = {u: _own_grade(r[2]) for u, r in members.items()}
+    dark = {"clips": sum(g is None for g in own.values()),
+            "groups": sum(None in r[1:] for r in graphs if r[0] != group)}
+    unread = [f"the grades of {dark['clips']} of its clip(s) and of {dark['groups']} other "
+              "group(s) do not read, so a change there would not be seen"] if any(
+                  dark.values()) else []
     sha = plan_sha("color_versions", pin.unique_id, "delete_group", group, graphs,
                    counts, own)
     theirs = sorted(n for n in counts if not n.endswith(snapshot.AUTO))
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "action": "delete_group",
            "group": group, "groups": [r[0] for r in graphs], "clips": len(members),
-           "clips_by_timeline": counts, **nodes, "results": [], "leaks": [],
+           "clips_by_timeline": counts, **nodes, "grades_not_read": dark,
+           "results": [], "leaks": [],
            "warnings": ["the group's pre-clip and post-clip grades are deleted with it and its "
                         "clips keep only their own; photos of the Photo page in the group are not "
-                        "counted. The real run exports the project as a .drp first, the way back"],
+                        "counted. The real run exports the project as a .drp first, the way back",
+                        *unread],
            "policy_warnings": [
                "clips on timelines that are not [auto] lose the group's grade: "
                f"{', '.join(repr(n) for n in theirs[:5])}"
@@ -519,12 +526,18 @@ def _versions(item):
     return tuple(sorted(item.GetVersionNameList(kind) or []) for kind in (0, 1))
 
 
+def _may_be_current(cur, name):
+    """Whether the local version `name` is the current version `cur` (grade.item_version), or
+    could be, since `cur` was not read in full."""
+    return not cur.get("name") or (cur["name"] == name and cur.get("type") != "remote")
+
+
 def _version_delete(it, t, name):
     """(ok, detail) of deleting the local version `name` of one item: the names left are the
     others, and the current version, its grade and the remote versions read as before."""
     local, remote = _versions(it)
-    now = (grade.item_version(it) or {}).get("name")
-    if (local, now) != (t["versions"], t["current"]):
+    now = grade.item_version(it) or {}
+    if (local, now.get("name")) != (t["versions"], t["current"]) or _may_be_current(now, name):
         return False, {"read_back": local, "returned": None, "not_written":
                        "the item's versions read differently from the plan, so nothing was "
                        "deleted; run the dry run again"}
@@ -598,7 +611,7 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
                               f"{', '.join(have) or 'none'})")
             elif action == "delete_version":
                 row["versions"] = _versions(it)[0]
-                if not cur.get("name") or (cur["name"], cur.get("type")) == (name, "local"):
+                if _may_be_current(cur, name):
                     raise Refused(f"item {n}: '{name}' is its current version, or which one is "
                                   "could not be read; load another version first")
                 if len(have) < 2 or have.count(name) != 1:
@@ -852,6 +865,8 @@ def auto_color(resolve, project_name, timeline, action, items, track=1, dry_run=
     out["action"] = action
     if action == "apply":
         out["playhead"] = playhead
+    if not dry_run:
+        _recheck(resolve, project, tl, out, lambda it, r: _auto_color(it) == want)
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:

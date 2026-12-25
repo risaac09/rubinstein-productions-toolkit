@@ -181,6 +181,14 @@ class TestSetProperties(Base):
         self.assertIn("nothing was changed", real["results"][0]["detail"]["not_written"])
         self.assertEqual((self.sets(), real["exit_status"]), ([], 1))
 
+    def test_an_item_left_out_of_the_plan_is_read_again_with_the_timeline_current(self):
+        self.project.current = self.edit
+        with mock.patch.object(rf.Item, "GetProperties", lambda it: {
+                **it.props, "Opacity": 100.0 if self.project.current is self.look else 40.0}):
+            with self.assertRaisesRegex(workflows.Refused, "#1 A001 no longer reads"):
+                self.run_tool("transform_apply", self.args({"index": 1, "opacity": 40}))
+        self.assertEqual((self.sets(), self.project.current), ([], self.edit))
+
     def test_the_leak_check_sees_the_properties(self):
         takes = rf.Item.SetProperties
 

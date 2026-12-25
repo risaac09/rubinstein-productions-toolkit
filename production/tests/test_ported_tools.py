@@ -511,6 +511,19 @@ class TestDeleteVersion(Base):
             call("color_versions", self.args(), self.resolve)
         self.assertEqual(rf.mutating_calls(), [])
 
+    def test_a_version_that_is_or_may_be_the_current_one_is_never_deleted(self):
+        def current(away, here):
+            return mock.patch.object(GItem, "GetCurrentVersion", lambda it: {
+                "versionName": "Warm",
+                "versionType": here if self.project.current is self.look else away})
+        with current(1, 0):  # remote until the timeline is current, local then
+            _, real = self.run_tool("color_versions", self.args())
+        self.assertIn("nothing was deleted", real["results"][0]["detail"]["not_written"])
+        self.assertEqual(real["exit_status"], 1)
+        with current(None, None), self.assertRaisesRegex(workflows.Refused, "current version"):
+            call("color_versions", self.args(), self.resolve)
+        self.assertNotIn("DeleteVersionByName", self.names())
+
     def test_the_read_decides_and_anything_else_that_changed_fails(self):
         with mock.patch.object(GItem, "DeleteVersionByName", lambda it, name, kind: True):
             _, real = self.run_tool("color_versions", self.args())
@@ -610,6 +623,16 @@ class TestDeleteGroup(Base):
         with self.assertRaises(snapshot.SnapshotFailed):
             call("color_versions", real, self.resolve)
         self.assertNotIn("DeleteColorGroup", self.names())
+
+    def test_grades_that_do_not_read_are_said_and_not_called_unchanged(self):
+        self.items[0].graph = self.other.graph = self.day.post = None
+        dry, real = self.run_tool("color_versions", self.ARGS)
+        why = "the grades of 2 of its clip(s) and of 1 other group(s) "
+        self.assertEqual((dry["grades_not_read"], real["exit_status"]),
+                         ({"clips": 2, "groups": 1}, 0))
+        self.assertTrue(any(why + "do not read" in w for w in dry["warnings"]))
+        self.assertIn(why + "did NOT READ", real["summary"])
+        self.assertNotIn("own grade changed", real["summary"])
 
     def test_a_group_that_stays_a_clip_still_grouped_and_a_leak_fail_the_run(self):
         deletes = rf.Project.DeleteColorGroup

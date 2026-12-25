@@ -222,6 +222,15 @@ class TestCopyAttributes(Base):
         with also(lambda src, t: setattr(t, "version", {"versionName": "V2", "versionType": 0})):
             _, real, detail = self.paste("opacity")
         self.assertEqual((detail["also_changed"], real["exit_status"]), (["versionAndGroup"], 1))
+        for it in self.items:  # properties no attribute is named for
+            it.props.update(Distortion=0.0, Scaling=0, CroppingEnabled=False)
+        with also(lambda src, t: t.props.update(Distortion=0.7, Scaling=3)):
+            _, real, detail = self.paste("opacity")
+        self.assertEqual((detail["also_changed"], real["exit_status"]),
+                         (["Distortion", "Scaling"], 1))
+        with also(lambda src, t: self.items[2].props.update(CroppingEnabled=True)):
+            _, real, detail = self.paste("opacity")
+        self.assertEqual((detail["also_changed"], real["leaks"]), ([], ["Look [auto] V1 #3"]))
         with also(lambda src, t: self.other.props.update(Opacity=1.0)):  # another timeline
             _, real, detail = self.paste("opacity", targets=(3,))
         self.assertEqual((real["leaks"], real["exit_status"]), (["Edit V1 #1"], 1))
@@ -314,6 +323,15 @@ class TestCopyAttributes(Base):
         rf.CALLS.clear()
         self.paste("opacity")
         self.assertNotIn("OpenPage", self.names())
+
+    def test_a_target_left_out_is_read_again_with_the_timeline_current(self):
+        for source_color, item in (("", self.items[1]), ("Teal", self.items[0])):
+            with mock.patch.object(rf.Item, "GetClipColor", lambda it: source_color if
+                                   self.project.current is not self.look or it is not item
+                                   else "Orange"):
+                self.assertRaisesRegex(workflows.Refused, "#2 B001 no longer reads",
+                                       self.run_tool, "copy_attributes", self.args("clipColor"))
+        self.assertEqual((self.sent(), self.project.current), ([], self.edit))
 
     def test_a_changed_source_target_or_list_makes_the_plan_stale(self):
         dry = call("copy_attributes", self.args("opacity"), self.resolve)

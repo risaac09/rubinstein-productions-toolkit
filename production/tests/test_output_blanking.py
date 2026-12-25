@@ -177,6 +177,20 @@ class TestOutputBlanking(Base):
                 self.run_tool("output_blanking", self.args("set_timeline"))
         self.assertEqual(self.sets(), [])
 
+    def test_what_is_left_out_of_the_plan_is_read_again_with_the_timeline_current(self):
+        def elsewhere(cls, shown):
+            reads = cls.GetOutputBlanking
+            return mock.patch.object(cls, "GetOutputBlanking", lambda x: dict(shown) if
+                                     self.project.current is not self.look else reads(x))
+        with elsewhere(rf.Timeline, SET), self.assertRaisesRegex(
+                workflows.Refused, "current 'Look .auto.' no longer reads"):
+            self.run_tool("output_blanking", self.args("set_timeline"))
+        self.own(self.items[0], {**SET, "Top": 1})
+        with elsewhere(rf.Item, SET), self.assertRaisesRegex(
+                workflows.Refused, "#1 A001 no longer reads"):
+            self.run_tool("output_blanking", self.args("set_items", 1))
+        self.assertEqual((self.sets(), self.project.current), ([], self.edit))
+
     def test_the_leak_check_sees_blanking(self):
         real_tl, real_item = rf.Timeline.SetOutputBlanking, rf.Item.SetOutputBlanking
 

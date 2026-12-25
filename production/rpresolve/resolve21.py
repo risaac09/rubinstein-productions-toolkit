@@ -468,7 +468,8 @@ def create_project(resolve, project_name, confirm_switch_from=None, color_preset
 COLOUR_SETTING = re.compile(
     r"^(color(?!Gallery|Version|Keyframe)|aces|rcm|hdr|inputDRT|outputDRT|useInverseDRT|"
     r"useCATransform|useColorSpace|use203|isAutoColor|separateColor|timelineWorkingLuminance|"
-    r"graphicsWhiteLevel|imageResizingGamma|disableFusionToneMapping|lut|3dLut|nodeStackLayers)",
+    r"graphicsWhiteLevel|imageResizingGamma|disableFusionToneMapping|lut|3dLut|nodeStackLayers|"
+    r"limitBroadcastSafe)",
     re.IGNORECASE)
 # The 21.2 stub's TimelineSettings less useCustomSettings and the colour settings. A timeline that
 # follows its project reads as the project, whose keys do not say which a timeline has.
@@ -537,7 +538,7 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
     Refused: a colour setting (COLOUR_SETTING), a key GetSettings does not list, a setting of a
     timeline that follows the project's settings unless useCustomSettings '1' is given with it,
     other keys beside useCustomSettings '0', and that '0' itself when the timeline's colour
-    settings are not the project's."""
+    settings are not the project's or the project lists no value to compare one with."""
     if scope not in ("project", "timeline"):
         raise workflows.Refused("scope must be project or timeline")
     if (scope == "timeline") != bool(timeline):
@@ -558,7 +559,7 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
     now, _, why = settingsguard.snapshot(tl or project)
     if now is None:
         raise workflows.Refused(f"the settings of {where} could not be read ({why})")
-    custom, expected, warnings = None, set(asked), []
+    custom, expected, warnings, moves = None, set(asked), [], []
     if tl:
         custom = _custom(tl, now)
         if custom is None:
@@ -576,6 +577,12 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
             theirs, _, why = settingsguard.snapshot(project)
             if theirs is None:
                 raise workflows.Refused(f"the project's settings could not be read ({why})")
+            alone = sorted(k for k in now if COLOUR_SETTING.match(k) and k not in theirs)
+            if alone:
+                raise workflows.Refused(
+                    f"{', '.join(alone)} of {where}: the project's settings do not list these, so "
+                    "whether following the project would change how its grades render cannot be "
+                    "told; do it on screen")
             moves = settingsguard.compare(now, theirs, (CUSTOM,))["changed"]
             bad = [r["key"] for r in moves if COLOUR_SETTING.match(r["key"])]
             if bad:
@@ -604,7 +611,8 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
         follow = sum(_custom(t) != "1" for t in others)
         policy = [f"{follow} timeline(s) of '{pin.name}' do not read as having settings of their "
                   "own and change with the project's"] if follow and todo else []
-    sha = workflows.plan_sha("settings_set", pin.unique_id, scope, tl and tl.GetUniqueId(), plan)
+    sha = workflows.plan_sha("settings_set", pin.unique_id, scope, tl and tl.GetUniqueId(), plan,
+                             moves, policy)
     out = {"project": {"name": pin.name, "id": pin.unique_id}, "scope": scope,
            "timeline": tl and {"name": tl.GetName(), "unique_id": tl.GetUniqueId()},
            "plan": plan, "would_change": list(todo), "taken": [], "not_taken": [],
@@ -614,8 +622,9 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
     if dry_run or not todo:
         return out
     if expect_sha and expect_sha != sha:
-        raise workflows.Refused("the plan changed since the dry run (a setting or a value "
-                                "differs); run the dry run again and review it")
+        raise workflows.Refused("the plan changed since the dry run (a setting, a value or "
+                                "what changes with it differs); run the dry run again and "
+                                "review it")
     if not tl:
         snapshot.project(pm, project)
     elif policy:
@@ -653,6 +662,10 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
             str(after.get(settingsguard.OUTPUT_MATCH, "1")) != "0":
         expected |= set(settingsguard.OUTPUT_SIZE)
     out["also_changed"] = settingsguard.compare(now, after, expected)["changed"]
+    new = sorted(k for k in after if COLOUR_SETTING.match(k) and k not in now)
+    if new:
+        out["warnings"].append(f"{', '.join(new)}: {where} lists these only since the write, so "
+                               "whether a colour setting changed there is not known")
     for (label, x), was in zip(watched, before):
         back = settingsguard.snapshot(x)[0]
         if was is None:
@@ -764,8 +777,9 @@ def motion_deblur(resolve, project_name, clip, file_name, format, codec, extreme
     if encoder and family != "h265":
         raise workflows.Refused("encoder is for H.265 only, by the stub")
     _deblur_name(file_name, about, before)
-    if api._safe_call(project, "IsRenderingInProgress"):
-        raise workflows.Refused("a render is running in Resolve")
+    if api._safe_call(project, "IsRenderingInProgress") is not False:
+        raise workflows.Refused("a render is running in Resolve, or whether one is could not be "
+                                "read")
     options = {"FileName": file_name, "Format": format, "Codec": codec,
                "UseExtremeMode": extreme, "UseMarkInMarkOut": use_marks,
                "RenderAtSourceRes": source_resolution, "UseMoreGpuMemory": more_gpu_memory,
@@ -834,8 +848,11 @@ def motion_deblur(resolve, project_name, clip, file_name, format, codec, extreme
         problems.append(f"no new clip is in the media pool; {retry}")
     if len(new) > 1:
         review.append(f"{len(new)} clips are new in the pool; one call should add one")
-    if new and api._safe_call(project, "IsRenderingInProgress"):
-        review.append("Resolve still renders, so the new file may not be done")
+    busy = api._safe_call(project, "IsRenderingInProgress")
+    if new and busy is not False:
+        review.append(("Resolve still renders" if busy else
+                       "whether Resolve still renders could not be read") +
+                      ", so the new file may not be done")
     file_after, now = _file_state(path), dict(api._safe_call(item, "GetClipProperty") or {})
     out["source"] = {
         "file_same": file_after and file_after == file_now,  # null: not read

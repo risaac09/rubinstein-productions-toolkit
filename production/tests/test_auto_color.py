@@ -178,6 +178,13 @@ class TestAutoColor(Base):
         self.assertIn("nothing was changed", real["results"][0]["detail"]["not_written"])
         self.assertEqual((self.sets(), real["exit_status"]), ([], 1))
 
+    def test_an_item_left_out_of_the_plan_is_read_again_with_the_timeline_current(self):
+        with mock.patch.object(rf.Item, "GetAutoColorEnabled",
+                               lambda it: self.project.current is self.look):
+            with self.assertRaisesRegex(workflows.Refused, "#1 A001 no longer reads"):
+                self.run_tool("auto_color", self.args("disable", 1))
+        self.assertEqual((self.sets(), self.project.current), ([], self.edit))
+
     def test_a_leak_of_auto_colour_onto_another_item_fails_the_run(self):
         takes = rf.Item.ApplyAutoColor
 

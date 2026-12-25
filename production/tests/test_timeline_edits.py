@@ -297,6 +297,8 @@ class TestSceneCuts(Base):
                 ("Complete", ["Complete"], "unconfirmed", 2),   # it may be an earlier job's
                 ("Complete", ["Analyzing", "Complete"], "complete", 0),
                 ("Inactive", ["Inactive"], "unconfirmed", 2),
+                ("Complete", ["Inactive", "Analyzing", "Analyzing", "Complete"], "complete", 0),
+                ("Failed", ["Inactive"], "unconfirmed", 2),
                 ("Inactive", ["Analyzing", "Inactive"], "unconfirmed", 2),
                 ("Inactive", ["Analyzing"], "running", 2),
                 ("Inactive", ["Analyzing", None], "unconfirmed", 2),

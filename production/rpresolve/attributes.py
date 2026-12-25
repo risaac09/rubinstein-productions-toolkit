@@ -214,6 +214,9 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
     out.update(action=action, blanking=blanking, resolution=list(size), timeline_blanking=now_tl)
     if action == "set_timeline":
         out["timeline"] = {"name": tl.GetName(), "unique_id": tl.GetUniqueId()}
+    if not dry_run:
+        gradewrite._recheck(resolve, project, tl, out, lambda x, r: (
+            read_blanking(x) == blanking if x is tl else item_blanking(x) == goal))
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
@@ -278,19 +281,21 @@ def _set_timeline(resolve, project, pm, pin, tl, blanking, now, out, policy):
     out["results"] = [{"name": tl.GetName(), "ok": back == blanking,
                        "detail": {"read_back": back, "returned": said}}]
     out["leaks"] = [label for (label, x, read), b in zip(watched, before) if read(x) != b]
-    out["ui_restore_problems"] = snap.problems
+    out["ui_restore_problems"] = out.get("ui_restore_problems", []) + snap.problems
     out["exit_status"] = 1 if back != blanking or out["leaks"] else 0
     return out
 
 
 def read_attributes(item):
     """{attribute: what the API reads of it, None where it was not read} for every name in
-    COVERS, plus `versionAndGroup`, the grade version and colour group, which no paste is
-    asked to change."""
+    COVERS, plus what no paste is asked to change: `versionAndGroup`, the grade version and
+    colour group, and every key of GetProperties that has no name in PROPERTIES, as it is."""
     props = api._safe_call(item, "GetProperties")
     props = props if isinstance(props, dict) else {}
     out = {name: [props[k] for k in keys] if all(props.get(k) is not None for k in keys)
            else None for name, keys in PROPERTIES.items()}
+    named = {k for keys in PROPERTIES.values() for k in keys}
+    out.update((k, v) for k, v in props.items() if k not in named)
     color, flags = api._safe_call(item, "GetClipColor"), api._safe_call(item, "GetFlagList")
     markers, speed = api._safe_call(item, "GetMarkers"), api._safe_call(item, "GetSpeed")
     out["clipColor"] = color if isinstance(color, str) else None
@@ -358,7 +363,8 @@ def _judge(asked, source, before, back):
             d["confirmed"].append(a)
             if not same:
                 d["added_to"].append(a)
-    d["also_changed"] = [a for a in back if a not in asked and None not in (before[a], back[a])
+    d["also_changed"] = [a for a in back if a not in asked
+                         and None not in (before.get(a), back[a])
                          and not _same(a, before[a], back[a])]
     return d
 
@@ -470,6 +476,10 @@ def copy_attributes(resolve, project_name, timeline, source, targets, attributes
     out.update(attributes=asked, read_back_covers={a: COVERS[a] for a in asked},
                source={"index": source, "track": source_track, "name": src[0].GetName(),
                        "values": values})
+    if not dry_run:
+        gradewrite._recheck(resolve, project, tl, out, lambda it, r: all(
+            now[a] is not None and _same(a, src_now[a], now[a])
+            for now in map(read_attributes, (it, *source_item())) for a in asked))
     if dry_run or not rows:
         return out
     if expect_sha and expect_sha != sha:
@@ -606,6 +616,9 @@ def set_properties(resolve, project_name, timeline, items, track=1, dry_run=Fals
                    [(t["index"], t["name"], t["props"], t["current"]) for t in targets])
     out = gradewrite._out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
     out["timeline"]["size"] = list(size)
+    if not dry_run:
+        gradewrite._recheck(resolve, project, tl, out, lambda it, r: all(
+            _near((_properties(it) or {}).get(p), v) for p, v in r["props"].items()))
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
@@ -738,6 +751,9 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
     warnings = _switch_warnings(project, tl, action, targets, places) if switching else []
     out = gradewrite._out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
     out.update(action=action, wanted=want)
+    if not dry_run:
+        gradewrite._recheck(resolve, project, tl, out,
+                            lambda it, r: read_state(it, state)[0] == want)
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:

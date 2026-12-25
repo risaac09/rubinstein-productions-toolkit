@@ -165,6 +165,12 @@ class TestMotionDeblur(tpt.Base):
         for why in ("has 10 frames and the source 150", "2 clips are new", "still renders"):
             self.assertIn(why, r["summary"])
 
+    def test_a_render_state_that_is_not_read_after_the_call_asks_for_a_look(self):
+        self.clip.before_return = lambda new: setattr(self.project, "rendering", None)
+        r = self.real()
+        self.assertEqual((r["exit_status"], r["review"]), (2, [
+            "whether Resolve still renders could not be read, so the new file may not be done"]))
+
     def test_a_changed_source_or_another_clip_that_changed_is_reported(self):
         def rewritten(new):
             Path(self.clip.props["File Path"]).write_bytes(b"source, rewritten")
@@ -220,6 +226,9 @@ class TestMotionDeblur(tpt.Base):
                 call(TOOL, self.args(**kw), self.resolve)
         self.project.rendering = True
         with self.assertRaisesRegex(workflows.Refused, "a render is running"):
+            call(TOOL, self.args(), self.resolve)
+        self.project.rendering = None
+        with self.assertRaisesRegex(workflows.Refused, "whether one is could not be read"):
             call(TOOL, self.args(), self.resolve)
         self.project.rendering = False
         self.clip.RemoveMotionBlur = None  # as Resolve answers a call it lacks

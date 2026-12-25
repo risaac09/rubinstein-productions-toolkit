@@ -827,8 +827,10 @@ def main():
                   f"{[x['detail'] for x in (r or {}).get('results') or []]})")
         # Settings on a second copy, so the framing cases below keep the size and scaling their
         # plans were made for. The scaling goes to each of two values, so one of the two runs is
-        # a change; the last run gives one good and one bad value, and must keep the good one
-        # and name the bad one. The project's own settings existed before: a dry run only.
+        # a change; the last run gives one good and one bad value, and must name the bad one and
+        # report on both (README.md does not say whether one after the bad one is still applied,
+        # so which way the good one went is printed). The project's own settings existed before: a dry
+        # run only.
         settings_tl = f"MCP live {stamp} settings [auto]"
         err, r = c.both("duplicate_timeline_auto", **P, timeline=dup_name, new_name=settings_tl)
         if check(not err and r.get("mismatches") == [], "a copy for settings_set was made"):
@@ -843,12 +845,14 @@ def main():
                       f"settings_set {values} on the copy, read back, nothing else changed "
                       f"elsewhere (answered {r.get('returned')}, also changed "
                       f"{r.get('also_changed')})")
+            bad = "timelineOutputResMismatchBehavior"
             err, r = c.both("settings_set", **P, scope="timeline", timeline=settings_tl,
-                            settings={scaling: "scaleToFit",
-                                      "timelineOutputResMismatchBehavior": "no such value"})
-            check(not err and r.get("taken") == [scaling] and r.get("not_taken") ==
-                  ["timelineOutputResMismatchBehavior"] and r.get("exit_status") == 1,
-                  "settings_set kept the good value and named the bad one "
+                            settings={scaling: "scaleToFit", bad: "no such value"})
+            taken, lost = r.get("taken") or [], r.get("not_taken") or []
+            check(not err and bad in lost and sorted(taken + lost) == sorted([scaling, bad])
+                  and r.get("exit_status") == 1,
+                  "settings_set named the bad value; the good one was "
+                  f"{'taken' if scaling in taken else 'NOT taken'} "
                   f"(answered {r.get('returned')}, {r.get('results')})")
         err, r = c.tool("settings_set", **P, scope="project",
                         settings={"timelineSaveThumbsInProject": "1"})

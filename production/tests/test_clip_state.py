@@ -130,6 +130,26 @@ class TestCaches(StateBase):
         self.assertIn("nothing was changed", real["results"][0]["detail"]["not_written"])
         self.assertEqual((self.sets(), real["exit_status"]), ([], 1))
 
+    def test_an_item_left_out_of_the_plan_is_read_again_with_the_timeline_current(self):
+        def elsewhere(getter, shown):  # it reads as asked only while another one is current
+            return mock.patch.object(rf.Item, getter, lambda it: shown if
+                                     self.project.current is not self.look else not shown)
+        for getter, shown, action, kw in (
+                ("GetClipEnabled", False, "disable", {}),
+                ("GetIsColorOutputCacheEnabled", False, "color_cache", {"cache": "disabled"})):
+            with self.subTest(action), elsewhere(getter, shown):
+                dry = call("clip_state", self.args(action, 1, **kw), self.resolve)
+                self.assertEqual((dry["targets"], len(dry["unchanged"])), ([], 1))
+                with self.assertRaisesRegex(workflows.Refused, "#1 A001 no longer reads"):
+                    call("clip_state", self.args(action, 1, dry_run=False,
+                                                 plan_sha=dry["plan_sha"], **kw), self.resolve)
+        self.assertEqual((self.sets(), self.project.current), ([], self.edit))
+        rf.CALLS.clear()
+        self.project.current = self.look  # it was read there already, so nothing is switched
+        _, real = self.run_state("color_cache", 1, cache="disabled")
+        self.assertEqual((real["results"], real["exit_status"]), ([], 0))
+        self.assertNotIn("SetCurrentTimeline", self.names())
+
     def test_refusals(self):
         for args, why in ((self.args("color_cache", 1), "takes cache: enabled, disabled$"),
                           (self.args("color_cache", 1, cache="auto"), "takes cache"),

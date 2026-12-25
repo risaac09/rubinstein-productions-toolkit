@@ -200,6 +200,37 @@ class TestTimeline(SBase):
         self.assertEqual((real["taken"], real["also_changed"], real["exit_status"]),
                          (["useCustomSettings"], [], 0))
 
+    def test_what_would_move_to_the_projects_value_is_in_the_plan(self):
+        self.look.settings.update(OWN)
+        self.project.settings["colorSpaceTimeline"] = "Rec.709"
+        args = self.args({"useCustomSettings": "0"}, "Look [auto]")
+        dry = call("settings_set", args, self.resolve)
+        self.assertEqual(dry["warnings"], [])
+        self.project.settings.update(timelineResolutionWidth="1280")
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("settings_set", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                 self.resolve)
+        # The same for the timelines that follow the project.
+        args = self.args(SIZE)
+        dry = call("settings_set", args, self.resolve)
+        self.edit.settings.update(OWN)
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("settings_set", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                 self.resolve)
+        self.assertEqual(self.sets(), [])
+
+    def test_a_colour_setting_only_one_reading_lists_is_not_taken_for_equal(self):
+        self.project.settings["colorSpaceTimeline"] = "Rec.709"
+        self.look.settings.update(OWN, acesVersion="ACES 1.3", use203NitsReference="1")
+        with self.assertRaisesRegex(workflows.Refused, "acesVersion, use203NitsReference of "
+                                    "'Look .auto.': the project's settings do not list these"):
+            call("settings_set", self.args({"useCustomSettings": "0"}, "Look [auto]"),
+                 self.resolve)
+        self.assertEqual(self.sets(), [])
+        self.edit.set_also = {"acesVersion": "ACES 1.3"}
+        _, real = self.run_set({"useCustomSettings": "1"}, "Edit")
+        self.assertIn("acesVersion: 'Edit' lists these only since the write", real["summary"])
+
     def test_a_timeline_a_person_made_is_snapshotted_first_or_nothing_is_written(self):
         self.edit.settings.update(OWN)
         dry = call("settings_set", self.args(SIZE, "Edit"), self.resolve)
@@ -229,7 +260,7 @@ class TestRefusals(SBase):
         for key in ("colorScienceMode", "colorSpaceOutput", "acesVersion", "hdrMasteringOn",
                     "isAutoColorManage", "inputDRT", "useInverseDRT", "graphicsWhiteLevel",
                     "lutInterpolation", "3dLutInterpolation", "nodeStackLayers",
-                    "colorUseContrastSCurve", "COLORSPACEINPUT"):
+                    "limitBroadcastSafeOn", "limitBroadcastSafeLevels", "colorUseContrastSCurve", "COLORSPACEINPUT"):
             self.project.settings[key] = "x"
             with self.assertRaisesRegex(workflows.Refused, f"{key}: .*set_color_management"):
                 call("settings_set", self.args({**SIZE, key: "y"}), self.resolve)

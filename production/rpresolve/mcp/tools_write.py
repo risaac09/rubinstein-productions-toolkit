@@ -415,7 +415,8 @@ def settings_set(args, ctx):
                 r["summary"] += "; ALSO CHANGED, not asked for: " + ", ".join(
                     f"{c['key']} '{c['before']}' -> '{c['after']}'" for c in r["also_changed"])
             r["summary"] += (f"; SETTINGS CHANGED ELSEWHERE: {', '.join(r['leaks'])}"
-                             if r["leaks"] else "; no other settings changed elsewhere") + _ui(r)
+                             if r["leaks"] else "; no other settings changed elsewhere") + "".join(
+                                 f"; {w}" for w in r["warnings"]) + _ui(r)
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
@@ -697,7 +698,7 @@ def color_versions(args, ctx):
                                 f"grades ({nodes}) go with it" + _how(r))
                 return r
             row = r["results"][0]
-            d = row["detail"]
+            d, dark = row["detail"], r["grades_not_read"]
             r["applied"] = int(row["ok"])
             r["summary"] = (
                 (f"deleted the {where}, read back: {held} ungrouped" if row["ok"] else
@@ -706,7 +707,11 @@ def color_versions(args, ctx):
                      f"still in a group: {', '.join(d['still_grouped'][:10])}"))
                  + f" (the call answered {d['returned']})")
                 + (f"; ALSO CHANGED: {', '.join(r['leaks'][:10])}" if r["leaks"] else
-                   "" if d.get("unread") else "; no other group and no clip's own grade changed")
+                   "" if d.get("unread") else
+                   "; nothing else that was read changed, but the grades of "
+                   f"{dark['clips']} of its clip(s) and of {dark['groups']} other group(s) did "
+                   "NOT READ" if any(dark.values()) else
+                   "; no other group and no clip's own grade changed")
                 + _ui(r))
             return r
         key = {"select_take": "take", "assign_group": "group",
@@ -3845,8 +3850,8 @@ def register(registry):
         "so the result lists `taken` and `not_taken`; the read decides, and the call's answer "
         "is `returned`. A setting nobody asked for that changed is in also_changed, and "
         "another timeline (or the project, for scope timeline) that changed is a leak. "
-        "Colour settings (colour management, ACES, HDR, LUT and other settings that change "
-        "how grades render) are refused: set_color_management sets a project's colour "
+        "Colour settings (colour management, ACES, HDR, LUT, broadcast safe and others that "
+        "change how grades render) are refused: set_color_management sets a project's colour "
         "management. Also refused: a name GetSettings does not list, and a timeline setting "
         "while the timeline follows the project's, unless useCustomSettings '1' is given "
         "too. Scope project exports a .drp first; " + WARN + "The real run makes the "
