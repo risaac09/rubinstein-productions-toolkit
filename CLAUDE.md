@@ -13,7 +13,6 @@ Only what a stranger with their own practice could reuse as is. Rubinstein Produ
 The path a pull request touches decides who merges it.
 - **Public edge: the maintainer merges.** `README.md`, `docs/`, the `LICENSE` files, `phase-zero/`, `public-kit/`, `.github/`, `install.sh`, and any path not named below.
 - **Plumbing: an agent may merge on green checks.** Code and tests under `production/`, including the spec files there that the docs-match-code test pins.
-- **30-Day Plumbing Expansion Freeze (2026-12-16 through 2027-01-15):** Agent-merged plumbing pull requests may fix live bugs, slim existing interfaces, or ship changes directly linked to an active video piece. They may not add new modules or new MCP tools without maintainer approval. `production/rpresolve/decon_*.py` and `production/rpresolve/cmd_decon.py` stay quarantined and frozen (bug fixes only; no new features).
 - A pull request that touches both waits for the maintainer.
 - `phase-zero/` and `public-kit/` change only through export pull requests (see the guardrail above).
 
