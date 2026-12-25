@@ -84,7 +84,7 @@ Sources: BT.709 primaries and D65 from the [BT.709 summary](https://en.wikipedia
 | Rule | (a) What it says | (b) Measure | (c) | (d) Toolkit today | (e) Acts in |
 |---|---|---|---|---|---|
 | Chroma level | Saturation reads by Lab chroma C* = sqrt(a*^2 + b*^2); higher is more vivid. | Median and 90th percentile C*; per band C*. | MEASURABLE + TASTE | `perceive.colour_numbers` `chroma.p50`, `p90`; `band_colour`; `compare` `chroma_p50_vs_ref_pct`. | API (CDL saturation, a 10th number from CDL 1.2) |
-| Gamut limit | A BT.709 picture lives inside the BT.709 primaries; out-of-gamut values are clipped or illegal. | Share of pixels with a channel under 0 or over 1 after conversion; chroma at the legal 16 to 240 limit on Cb and Cr. | MEASURABLE | Partly: `qc` colour row reads luma limits only. Chroma limits and gamut excursions are not measured. | API (LUT, CST) |
+| Gamut limit | A BT.709 picture lives inside the BT.709 primaries; out-of-gamut values are clipped or illegal. | Share of pixels with a channel under 0 or over 1 after conversion; chroma at the legal 16 to 240 limit on Cb and Cr. | MEASURABLE | `measure.gamut_shares`; `qc` gamut row (opt-in with `picture`): warns above 1 percent of the active picture more than 5 percent outside R'G'B' 0 to 1, and reports the share with Cb or Cr outside 16 to 240. Uncalibrated working defaults; the 5 and 1 percent figures follow EBU R 103 as remembered, **UNVERIFIED** against its text. | API (LUT, CST) |
 | Skin saturation | Skin chroma stays inside the complexion's own range; do not push it. | `skin.chroma` against the hero shot. | MEASURABLE + TASTE | `measure.camera_match` `chroma_vs_hero_pct`, `skin_chroma`. | ASK |
 | Look | How much colour the story wants. | None; a person's call. | TASTE | Looks live in `lutlab-looks/` and `stills-looks/`. | ASK |
 
@@ -259,7 +259,7 @@ No tolerance is applied to any of them. Whether a difference is a mismatch is a 
 |---|---|---|
 | `saturation.chroma_p50`, `saturation.chroma_p90` | Lab C* | `perceive.colour_numbers` |
 | `saturation.skin_chroma` | Lab C* | `skin_stats` `chroma` |
-| `saturation.gamut_out_pct` | percent of pixels outside 0 to 1 | not measured yet |
+| `saturation.gamut_out_pct` | percent of active picture more than 5 percent outside R'G'B' 0 to 1 | `measure.gamut_shares` `out_pct` (the `qc` gamut row) |
 
 Every block carries `withheld` when its source withheld a number (a log or HDR transfer, a clipped cheek, no face). A missing number is null with a reason, never zero.
 
@@ -325,7 +325,7 @@ One line per axis: what to build, where, and what stays a person's.
 | Light | Join `measure` lighting and shadow numbers into the record; add a `light.key` band with a proposed threshold and a review question. | `measure.py`, a new `scenemodel.py` | The look: high-key or low-key, the ratio, motivated light. |
 | Colour | Join `perceive` cast, palette and band tint; add a hue-distance function for the palette; look up a source for any harmony tolerance before coding one. | `perceive.py` | Harmony, split toning, the skin hue (never pushed to a number). |
 | Contrast | Join `luma_shares` and `luma_numbers`; add a per-shot match delta between neighbours. | `measure.py`, `qc.py` | Black and white points that set the look. |
-| Saturation | Add a gamut-excursion and Cb, Cr limit measure; add it to the `qc` colour row. | `measure.py`, `qc.py` | How much colour the story wants. |
+| Saturation | Built as the opt-in `qc` gamut row (`measure.gamut_shares`: gamut excursion, Cb and Cr limits, chroma percentiles), beside the colour row. Still to do: run its working-default thresholds against a set of renders. | `measure.py`, `qc.py` | How much colour the story wants. |
 | Continuity | A pairwise report across a scene's shots, reusing `camera_match`, written as a `trim_review` note. | `measure.py`, `trimreview.py` | The tolerance a scene can carry. |
 | Videography | Read shutter angle and frame rate from camera metadata into the record; a horizon-angle measure. | `measure.probe`, `detect.py` | Whether a move is motivated. |
 | Edit grammar | A cut-pair check for shot-size jumps and screen-side flips in `shotlist check`. | `shotlist.py` | The 180 degree rule when broken on purpose; cut on action; rhythm. |

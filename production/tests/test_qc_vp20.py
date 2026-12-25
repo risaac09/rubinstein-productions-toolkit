@@ -505,5 +505,142 @@ class StabiliserRegions(unittest.TestCase):
         self.assertEqual(row["status"], qc.WARN, row)
 
 
+def _yuv_clip(out, lum, cb="128", cr="128", size="160x90", vf="", codec=("-c:v", "libx264", "-pix_fmt", "yuv420p")):
+    """Four seconds at 25 a second with the given geq expressions as Y, Cb and Cr codes."""
+    _ff("-f", "lavfi", "-i", f"color=c=gray:s={size}:r=25:d=4", "-vf", f"geq=lum={lum}:cb={cb}:cr={cr}{vf}",
+        *codec, out)
+
+
+@unittest.skipUnless(_have(), "ffmpeg or numpy missing")
+class PictureRows(unittest.TestCase):
+    """The opt-in picture rows: gamut, noise and flicker. WARN-only, every
+    threshold an uncalibrated working default; these pin the rows' behaviour."""
+    NAMES = ("gamut", "noise", "flicker")
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        t = cls._tmp.name
+        cls.grey, cls.hot, cls.flick, cls.noisy, cls.edge, cls.full, cls.sd = (
+            os.path.join(t, n) for n in ("grey.mp4", "hot.mp4", "flick.mp4", "noisy.mp4", "edge.mkv",
+                                         "full.mp4", "sd.mp4"))
+        _yuv_clip(cls.grey, "128")
+        _yuv_clip(cls.hot, "128", cr="240")  # legal codes that decode to R' near 1.3
+        _yuv_clip(cls.flick, r"128+3*(1-2*mod(N\,2))")  # mean luma 131, 125, 131, ...
+        _yuv_clip(cls.noisy, "110+X/16", size="320x180", vf=",noise=alls=12:allf=t",
+                  codec=("-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p"))
+        # a hard edge between the two legal chroma extremes, lossless so the codec adds no ringing
+        _yuv_clip(cls.edge, "128", cb=r"if(lt(X/SW\,80)\,16\,240)", codec=("-c:v", "ffv1", "-pix_fmt", "yuv420p"))
+        _yuv_clip(cls.full, "128", codec=("-c:v", "libx264", "-pix_fmt", "yuvj420p"))
+        _yuv_clip(cls.sd, "128", codec=("-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "smpte170m"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def rows(self, path, **kw):
+        r = qc.run(path, picture=True, **kw)
+        return r, {n: _row(r, n) for n in self.NAMES}
+
+    def test_the_rows_skip_unless_asked(self):
+        r = qc.run(self.hot)
+        for n in self.NAMES:
+            self.assertEqual((_row(r, n)["status"], _row(r, n)["found"], _row(r, n)["note"]),
+                             (qc.SKIP, "not run", "give --picture"))
+
+    def test_a_steady_grey_passes_all_three_and_each_says_it_is_uncalibrated(self):
+        _, rows = self.rows(self.grey)
+        for n, row in rows.items():
+            self.assertEqual(row["status"], qc.PASS, row)
+            self.assertIn("uncalibrated working default", row["note"])
+            self.assertIn("working default", row["expected"])
+        self.assertIn("0.00% outside Rec.709", rows["gamut"]["found"])
+        self.assertIn("6 frames read", rows["gamut"]["found"])  # 4 s at 1.5 a second
+        self.assertIn("100 frames read", rows["flicker"]["found"])  # every frame
+
+    def test_gamut_warns_on_legal_codes_outside_rec709_and_never_fails(self):
+        r, rows = self.rows(self.hot)
+        self.assertEqual(rows["gamut"]["status"], qc.WARN, rows["gamut"])
+        self.assertIn("100.00% outside Rec.709", rows["gamut"]["found"])
+        self.assertIn("first at 0.00s", rows["gamut"]["note"])
+        self.assertEqual(r["status"], qc.run(self.hot)["status"])  # the WARN does not change the outcome
+        loose, rows = self.rows(self.hot, thresholds=qc.parse_overrides(["gamut_tol=0.5"]))
+        self.assertEqual(rows["gamut"]["status"], qc.PASS, rows["gamut"])
+
+    def test_gamut_reads_subsampled_chroma_without_inventing_values_at_an_edge(self):
+        _, rows = self.rows(self.edge)  # an interpolating 4:2:0 upsample overshoots past 16 and 240 here
+        self.assertIn("0.00% with Cb or Cr outside 16-240", rows["gamut"]["found"])
+
+    def test_gamut_and_noise_skip_a_full_range_file_and_flicker_still_reads(self):
+        _, rows = self.rows(self.full)
+        self.assertEqual([rows[n]["status"] for n in self.NAMES], [qc.SKIP, qc.SKIP, qc.PASS], rows)
+        self.assertEqual(rows["gamut"]["found"], "legal range not applicable")
+
+    def test_gamut_skips_a_matrix_that_is_not_rec709_and_noise_still_reads(self):
+        _, rows = self.rows(self.sd)
+        self.assertEqual((rows["gamut"]["status"], rows["gamut"]["found"]), (qc.SKIP, "not Rec.709"), rows["gamut"])
+        self.assertIn("smpte170m", rows["gamut"]["note"])
+        self.assertEqual(rows["noise"]["status"], qc.PASS, rows["noise"])
+
+    def test_noise_warns_on_a_noisy_ramp_and_passes_with_a_higher_limit(self):
+        r, rows = self.rows(self.noisy)
+        self.assertEqual(rows["noise"]["status"], qc.WARN, rows["noise"])
+        self.assertRegex(rows["noise"]["found"], r"^\d\.\d\d codes, worst frame \d\.\d\d; 6 of 6 frames")
+        self.assertEqual(rows["flicker"]["status"], qc.PASS, rows["flicker"])  # noise is not flicker
+        self.assertEqual(r["status"], qc.run(self.noisy)["status"])
+        _, rows = self.rows(self.noisy, thresholds=qc.parse_overrides(["noise_warn_codes=20"]))
+        self.assertEqual(rows["noise"]["status"], qc.PASS, rows["noise"])
+
+    def test_flicker_warns_on_alternating_luma_and_never_fails(self):
+        r, rows = self.rows(self.flick)
+        self.assertEqual(rows["flicker"]["status"], qc.WARN, rows["flicker"])
+        self.assertRegex(rows["flicker"]["found"], r"^[56]\.\d\d codes in the window from")
+        self.assertEqual(r["status"], qc.run(self.flick)["status"])
+
+    def test_the_colour_row_is_the_same_with_and_without_picture(self):
+        for f in (self.hot, self.flick, self.noisy):
+            self.assertEqual(_row(qc.run(f, colour=True, picture=True), "colour"),
+                             _row(qc.run(f, colour=True), "colour"))
+
+    def test_a_failed_read_is_a_warn_row_that_keeps_the_table(self):
+        from unittest import mock
+        from rpresolve import measure
+        with mock.patch.object(measure, "picture_pass", side_effect=measure.MeasureError("ffmpeg ended mid-frame")):
+            r, rows = self.rows(self.grey)
+        for n in ("gamut", "noise"):
+            self.assertEqual((rows[n]["status"], rows[n]["found"]), (qc.WARN, "not read"), rows[n])
+            self.assertIn("mid-frame", rows[n]["note"])
+        self.assertEqual(rows["flicker"]["status"], qc.PASS, rows["flicker"])
+        self.assertEqual(r["status"], qc.run(self.grey)["status"])
+
+    def test_a_partly_read_file_does_not_pass_the_flicker_row(self):
+        from unittest import mock
+        from rpresolve import measure
+        real = measure.signal_frames
+        with mock.patch.object(measure, "signal_frames", lambda *a, **kw: real(*a, **kw)[:60]):
+            _, rows = self.rows(self.grey)  # 100 frames are due
+        self.assertEqual((rows["flicker"]["status"], rows["flicker"]["found"]), (qc.WARN, "not read"), rows["flicker"])
+        self.assertIn("ends early", rows["flicker"]["note"])
+        self.assertEqual(rows["gamut"]["status"], qc.PASS, rows["gamut"])
+
+    def test_mcp_qc_and_the_cli_expose_picture(self):
+        from rpresolve.mcp import schema, server
+        from rpresolve.mcp.registry import ToolContext
+        tool = server.build_registry().get("qc")
+        self.assertIn("uncalibrated", tool.input_schema["properties"]["picture"]["description"])
+        args = {"file": self.grey, "picture": True}
+        self.assertEqual(schema.validate(tool.input_schema, args), [])
+        r = tool.handler(schema.with_defaults(tool.input_schema, args), ToolContext())
+        plain = tool.handler(schema.with_defaults(tool.input_schema, {"file": self.grey}), ToolContext())
+        for n in self.NAMES:
+            self.assertEqual(_row(r, n)["status"], qc.PASS, _row(r, n))
+            self.assertEqual(_row(plain, n)["found"], "not run")
+        p = subprocess.run([sys.executable, str(WORKFLOW), "qc", self.grey, "--picture"], capture_output=True,
+                           text=True, env=dict(os.environ, RPRESOLVE_FFMPEG=dc.FFMPEG, RPRESOLVE_FFPROBE=dc.FFPROBE))
+        self.assertEqual(p.stderr, "")
+        for n in self.NAMES:
+            self.assertRegex(p.stdout, rf"PASS\s+{n}\s")
+
+
 if __name__ == "__main__":
     unittest.main()

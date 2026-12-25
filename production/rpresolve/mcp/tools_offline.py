@@ -581,7 +581,8 @@ def qc(args, ctx):
                  words=rpqc.load_words(words) if words else None, stems=stems,
                  sha256=args.get("sha256"),
                  sync_ref=_existing(args["sync_ref"], "sync_ref") if args.get("sync_ref") else None,
-                 colour=bool(args.get("colour")), stabiliser=bool(args.get("stabiliser")))
+                 colour=bool(args.get("colour")), stabiliser=bool(args.get("stabiliser")),
+                 picture=bool(args.get("picture")))
     r["summary"] = rpqc.format_report(r).strip().splitlines()[-1]
     return r
 
@@ -1324,7 +1325,7 @@ def register(registry):
     registry.add(Tool(
         "qc",
         "FAIL-first offline QC table for a rendered file: black, freeze, scene cuts, loudness, "
-        "silence, phone proxy, sha256, privacy tags, optional deliver_check/sync/colour/stabiliser. "
+        "silence, phone proxy, sha256, privacy tags, optional deliver_check/sync/colour/stabiliser/picture. "
         "Read-only; never connects to Resolve.",
         _obj({"file": {"type": "string", "description": "Absolute rendered file path."},
               "destination": {"type": "string", "minLength": 1},
@@ -1338,6 +1339,9 @@ def register(registry):
               "sync_ref": {"type": "string", "description": "Absolute reference media path."},
               "colour": {"type": "boolean", "default": False},
               "stabiliser": {"type": "boolean", "default": False},
+              "picture": {"type": "boolean", "default": False,
+                          "description": "Adds gamut, noise and flicker rows: WARN-only, "
+                          "uncalibrated working defaults."},
               "set": {"type": "array", "items": {"type": "string"},
                       "description": "KEY=VALUE threshold overrides."}}, ["file"]),
         qc, title="QC a render", annotations=READ,
