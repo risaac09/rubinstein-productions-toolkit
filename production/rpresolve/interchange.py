@@ -779,7 +779,7 @@ def run(args):
                  + [("layer file", (s.get("layer") or {}).get("path"))
                     for c in manifest["clips"] for s in c["spans"]])
         for label, p in named:
-            if p and (os.path.realpath(args.out) == os.path.realpath(p) or (
+            if isinstance(p, str) and p and (os.path.realpath(args.out) == os.path.realpath(p) or (
                     os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p))):
                 raise paths.OutputRefused(f"--out {args.out} is the {label}; write the "
                                           f"{args.format} elsewhere")

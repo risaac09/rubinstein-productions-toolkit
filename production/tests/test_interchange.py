@@ -695,6 +695,10 @@ class TestCutaways(unittest.TestCase):
                     self.assertIn(f"is the {what}", err.getvalue())
                     with open(named, "rb") as f:
                         self.assertEqual(f.read(), b"camera original")
+            with open(mpath, "w", encoding="utf-8") as f:  # not a path: ignored, not a crash
+                json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), words=["a"]), f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ic.main([mpath, "--format", "edl", "--out", named + ".edl"]), 0)
 
     @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
     def test_a_probed_file_keeps_its_own_rate_timecode_and_size(self):
