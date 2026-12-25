@@ -149,6 +149,54 @@ class TestSecondaries(unittest.TestCase):
         self.assertEqual([x["panel"] for x in got],
                          ["Windows palette", "Magic Mask palette"])
 
+    OFX = {"kind": "ofx", "target": "sky", "why": "a glow the grade cannot give", "ref": "com.example.glow"}
+    DRX = {"kind": "drx", "target": "face", "why": "the tracked window saved once", "ref": "/g/face.drx"}
+    LUT = {"kind": "lut", "target": "whole frame", "why": "the baked curve", "ref": "/g/curve.cube"}
+
+    def test_api_kinds_need_a_ref_and_screen_kinds_refuse_one(self):
+        self.assertEqual(methods.validate(self.with_sec(
+            [self.OFX, self.DRX, {**self.DRX, "mode": 0}, {**self.DRX, "mode": 2}, self.LUT,
+             {**self.LUT, "node": 2}, {**self.LUT, "ref": "looks/curve.cube"}])), [])
+        bad = {"ofx without ref": {k: v for k, v in self.OFX.items() if k != "ref"},
+               "blank ref": {**self.OFX, "ref": " "},
+               "ref on a window": {**self.A, "ref": "x"},
+               "node on a drx": {**self.DRX, "node": 1},
+               "node 0": {**self.LUT, "node": 0},
+               "node true": {**self.LUT, "node": True},
+               "mode on a lut": {**self.LUT, "mode": 1},
+               "mode 3": {**self.DRX, "mode": 3},
+               "mode true": {**self.DRX, "mode": True},
+               "mode 1.0": {**self.DRX, "mode": 1.0},
+               "relative drx": {**self.DRX, "ref": "face.drx"},
+               "drx that is no still": {**self.DRX, "ref": "/g/face.cube"},
+               "lut that is no cube": {**self.LUT, "ref": "/g/curve.drx"}}
+        for name, sec in bad.items():
+            with self.subTest(name):
+                p = methods.validate(self.with_sec([sec]))
+                self.assertEqual(len(p), 1, p)
+                self.assertTrue(p[0].startswith("slot 2: secondaries 1: "), p)
+
+    def test_api_kinds_compile_to_the_tool_and_its_arguments_not_to_a_screen_step(self):
+        m = self.with_sec([self.A, self.OFX, self.DRX, {**self.LUT, "node": 3}, self.LUT,
+                           {**self.DRX, "mode": 1}])
+        method = methods.to_manifest(m, fills(m))["method"]
+        self.assertEqual([x["control"] for x in method["ui_steps"] if x["page"] == "Color"], ["window"])
+        self.assertEqual(method["api_steps"], [
+            {"target": "span 1: sky", "span": 1, "tool": "item_effect_set",
+             "args": {"action": "add", "category": "ofx", "effect_id": "com.example.glow"},
+             "why": self.OFX["why"]},
+            {"target": "span 1: face", "span": 1, "tool": "apply_grade",
+             "args": {"drx": {"path": "/g/face.drx"}}, "why": self.DRX["why"]},
+            {"target": "span 1: whole frame", "span": 1, "tool": "apply_grade",
+             "args": {"lut": {"path": "/g/curve.cube", "node": 3}}, "why": self.LUT["why"]},
+            {"target": "span 1: whole frame", "span": 1, "tool": "apply_grade",
+             "args": {"lut": {"path": "/g/curve.cube", "node": 1}}, "why": self.LUT["why"]},
+            # mode 1 or 2 keeps a tracked window; mode 0, apply_grade's default, drops it (T19)
+            {"target": "span 1: face", "span": 1, "tool": "apply_grade",
+             "args": {"drx": {"path": "/g/face.drx", "mode": 1}}, "why": self.DRX["why"]}])
+        plain = self.with_sec([self.A])
+        self.assertNotIn("api_steps", methods.to_manifest(plain, fills(plain))["method"])
+
     def test_a_tracker_on_a_word_slot_goes_to_fusion(self):
         m = methods.load("matte-title")
         m["slots"][0]["secondaries"] = [{"kind": "tracker", "target": "wall",

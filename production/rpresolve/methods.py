@@ -49,8 +49,10 @@ SWELL_KINDS = ("whoosh", "riser")
 RULES = {"reuse", "min_shot_s", "snap_to_beat", "end"}
 SLOT = {"role", "seconds", "query", "move", "speed", "transition_out", "effect", "scale", "text"}
 SLOT_OPTIONAL = {"secondaries", "ramp", "freeze"}
-SECONDARY_KINDS = ("window", "qualifier", "magic-mask", "tracker", "resolvefx")
+SECONDARY_KINDS = ("window", "qualifier", "magic-mask", "tracker", "resolvefx")  # done on screen
+SECONDARY_API = {"ofx": "item_effect_set", "drx": "apply_grade", "lut": "apply_grade"}  # kind: the MCP tool that applies its ref
 SECONDARY = {"kind", "target", "why"}
+END_PANEL = "Effects > Generators > Solid Color"  # the panel of the end black's ui_step
 SECONDARY_PANEL = {"window": "Windows palette", "qualifier": "Qualifier palette",
                    "magic-mask": "Magic Mask palette", "tracker": "Tracker palette",
                    "resolvefx": "OpenFX palette (ResolveFX)"}
@@ -144,7 +146,7 @@ def _slot_problems(s, min_shot, last):
     p = [f"unknown field '{k}'" for k in sorted(set(s) - SLOT - SLOT_OPTIONAL)]
     p += [f"missing field '{k}'" for k in sorted(SLOT - set(s))]
     if "secondaries" in s:
-        p += _secondary_problems(s["secondaries"])
+        p += secondary_problems(s["secondaries"])
     if "ramp" in s:
         r = s["ramp"]
         if not (isinstance(r, list) and len(r) == 2 and all(_num(x) and 0.1 <= x <= 10 for x in r)):
@@ -271,7 +273,11 @@ def _sound_problems(sd, n_slots):
     return p
 
 
-def _secondary_problems(sec):
+def secondary_problems(sec):
+    """Every problem with a slot's or a shot's `secondaries`. A screen kind is {kind, target,
+    why}; a kind applied by API (SECONDARY_API) also needs `ref`, a `lut` may name a `node`
+    and a `drx` a `mode` (apply_grade's drx.mode: 1 or 2 for a still with a tracked window,
+    since mode 0 drops the tracking, resolve-traps.md T19)."""
     if not isinstance(sec, list) or not sec:
         return ["secondaries must be a non-empty list (leave the field out for none)"]
     p = []
@@ -280,12 +286,26 @@ def _secondary_problems(sec):
         if not isinstance(x, dict):
             p.append(f"{w}: a secondary is {{kind, target, why}}")
             continue
-        p += [f"{w}: unknown field '{k}'" for k in sorted(set(x) - SECONDARY)]
-        p += [f"{w}: missing field '{k}'" for k in sorted(SECONDARY - set(x))]
-        if "kind" in x and x["kind"] not in SECONDARY_KINDS:
-            p.append(f"{w}: kind must be one of {', '.join(SECONDARY_KINDS)}")
-        p += [f"{w}: {k} must be a non-empty string" for k in ("target", "why")
-              if k in x and not (isinstance(x[k], str) and x[k].strip())]
+        kind = x.get("kind")
+        api = kind in tuple(SECONDARY_API)
+        need = SECONDARY | {"ref"} if api else SECONDARY
+        extra = {"node"} if kind == "lut" else {"mode"} if kind == "drx" else set()
+        p += [f"{w}: unknown field '{k}'" for k in sorted(set(x) - need - extra)]
+        p += [f"{w}: missing field '{k}'" for k in sorted(need - set(x))]
+        if "kind" in x and not api and kind not in SECONDARY_KINDS:
+            p.append(f"{w}: kind must be one of {', '.join(SECONDARY_KINDS + tuple(SECONDARY_API))}")
+        p += [f"{w}: {k} must be a non-empty string" for k in ("target", "why", "ref")
+              if k in need and k in x and not (isinstance(x[k], str) and x[k].strip())]
+        ref = x.get("ref") if api and isinstance(x.get("ref"), str) else None
+        if ref and kind == "drx" and not (os.path.isabs(ref) and ref.lower().endswith(".drx")):
+            p.append(f"{w}: a drx ref is the absolute path of a .drx still")
+        if ref and kind == "lut" and not ref.lower().endswith(".cube"):
+            p.append(f"{w}: a lut ref is the path of a .cube file")
+        if kind == "lut" and "node" in x and not (
+                isinstance(x["node"], int) and not isinstance(x["node"], bool) and x["node"] >= 1):
+            p.append(f"{w}: node must be a whole number from 1")
+        if kind == "drx" and "mode" in x and not (type(x["mode"]) is int and x["mode"] in (0, 1, 2)):
+            p.append(f"{w}: mode must be 0, 1 or 2")
     return p
 
 
@@ -333,6 +353,32 @@ def braw_steps(sources):
             for s in sources if s["path"].lower().endswith(".braw")]
 
 
+def secondary_steps(i, secondaries, word):
+    """(ui_steps, api_steps) for the secondaries of span i (from 0). A screen kind is a
+    ui_step on the Color page, except a tracker when `word` is true: the word lives in its
+    Fusion comp. A kind in SECONDARY_API is {target, span, tool, args, why}: the MCP tool
+    that applies it and the arguments the secondary settles. The caller adds the project,
+    the timeline, the track and the item, which no compiler knows. A drx entry carries
+    `mode` only when the secondary gives one, so apply_grade's default (0) stands otherwise.
+    Nothing here calls the tools, and item_effect_set (add, category ofx, the id as
+    effect_id) is not run live."""
+    ui, api = [], []
+    for x in secondaries or []:
+        target, kind = f"span {i}: {x['target']}", x["kind"]
+        if kind in SECONDARY_API:
+            args = ({"action": "add", "category": "ofx", "effect_id": x["ref"]} if kind == "ofx"
+                    else {"lut": {"path": x["ref"], "node": x.get("node", 1)}} if kind == "lut"
+                    else {"drx": {"path": x["ref"], **({"mode": x["mode"]} if "mode" in x else {})}})
+            api.append({"target": target, "span": i, "tool": SECONDARY_API[kind], "args": args,
+                        "why": x["why"]})
+            continue
+        fusion = kind == "tracker" and word
+        ui.append(ui_step(target, "Fusion" if fusion else "Color",
+                          "comp rp-fx > Tracker" if fusion else SECONDARY_PANEL[kind],
+                          kind, x["target"], x["why"]))
+    return ui, api
+
+
 def to_manifest(method, fills):
     """A version 2 cut manifest (speech false) for one clip named after the method: one
     span per slot, in slot order. Each span starts at its fill's `in` and runs the slot's
@@ -347,6 +393,8 @@ def to_manifest(method, fills):
     are computer-use recipes (ui_step) for what no manifest field or script holds:
     BRAW decode, dips, wipes, animated scales, words no fill names, mattes, a slot's
     `secondaries` (windows, qualifiers, Magic Masks, trackers, ResolveFX), the end black.
+    A secondary applied by API (an ofx id, a .drx, a .cube) goes to `method.api_steps`
+    instead (secondary_steps), a key that is there only when there is one.
     Raises ValueError on a fill that is too short, on a gain outside 1 to 20 or on a slot that
     is not an exposure-flash, or on two fills that overlap in one source when the method's
     rules.reuse is false."""
@@ -357,7 +405,7 @@ def to_manifest(method, fills):
     if not isinstance(fills, list) or len(fills) != len(slots):
         raise ValueError(f"{method['id']} has {len(slots)} slots; give one fill per slot")
     fps = method["fps"]
-    ids, sources, spans, effects, steps = {}, [], [], [], []
+    ids, sources, spans, effects, steps, api_steps = {}, [], [], [], [], []
     for i, (slot, fill) in enumerate(zip(slots, fills)):
         where = f"slot {i + 1} ({slot['role']})"
         if not isinstance(fill, dict) or not isinstance(fill.get("source_path"), str) \
@@ -420,12 +468,9 @@ def to_manifest(method, fills):
                                  "(untested live: sandbox project first)",
                                  "the macro's matte is a placeholder rectangle, and the draft "
                                  "draws the title in front of the subject"))
-        for x in slot.get("secondaries", []):
-            # Colour page, except a tracker on a word slot: the word lives in its Fusion comp.
-            fusion = x["kind"] == "tracker" and slot["text"] == "word"
-            steps.append(ui_step(f"span {i}: {x['target']}", "Fusion" if fusion else "Color",
-                                 "comp rp-fx > Tracker" if fusion else SECONDARY_PANEL[x["kind"]],
-                                 x["kind"], x["target"], x["why"]))
+        ui, api = secondary_steps(i, slot.get("secondaries"), slot["text"] == "word")
+        steps += ui
+        api_steps += api
         for j, other in enumerate(spans):
             if other["source"] == span["source"] and other["in"] < span["out"] \
                     and span["in"] < other["out"]:
@@ -452,13 +497,14 @@ def to_manifest(method, fills):
             "effects": effects,
             "method": {"id": method["id"], "aspect": method["aspect"], "look": method["look"],
                        "end": method["rules"]["end"],
-                       "ui_steps": braw_steps(sources) + steps + _end_steps(method, len(spans))}}
+                       "ui_steps": braw_steps(sources) + steps + _end_steps(method, len(spans)),
+                       **({"api_steps": api_steps} if api_steps else {})}}
 
 
 def _end_steps(method, n):
     black = end_black(method)
     if not black:
         return []
-    return [ui_step(f"after span {n - 1}", "Edit", "Effects > Generators > Solid Color",
+    return [ui_step(f"after span {n - 1}", "Edit", END_PANEL,
                     "Color and Duration", f"black, {black:g} s, after the last item",
                     "the method ends on black; FCPXML from a manifest stops at the last span")]

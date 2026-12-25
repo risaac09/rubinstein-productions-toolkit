@@ -28,6 +28,14 @@ effect on that span; the draft farm draws it as its own picture math on the fini
 separate change. It does not use the shot's Fusion comp, so it may sit on a panned shot or
 one with an effect.
 
+A shot may carry `secondaries`, what it needs beyond a global grade, in the format
+methods.secondary_problems checks: a list of `{kind, target, why}` done on screen
+(`window`, `qualifier`, `magic-mask`, `tracker`, `resolvefx`), or with a `ref` and applied by
+API (`ofx`: an effect id; `drx`: the absolute path of a grade still, with an optional `mode`;
+`lut`: a .cube, with an optional `node`). compile_list writes the first kind into
+`method.ui_steps` and the second into `method.api_steps`, and a Blackmagic RAW source adds
+its 'Decode Using: Clip' step.
+
 A cut plan gives each shot its timeline frames: `cut_frames` (one more than the shots, as
 `notes snap` writes it) or one `period` in seconds for every shot. A span runs from `in`
 for the shot's timeline length, as methods.to_manifest writes it, and the retime entry
@@ -167,6 +175,8 @@ def validate(sl):
             p.append(f"{who}: source_fps must be a number above 0")
         p.extend(_effect_problems(who, s.get("effects")))
         p.extend(_transition_problems(who, i, s.get("transition")))
+        if "secondaries" in s:
+            p.extend(f"{who}: {x}" for x in methods.secondary_problems(s["secondaries"]))
         fx = s.get("effects")
         if isinstance(fx, list) and fx and (len(fx) > 1 or (
                 isinstance(cx, list) and len(cx) == 2 and cx[0] != cx[1])):
@@ -218,7 +228,7 @@ def method_for(sl, frames):
 def compile_list(sl, frames, music_in=None):
     """(manifest, method) for a valid list and its frames per shot."""
     fps = sl["fps"]
-    ids, sources, spans, effects = {}, [], [], []
+    ids, sources, spans, effects, ui_steps, api_steps = {}, [], [], [], [], []
     for i, (s, n) in enumerate(zip(sl["shots"], frames)):
         if s["source"] not in ids:
             ids[s["source"]] = f"s{len(ids) + 1}"
@@ -249,6 +259,10 @@ def compile_list(sl, frames, music_in=None):
         if tr:
             effects.append({"span_index": i, "effect": tr["id"],
                             "params": {"frames": tr["frames"]} if tr.get("frames") else {}})
+        word = any(e["effect"] in methods.TEXT_MACROS for e in s.get("effects") or [])
+        ui, api = methods.secondary_steps(i, s.get("secondaries"), word)
+        ui_steps += ui
+        api_steps += api
     method = method_for(sl, frames)
     problems = methods.validate(method)
     if problems:
@@ -256,7 +270,9 @@ def compile_list(sl, frames, music_in=None):
     manifest = {"version": 2, "speech": False, "fps": fps, "sources": sources,
                 "clips": [{"name": ID_MAIN, "spans": spans}], "effects": effects,
                 "method": {"id": ID_MAIN, "aspect": sl["aspect"], "look": method["look"],
-                           "end": sl.get("end"), "ui_steps": []}}
+                           "end": sl.get("end"),
+                           "ui_steps": methods.braw_steps(sources) + ui_steps,
+                           **({"api_steps": api_steps} if api_steps else {})}}
     music = sl.get("music")
     if music:
         mi = music.get("in")

@@ -32,6 +32,7 @@ import resolve_fakes as rf  # noqa: E402
 from rpresolve import cmd_assemble as a  # noqa: E402
 from rpresolve import detect  # noqa: E402
 from rpresolve import delivercheck as dc  # noqa: E402
+from rpresolve import methods  # noqa: E402
 from rpresolve.workflows import Refused  # noqa: E402
 
 REAL_BAKE, REAL_SOURCE_SECONDS = a.musicbed.bake, a.musicbed.source_seconds  # before Base stubs them
@@ -147,6 +148,49 @@ class TestPlan(Base):
         self.assertEqual(p["not_built"], [])
         self.assertEqual(p["spans"][2]["transition"], {"type": "Cross Dissolve", "frames": 2})
         self.assertNotIn("transition", p["spans"][1])
+
+    def test_every_ui_step_and_api_step_is_listed_as_not_built_and_moves_the_plan_sha(self):
+        plain = self.go()["plan_sha"]
+        self.manifest["method"]["ui_steps"] = [
+            {"target": "span 1: face", "page": "Color", "panel": "Windows palette",
+             "control": "window", "value": "face", "why": "a stop under"}]
+        with_ui = self.go()
+        self.manifest["method"]["api_steps"] = [
+            {"target": "span 2: sky", "span": 2, "tool": "apply_grade",
+             "args": {"lut": {"path": "/g/sky.cube", "node": 1}}, "why": "the baked curve"}]
+        with_api = self.go()
+        self.assertEqual(with_api["plan"]["not_built"], [
+            "span 1: face: window face, screen step on Color",
+            'span 2: sky: apply_grade {"lut": {"node": 1, "path": "/g/sky.cube"}}, '
+            "applied by API after the build"])
+        self.assertEqual(len({plain, with_ui["plan_sha"], with_api["plan_sha"]}), 3)
+
+    def test_the_end_black_this_tool_holds_is_not_listed_as_a_screen_step(self):
+        m = methods.load("beat-burst")
+        t, fills = 5.0, []
+        for s in m["slots"]:
+            fills.append({"source_path": self.one, "in": t, "out": t + s["seconds"]})
+            t += s["seconds"] + 2.0
+        man = methods.to_manifest(m, fills)
+        steps = man["method"]["ui_steps"]
+        self.assertEqual([s["panel"] == methods.END_PANEL for s in steps][-2:], [False, True])
+
+        def black(p):
+            return [line for line in p["not_built"] if "after the last item" in line]
+
+        def screen(p):
+            return [line for line in p["not_built"] if "screen step on" in line]
+
+        bare = a.plan(man)  # a dict, no music, no bed_dir: nothing holds the black
+        self.assertTrue(bare["black_frames"])
+        self.assertEqual((len(black(bare)), len(screen(bare))), (1, len(steps)))
+        for held in (a.plan({**man, "music": {"path": self.song, "in": 0.0}}),
+                     a.plan(man, bed_dir=self.bed_dir), self.go(manifest=man)["plan"]):
+            self.assertEqual((black(held), len(screen(held))), ([], len(steps) - 1))
+        path = os.path.join(os.path.dirname(self.one), "manifest.json")
+        Path(path).write_text(json.dumps(man))
+        self.assertEqual(black(a.plan(path)), [])
+        self.assertEqual(len(black(a.plan({**man, "method": {**man["method"], "end": "cut"}}))), 1)
 
     def test_a_lead_and_a_tail_are_named_and_a_plain_manifest_names_none(self):
         self.assertEqual(a.plan(self.manifest)["not_built"], [])

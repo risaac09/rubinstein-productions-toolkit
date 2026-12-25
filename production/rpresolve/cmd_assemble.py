@@ -20,8 +20,11 @@ the length of the picture plus the end black, a one second fade out baked into a
 48 kHz WAV) and the bed goes on A1 from the first frame. SetFades is not used: it reads back
 and does not render (resolve-traps.md T18). A dissolve is added with
 TimelineItem.AddTransition (Cross Dissolve, centred on the cut) and read back; any other
-transition is listed under not_built (the manifest's `effects` and `ui_steps` are other
-tools' work).
+transition is listed under not_built. The manifest's `effects`, `method.ui_steps` and
+`method.api_steps` are other tools' work, so every ui_step and api_step is listed under
+not_built too: the dry run, the summary and the write journal then name what is still to do.
+The one ui_step left out is the end black's, when the music bed or the silence file holds
+that black: it is built here.
 Everything placed is read back.
 
 Windows over the outgoing shot (fusion-macros.md, "Transitions"). A scale-window or
@@ -61,7 +64,7 @@ from rpresolve import colormgmt as cm
 from rpresolve import detect as rpdetect
 from rpresolve import ingest as rpingest
 from rpresolve import delivercheck as dc
-from rpresolve import musicbed, transitions
+from rpresolve import methods, musicbed, transitions
 from rpresolve import squeeze as rpsqueeze
 from rpresolve import paths as rppaths
 from rpresolve import snapshot, windowplate
@@ -100,7 +103,7 @@ def source_rate(paths):
     return int(r) if r and r.denominator == 1 and r <= 30 else None
 
 
-def plan(manifest, exclude=None, fps=None):
+def plan(manifest, exclude=None, fps=None, bed_dir=None):
     """The plan a manifest (a path or the dict) assembles into: {fps, spans: [{index,
     path, in, frames, scale, continues, window?, plate?}], frames, black_frames, music,
     track, not_built}. A span with a scale-window or crop-window after the first has
@@ -108,9 +111,12 @@ def plan(manifest, exclude=None, fps=None):
     the video track the montage goes on, 2 when any span has a plate, else 1.
     `exclude` (absolute path) is the operator's exclude list; `exclude` in the plan is its
     path, takes and hash, with `matches` empty (a match is refused), or None with
-    `exclude_note` saying nothing was checked.
+    `exclude_note` saying nothing was checked. not_built names every ui_step and api_step
+    of the manifest's method but the end black's, when this tool holds that black: under
+    music, or in a silence file, which needs a manifest path or `bed_dir` (silence_plan).
     Raises Refused on a manifest that does not validate or holds more than one clip, or
     names an excluded take (a span's source or the music)."""
+    silence_home = isinstance(manifest, str) or bed_dir is not None
     if isinstance(manifest, str):
         try:
             with open(manifest, encoding="utf-8") as f:
@@ -161,6 +167,13 @@ def plan(manifest, exclude=None, fps=None):
     not_built += [f"the {e['effect']} into item {e['span_index'] + 1}: not built by this tool "
                   "(the draft farm draws it)" for e in manifest.get("effects") or []
                   if e.get("effect") in transitions.IDS]
+    method = manifest.get("method") or {}
+    black_held = _black_frames(manifest, fps) and (manifest.get("music") or silence_home)
+    not_built += [f"{s.get('target')}: {s.get('control')} {s.get('value')}, screen step on "
+                  f"{s.get('page')}" for s in method.get("ui_steps") or []
+                  if not (black_held and s.get("panel") == methods.END_PANEL)]
+    not_built += [f"{s.get('target')}: {s.get('tool')} {json.dumps(s.get('args'), sort_keys=True)}"
+                  ", applied by API after the build" for s in method.get("api_steps") or []]
     not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze",),
                                        ("audio_lead", "audio_tail", "layer", "cutout"))
     total = sum(r["frames"] for r in spans)
@@ -578,7 +591,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
     from rpresolve import deliver
     if not name.endswith(AUTO):
         raise Refused(f"the timeline name must end with '{AUTO}' (got '{name}').")
-    p = plan(manifest, exclude)
+    p = plan(manifest, exclude, bed_dir=bed_dir)
     rate_note = None
     if fps is None:
         own = source_rate(sorted({r["path"] for r in p["spans"]}))
@@ -586,7 +599,7 @@ def apply_assemble(resolve, project_name, name, manifest, width=SIZE[0], height=
             if abs(own - p["fps"]) > 0.01:
                 rate_note = (f"built at the sources' {own} fps; the manifest says {p['fps']:g} "
                              f"(pass fps {p['fps']:g} to keep it)")
-                p = plan(manifest, exclude, fps=own)
+                p = plan(manifest, exclude, fps=own, bed_dir=bed_dir)
             fps = own  # also when the manifest already says it and the project does not
     led = ledger and ledgercheck.load(ledger, draft)
     report = ledgercheck.check(led, ledgercheck.must_match(led, manifest), override)
