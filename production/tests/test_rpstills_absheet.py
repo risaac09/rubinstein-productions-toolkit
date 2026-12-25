@@ -63,13 +63,18 @@ class AbsheetTest(unittest.TestCase):
             paths.append(str(p))
         return paths
 
-    def test_order_is_seeded_and_never_the_order_given_for_three_or_more(self):
+    def test_order_is_seeded_and_no_letter_favours_an_input(self):
         for n in range(2, 10):
             for seed in range(200):
-                perm = absheet.order(n, seed)
-                self.assertEqual(sorted(perm), list(range(n)))
-                if n >= 3:
-                    self.assertNotEqual(perm, list(range(n)), (n, seed))
+                self.assertEqual(sorted(absheet.order(n, seed)), list(range(n)))
+        for n in (3, 4):  # a rule that kept the order given out put A on the second of three half the time
+            seeds = 600 * n
+            perms = [absheet.order(n, s) for s in range(seeds)]
+            for letter in range(n):
+                for src in range(n):
+                    held = sum(p[letter] == src for p in perms)
+                    self.assertTrue(abs(held - 600) <= 80, (n, letter, src, held))  # 80 is about four standard deviations
+            self.assertIn(list(range(n)), perms)
         self.assertEqual(absheet.order(6, 42), absheet.order(6, 42))
         self.assertGreater(len({tuple(absheet.order(6, s)) for s in range(20)}), 10)
 
@@ -94,8 +99,6 @@ class AbsheetTest(unittest.TestCase):
             self.assertEqual(key, json.loads(json.dumps(doc)))
             self.assertEqual(list(key["labels"]), list(absheet.LETTERS[:n]))
             self.assertEqual(sorted(v["input_index"] for v in key["labels"].values()), list(range(n)))
-            if n >= 3:
-                self.assertNotEqual([v["input_index"] for v in key["labels"].values()], list(range(n)))
             with Image.open(out / "sheet.jpg") as im:
                 sheet = np.asarray(im.convert("RGB"), int)
             cols, rows = key["sheet"]["grid"]

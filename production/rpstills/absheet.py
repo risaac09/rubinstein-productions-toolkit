@@ -6,8 +6,8 @@ choice between candidates is needed.
 Takes 2 to 9 images (looks, crops, retouch strengths of one frame), shuffles
 them by seed (so a letter says nothing about which came first or which is
 new), and lays them out in a grid with a large letter on each: A, B, C ...
-Three or more never keep the order given. Two come out in either order by
-seed, since a pair that always swapped would tell the reader which is which.
+Every order is equally likely, the order given included: a rule that kept
+it out would make a letter likelier to hold some inputs than others.
 It writes
 
   DIR/sheet.jpg   at most MAX_EDGE px on the long edge and under MAX_BYTES
@@ -55,12 +55,10 @@ LETTERS = "ABCDEFGHI"
 
 
 def order(n, seed):
-    """A permutation of range(n) from the seed, never the identity for n >= 3.
-    Two come out in either order: rotating the identity away would fix a pair at (1, 0)."""
+    """A permutation of range(n) from the seed, every one equally likely. The order given is
+    kept in: rotating it away put the second of three inputs under A half the time."""
     perm = list(range(n))
     random.Random(seed).shuffle(perm)
-    if n >= 3 and perm == sorted(perm):
-        perm = perm[1:] + perm[:1]
     return perm
 
 
