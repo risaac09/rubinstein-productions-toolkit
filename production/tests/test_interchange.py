@@ -745,6 +745,61 @@ class TestCommandLine(unittest.TestCase):
                                  "--out", out)
         self.assertEqual(code, 2)
 
+    def test_out_never_replaces_a_file_the_manifest_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
+            fields = {
+                "cutaways[0].path": {"cutaways": [{"path": named, "in": 0, "out": 0.4, "frame": 0}]},
+                "overlays[0].path": {"overlays": [{"path": named, "frame": 0, "frames": 5}]},
+                "sfx[0].path": {"sfx": [{"path": named, "frame": 0}]},
+                "music.source": {"music": {"path": "/nowhere/ducked.wav", "source": named}},
+                "reel.beats": {"reel": {"beats": named}},
+                "clips[0].spans[0].layer.path": {"clips": [{"name": "c", "spans": [
+                    {"in": 1.0, "out": 2.0, "layer": {"path": named}}]}]},
+                "words": {"words": named},
+                "approved_text": {"approved_text": named}}
+            for what, extra in fields.items():
+                with self.subTest(what):
+                    with open(named, "wb") as f:
+                        f.write(b"camera original")
+                    with open(mpath, "w", encoding="utf-8") as f:
+                        json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), **extra), f)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                        code = ic.main([mpath, "--format", "edl", "--out", named])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"is the manifest's {what};", err.getvalue())
+                    with open(named, "rb") as f:
+                        self.assertEqual(f.read(), b"camera original")
+            with open(mpath, "w", encoding="utf-8") as f:  # not a path: ignored, not a crash
+                json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), words=["a"]), f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ic.main([mpath, "--format", "edl", "--out", named + ".edl"]), 0)
+
+    def test_out_through_a_missing_folder_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
+            with open(named, "wb") as f:
+                f.write(b"camera original")
+            cases = [("named.mov", os.path.join("nodir", "..", "named.mov"))]  # a relative value
+            if os.path.exists(os.path.join(d, "NAMED.MOV")):  # a case-insensitive volume
+                cases.append((named, os.path.join(d, "nodir", "..", "NAMED.MOV")))
+            here = os.getcwd()
+            os.chdir(d)
+            try:
+                for value, out in cases:
+                    with self.subTest(out=out):
+                        with open(mpath, "w", encoding="utf-8") as f:
+                            json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), words=value), f)
+                        err = io.StringIO()
+                        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                            code = ic.main([mpath, "--format", "edl", "--out", out])
+                        self.assertEqual(code, 2)
+                        with open(named, "rb") as f:
+                            self.assertEqual(f.read(), b"camera original")
+            finally:
+                os.chdir(here)
+
     def test_out_never_replaces_the_manifest_or_the_source(self):
         src = os.path.join(self.dir, "take.mov")
         with open(src, "wb") as f:
@@ -755,7 +810,8 @@ class TestCommandLine(unittest.TestCase):
             json.dump(manifest([{"in": 1.0, "out": 2.0}], fps=25, source=src), f)
         with open(mpath, "rb") as f:
             mbytes = f.read()
-        for out, label in ((src, "source"), (os.path.join(self.dir, "linked.mov"), "source"),
+        for out, label in ((src, "manifest's source_path"),
+                           (os.path.join(self.dir, "linked.mov"), "manifest's source_path"),
                            (mpath, "manifest")):
             with self.subTest(out=os.path.basename(out)):
                 code, _, err = self.main(mpath, "--format", "edl", "--out", out)
