@@ -178,13 +178,18 @@ async function launchChrome(bin) {
     for (let i = 0; i < 300 && !existsSync(portFile) && !spawnError; i++) await new Promise((r) => setTimeout(r, 100));
     if (spawnError) throw new Fail(`Chrome could not start: ${spawnError.message}`, 3);
     if (!existsSync(portFile)) throw new Fail("Chrome did not open a DevTools port", 3);
-    const port = readFileSync(portFile, "utf8").split("\n")[0];
-    let page;
-    for (let i = 0; i < 50 && !page; i++) {
-      page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page");
+    const until = Date.now() + 30000;
+    let page, why;
+    while (!page && Date.now() < until) {
+      why = "";
+      try { // The port file exists before Chrome has written the port, so read it again on each try.
+        const port = readFileSync(portFile, "utf8").split("\n")[0];
+        const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10000) });
+        page = (await res.json()).find((t) => t.type === "page");
+      } catch (e) { why = `: ${e.cause?.message || e.message}`; }
       if (!page) await new Promise((r) => setTimeout(r, 100));
     }
-    if (!page) throw new Fail("Chrome opened no page", 3);
+    if (!page) throw new Fail(`Chrome opened no page${why}`, 3);
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = () => bad(new Fail("DevTools socket failed", 3)); });
     let id = 0;
