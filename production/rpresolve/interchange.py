@@ -62,7 +62,7 @@ size and sound are assumed (DEFAULT_SIZE, DEFAULT_AUDIO, 00:00:00:00) and
 the summary says so.
 
 The output names client media, so it is refused inside any git working tree,
-and refused when --out is the manifest or a media file it names. It is written
+and refused when --out is the manifest or a file it names. It is written
 to a temporary file that then replaces --out.
 
 Reel fields (production/reel.md), FCPXML only; EDL and OTIO warn that they
@@ -769,9 +769,12 @@ def run(args):
         if problem:
             raise paths.OutputRefused(problem)
         manifest = cutlist.load_manifest(args.manifest, allow_no_speech=True)
-        named = ([("manifest", args.manifest)]
-                 + [("source", s["path"]) for s in cutlist.sources(manifest)]
-                 + [("cutaway file", c["path"]) for c in manifest.get("cutaways") or []]
+        named = ([("manifest", args.manifest)]  # every file the manifest names
+                 + [(what, s.get(key)) for s in cutlist.sources(manifest) for key, what in
+                    (("path", "source"), ("words", "words file"), ("approved_text", "approved text"))]
+                 + [(what, x.get("path")) for key, what in
+                    (("cutaways", "cutaway file"), ("overlays", "overlay file"), ("sfx", "sfx file"))
+                    for x in manifest.get(key) or [] if isinstance(x, dict)]
                  + [("music file", (manifest.get("music") or {}).get("path"))]
                  + [("layer file", (s.get("layer") or {}).get("path"))
                     for c in manifest["clips"] for s in c["spans"]])

@@ -672,23 +672,29 @@ class TestCutaways(unittest.TestCase):
         self.assertEqual(rep["cutaways"], 0)
         self.assertNotIn("cutaway(s)", ic.summary(rep))
 
-    def test_out_never_replaces_a_cutaway_file(self):
+    def test_out_never_replaces_a_file_the_manifest_names(self):
         with tempfile.TemporaryDirectory() as d:
-            broll = os.path.join(d, "broll.mov")
-            with open(broll, "wb") as f:
-                f.write(b"camera original")
-            m = manifest([{"in": 1.0, "out": 2.0}], fps=25)
-            m["cutaways"] = [{"path": broll, "in": 0, "out": 0.4, "frame": 0}]
-            mpath = os.path.join(d, "m.json")
-            with open(mpath, "w", encoding="utf-8") as f:
-                json.dump(m, f)
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                code = ic.main([mpath, "--format", "edl", "--out", broll])
-            self.assertEqual(code, 2)
-            self.assertIn("is the cutaway file", err.getvalue())
-            with open(broll, "rb") as f:
-                self.assertEqual(f.read(), b"camera original")
+            named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
+            fields = {
+                "cutaway file": {"cutaways": [{"path": named, "in": 0, "out": 0.4, "frame": 0}]},
+                "overlay file": {"overlays": [{"path": named, "frame": 0, "frames": 5}]},
+                "sfx file": {"sfx": [{"path": named, "frame": 0}]},
+                "music file": {"music": {"path": named}},
+                "words file": {"words": named},
+                "approved text": {"approved_text": named}}
+            for what, extra in fields.items():
+                with self.subTest(what):
+                    with open(named, "wb") as f:
+                        f.write(b"camera original")
+                    with open(mpath, "w", encoding="utf-8") as f:
+                        json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), **extra), f)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                        code = ic.main([mpath, "--format", "edl", "--out", named])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"is the {what}", err.getvalue())
+                    with open(named, "rb") as f:
+                        self.assertEqual(f.read(), b"camera original")
 
     @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
     def test_a_probed_file_keeps_its_own_rate_timecode_and_size(self):
