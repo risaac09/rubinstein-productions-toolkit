@@ -63,14 +63,27 @@ class AbsheetTest(unittest.TestCase):
             paths.append(str(p))
         return paths
 
-    def test_order_is_seeded_and_never_the_order_given(self):
+    def test_order_is_seeded_and_never_the_order_given_for_three_or_more(self):
         for n in range(2, 10):
             for seed in range(200):
                 perm = absheet.order(n, seed)
                 self.assertEqual(sorted(perm), list(range(n)))
-                self.assertNotEqual(perm, list(range(n)), (n, seed))
+                if n >= 3:
+                    self.assertNotEqual(perm, list(range(n)), (n, seed))
         self.assertEqual(absheet.order(6, 42), absheet.order(6, 42))
         self.assertGreater(len({tuple(absheet.order(6, s)) for s in range(20)}), 10)
+
+    def test_two_images_come_out_in_either_order(self):
+        seeds = range(200)
+        self.assertEqual({tuple(absheet.order(2, s)) for s in seeds}, {(0, 1), (1, 0)})
+        kept = sum(absheet.order(2, s) == [0, 1] for s in seeds)
+        self.assertTrue(60 <= kept <= 140, kept)  # near half: neither order is the usual one
+        self.assertEqual(absheet.order(2, 5), absheet.order(2, 5))
+        first = set()
+        for seed in (0, 1):  # order(2, 0) keeps the pair, order(2, 1) swaps it
+            doc = absheet.build(self.solids(2), self.tmp / f"pair{seed}", seed=seed)
+            first.add(doc["labels"]["A"]["input_index"])
+        self.assertEqual(first, {0, 1})
 
     def test_every_letter_sits_on_its_own_image_and_the_key_says_which(self):
         for n in (2, 3, 5, 9):
@@ -81,7 +94,8 @@ class AbsheetTest(unittest.TestCase):
             self.assertEqual(key, json.loads(json.dumps(doc)))
             self.assertEqual(list(key["labels"]), list(absheet.LETTERS[:n]))
             self.assertEqual(sorted(v["input_index"] for v in key["labels"].values()), list(range(n)))
-            self.assertNotEqual([v["input_index"] for v in key["labels"].values()], list(range(n)))
+            if n >= 3:
+                self.assertNotEqual([v["input_index"] for v in key["labels"].values()], list(range(n)))
             with Image.open(out / "sheet.jpg") as im:
                 sheet = np.asarray(im.convert("RGB"), int)
             cols, rows = key["sheet"]["grid"]

@@ -98,7 +98,7 @@ class ReelAbTests(unittest.TestCase):
     def test_order_is_not_the_identity_across_seeds(self):
         for seed in range(50):
             self.assertNotEqual(reel.ab_order(3, seed), [0, 1, 2])
-            self.assertNotEqual(reel.ab_order(2, seed), [0, 1])
+        self.assertEqual({tuple(reel.ab_order(2, seed)) for seed in range(50)}, {(0, 1), (1, 0)})
 
     def test_order_equals_absheet_order(self):
         try:
