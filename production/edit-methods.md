@@ -127,7 +127,7 @@ The caller adds what no compiler knows: the project, the timeline, the track (`a
 
 A `lut` secondary and a look applied as a LUT cannot share a span of a fresh build. A newly assembled item has one node, `apply_grade` sets one LUT on one node, and `node: 2` is refused there. With the secondary applied first, as the build order above has it, the look's `apply_grade` lists that span under `refused` because its graph is no longer default, or with `overwrite` sets its own LUT on node 1 in the secondary's place (that replace is not run live). So a `lut` secondary is for a build with no LUT look, or for a span whose graph already has the node it names, after a `.drx` (the call then needs `overwrite`). Neither `shotlist check` nor `compile` refuses the pair.
 
-Nothing in the toolkit runs these entries yet. `assemble_timeline` lists each one under `not_built` beside the UI steps, and the draft notes name them. `item_effect_set` comes with a separate change and is in no server's tool list until that change lands. Until then an `ofx` entry names a tool that cannot be called, and `shotlist check` still accepts it. The `args` follow that tool's schema, where `add` takes `category` and `effect_id`. The `ofx` route is not run live, so make the first call on a sandbox timeline.
+Nothing in the toolkit runs these entries yet. `assemble_timeline` lists each one under `not_built` beside the UI steps, and the draft notes name them. The `args` of an `ofx` entry follow the schema of `item_effect_set`, where `add` takes `category` and `effect_id`. That tool was run live on Resolve Studio 21.2.2 on 2026-12-25; a plan built from an `ofx` entry has not been, so make the first one on a sandbox timeline.
 
 ## Drafts
 

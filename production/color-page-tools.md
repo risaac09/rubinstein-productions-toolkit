@@ -164,14 +164,14 @@ Each of these belongs on its own node after the correction node. Each is a scree
 
 | Tool | Reach for it when | Route | Check on a frame | Manual |
 |---|---|---|---|---|
-| Node Editor and Corrector nodes | Any grade with more than one step. One decision a node, so each can be switched and revised. | No API call adds or connects a node. Build on screen, `save_powergrade`, then `apply_grade` with `drx`. Switching a node on or off is a screen step. | With one node off, only its intended change goes. | 3041, 3053, 3385, 3388-3389, 3408 |
+| Node Editor and Corrector nodes | Any grade with more than one step. One decision a node, so each can be switched and revised. | No API call adds or connects a node. Build on screen, `save_powergrade`, then `apply_grade` with `drx`. `node_set` labels a node that exists and switches it on or off. | With one node off, only its intended change goes. | 3041, 3053, 3385, 3388-3389, 3408 |
 | Parallel Mixer | Several secondaries keyed from the same clean image, blended equally. | Screen, `.drx` | With each branch off in turn, the difference stays inside that branch's matte. | 3408, 3411-3412, 3415, 3435 |
 | Layer Mixer | One isolation that must win over the rest, such as natural skin over a strong look. | Screen, `.drx` | Inside the skin matte, hue is within 2 degrees of the priority node's. Outside, it matches the look. | 3041, 3052, 3408, 3413-3414, 3435 |
 | Custom Mixer | A dial between two grades, or a blend by channel. | Screen, on its own node | At blend 0 the frame matches input 1, at 1 it matches input 2, at 0.5 the channel means are halfway. | 3607-3608 |
 | Shared node | One correction that must ripple to every clip that carries it. | Screen. Through a `.drx`: not tested. | Edit it: every instance moves and a clip without it differs by 0. | 3373-3375 |
 | Copying a grade | One setup across many takes. | `copy_grade`, item to item on one track | Source and target frames of the same subject match. | 3040, 3054 |
 | Versions | Alternate looks of one shot kept side by side. | `color_versions` (`add_version`, `load_version`) | Each version's frame differs from the others as intended. | 3040, 3054 |
-| Groups | All clips of a scene, a camera or a subject share a treatment. | `color_versions` (`assign_group`) into a group that exists. Making the group: screen. A `.drx` can land in the group's graph (T67). | Change the group grade: every member moves and a non-member differs by 0. | 3377-3378, 3380 |
+| Groups | All clips of a scene, a camera or a subject share a treatment. | `color_versions`: `create_group` makes the group and `assign_group` puts items in it. A `.drx` can land in the group's graph (T67). | Change the group grade: every member moves and a non-member differs by 0. | 3377-3378, 3380 |
 | Gallery stills | A hero grade kept as the match reference for a scene. | The picture: `export_frame`. The grade: `save_powergrade`, with the clip selected on screen first (T49). | A skin or neutral patch on the matched frame is within about 2 percent of the reference. | 3039-3040, 3050, 3060, 3084-3086, 3332-3333, 3341 |
 | PowerGrade albums | A base node tree or a look reused across projects. | `save_powergrade` writes the still, the `.drx` and its manifest. `apply_grade` reapplies it. | Applied to one reference clip in two projects, the exported frames match. | 3342 |
 | Effects panel | An effect is wanted on a shot. | Screen. Where the effect sits among the nodes changes the result. | With the effect off and on, the difference is in the intended zone and near zero outside. | 3047, 3049, 3408 |
@@ -217,17 +217,17 @@ Measured on Resolve Studio 21.2.2 on 2026-12-25 through the tools in [resolve-mc
 
 ## A standard node tree
 
-The tree is the eleven labelled nodes of [resolve-template-spec.md](resolve-template-spec.md) ("Node structure"), serial, with exact labels. No API call adds a node, so the whole tree is built once on screen and travels as a `.drx`. The API then fills two nodes. Switching a node on or off is a screen step.
+The tree is the eleven labelled nodes of [resolve-template-spec.md](resolve-template-spec.md) ("Node structure"), serial, with exact labels. No API call adds a node, so the whole tree is built once on screen and travels as a `.drx`. The API then fills two nodes, and `node_set` switches a node on or off by its label.
 
 | # | Label | For | Filled by |
 |---|---|---|---|
-| 1 | `NR` | Noise reduction, saved off | Screen, and switched on there for a clip that needs it. Through a `.drx`: not tested. |
+| 1 | `NR` | Noise reduction, saved off | Settings on screen; switched on with `node_set` for a clip that needs it. Through a `.drx`: not tested. |
 | 2 | `EXP` | Exposure, by offset | Screen |
 | 3 | `WB` | White balance and shot balance | `cdl_apply` on node 3, from a measured `export_frame` |
 | 4 | `CON` | Contrast on luminance, pivot at 18 percent grey | Built in the `.drx`. Its composite mode through a `.drx`: not tested. |
 | 5 | `SAT` | Saturation and density | Built in the `.drx`, adjusted on screen |
-| 6 | `SKIN` | Skin qualifier, saved off | Built in the `.drx`, adjusted and switched on on screen |
-| 7 | `WIN` | Windows, tracker, depth; saved off | Screen, and switched on there. A Magic Mask is drawn on every clip. |
+| 6 | `SKIN` | Skin qualifier, saved off | Built in the `.drx`, adjusted on screen, switched on with `node_set` |
+| 7 | `WIN` | Windows, tracker, depth; saved off | Drawn and tracked on screen, switched on with `node_set`. A Magic Mask is drawn on every clip. |
 | 8 | `LOOK` | One look, the same file on every clip | `apply_grade` with `lut.node` 8 and `overwrite` true |
 | 9 | `TEX` | Halation and grain | Built in the `.drx`. Effects through a `.drx`: not tested. |
 | 10 | `CST OUT` | Tail, empty in a colour-managed project | Nothing |
@@ -252,7 +252,7 @@ The `enabled` values are an example with `NR`, `SKIN` and `WIN` saved off. Keep 
 5. `export_frame`, measure, then `cdl_apply` on node 3.
 6. `export_frame` again and judge that frame.
 
-`cdl_apply` and `apply_grade` address a node by number and never by label. On a grade with another numbering, such as the PowerGrades of record in the spec, read the node number off that grade's own manifest, and check [the code space](#a-cdl-and-its-code-space) before a CDL goes on it.
+`cdl_apply` and `apply_grade` address a node by number and never by label; `node_set` takes either. On a grade with another numbering, such as the PowerGrades of record in the spec, read the node number off that grade's own manifest, and check [the code space](#a-cdl-and-its-code-space) before a CDL goes on it.
 
 ## Not tested yet
 
@@ -262,6 +262,5 @@ Each of these needs one run on a sandbox project before a plan relies on it. Unt
 - **A tracked window through `copy_grade`.** Track a window, copy the grade to a second take, and check on frames at the start, middle and end whether the window follows. A copy made before tracking kept a still window (T57).
 - **A Color-page Magic Mask in a frame export.** Re-track one, run `export_frame`, and compare it with a frame of a real render (T52 measured a Fusion mask only).
 - **Windows against reframing.** Mask one clip with a Color-page window, reframe an `[auto]` copy with `reframe_apply`, and see whether the window stays on the subject (T47).
-- **A node toggle in a frame export.** Switch a node off on screen, run `export_frame`, and confirm the frame differs from the one before. Every "node off and on" check in this file waits on it.
 
 The spec's own open points sit beside these: a node's composite mode, a compound node and its Key Output Gain through a `.drx` ([resolve-template-spec.md](resolve-template-spec.md), "Open spikes"), and a mode 1 or 2 apply onto a clip with a different start frame (T19).

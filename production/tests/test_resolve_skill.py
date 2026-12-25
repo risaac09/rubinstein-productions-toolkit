@@ -24,7 +24,7 @@ ROUTES = PROD / "color-page-tools.md"
 CHECK = "Secondaries check (every grade, every title, every build plan)"
 # Backticked snake_case words in the check and the route doc that are parameters,
 # actions, manifest keys or another server's tool, never a tool of this server.
-NOT_TOOLS = {"add_version", "assign_group", "cdl_space", "describe_grade", "load_version",
+NOT_TOOLS = {"add_version", "assign_group", "create_group", "cdl_space", "describe_grade", "load_version",
              "plan_sha", "ui_steps"}
 
 try:
