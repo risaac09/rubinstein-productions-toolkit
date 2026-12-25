@@ -1,5 +1,5 @@
 torch==2.15.0
-transformers==5.22.2
+transformers==5.25.0
 sentencepiece==0.2.3
 protobuf==7.36.2
 pillow==13.0.0
