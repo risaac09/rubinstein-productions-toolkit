@@ -405,6 +405,100 @@ class TestItemEffectSet(FxBase):
         self.assertEqual(self.project.current, self.edit)
         self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
 
+    def test_remove_takes_one_named_effect_after_a_copy_that_holds_it(self):
+        self.put(self.items[0], "ofx.blur", "ofx.glow")
+        self.put(self.items[0], "fusion.shake", category="fusion")
+        args = {**self.args("remove", effect_id="ofx.blur"), "items": [1]}
+        dry, real = self.run_tool("item_effect_set", args)
+        self.assertIn("would REMOVE 'ofx.blur' from 1 item(s)", dry["summary"])
+        self.assertTrue(any("settings are deleted with it" in w for w in dry["warnings"]))
+        self.assertEqual((self.ids(self.items[0]), self.ids(self.items[0], "fusion")),
+                         (["ofx.glow"], ["fusion.shake"]))
+        detail = real["results"][0]["detail"]
+        self.assertEqual((real["results"][0]["ok"], detail["returned"], detail["rest_unchanged"],
+                          detail["not_read"], real["leaks"], real["exit_status"]),
+                         (True, True, True, [], [], 0))
+        names = self.names()  # an [auto] timeline is copied too, before the delete
+        self.assertLess(names.index("DuplicateTimeline"), names.index("DeleteEffects"))
+        self.assertIn("holds it", real["way_back"])
+        self.assertIn(real["way_back"], real["summary"])
+        self.assertEqual(self.ids(self.project.timelines[-1].tracks["video"][0][0]),
+                         ["ofx.blur", "ofx.glow"])
+        self.assertIs(self.project.current, self.edit)
+        with self.assertRaisesRegex(workflows.Refused, "no effect with id 'ofx.blur'"):
+            call("item_effect_set", args, self.resolve)
+
+    def test_remove_by_index_of_one_of_two_with_the_same_id(self):
+        first, second = self.put(self.items[0], "ofx.blur", "ofx.blur")
+        by_id = {**self.args("remove", effect_id="ofx.blur"), "items": [1]}
+        with self.assertRaisesRegex(workflows.Refused, "carries 2 effects"):
+            call("item_effect_set", by_id, self.resolve)
+        dry, real = self.run_tool("item_effect_set", {
+            **self.args("remove", category="ofx", index=2), "items": [1]})
+        self.assertTrue(any("cannot tell which of them went" in w for w in dry["warnings"]))
+        self.assertEqual((self.items[0].effects, real["exit_status"]), ([first], 0))
+
+    def test_a_remove_is_judged_by_everything_the_item_carries(self):
+        deletes = rf.Item.DeleteEffects
+        args = {**self.args("remove", effect_id="ofx.blur"), "items": [1]}
+
+        def run(answer):
+            self.items[0].effects = []
+            self.put(self.items[0], "ofx.blur", "ofx.glow")
+            self.put(self.items[0], "fusion.shake", category="fusion")
+            with mock.patch.object(rf.Item, "DeleteEffects", answer):
+                return self.run_tool("item_effect_set", args)[1]
+
+        def also(kind):
+            def answer(it, effects):
+                deletes(it, [e for e in it.effects if e.category == kind])
+                return deletes(it, effects)
+            return answer
+
+        def regrades(it, effects):
+            it.graph.nodes.append(("new", "", None))
+            return deletes(it, effects)
+        for answer, ok in ((lambda it, e: True, False), (also("ofx"), False),
+                           (also("fusion"), False), (regrades, False),
+                           (lambda it, e: deletes(it, e) and None, True)):
+            real = run(answer)
+            self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (ok, int(not ok)))
+
+        def leaks(it, effects):
+            self.other.effects = []
+            return deletes(it, effects)
+        self.put(self.other, "ofx.glow")
+        self.assertEqual(run(leaks)["leaks"], ["Edit V1 #1"])
+
+    def test_a_remove_whose_copy_or_item_reads_otherwise(self):
+        self.put(self.items[0], "ofx.blur", "ofx.glow")
+        args = {**self.args("remove", effect_id="ofx.blur"), "items": [1]}
+        copies = rf.Timeline.DuplicateTimeline
+
+        def bare(tl, name=None):
+            dup = copies(tl, name)
+            dup.tracks["video"][0][0].effects = []
+            return dup
+
+        def meanwhile(tl, name=None):
+            self.put(self.items[0], "ofx.blur")
+            return copies(tl, name)
+        dry = call("item_effect_set", args, self.resolve)
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", meanwhile):
+            real = call("item_effect_set", {**args, "dry_run": False,
+                                            "plan_sha": dry["plan_sha"]}, self.resolve)
+        self.assertIn("nothing was removed", real["results"][0]["detail"]["not_written"])
+        self.assertNotIn("DeleteEffects", self.names())
+        self.items[0].effects = self.items[0].effects[:2]
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", bare):
+            _, real = self.run_tool("item_effect_set", args)
+        self.assertEqual(([s["kind"] for s in real["snapshot"]], real["exit_status"]),
+                         (["timeline", "project"], 0))
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", lambda tl, name=None: None):
+            with self.assertRaises(snapshot.SnapshotFailed):
+                self.run_tool("item_effect_set", {**args, "effect_id": "ofx.glow"})
+        self.assertEqual(self.ids(self.items[0]), ["ofx.glow"])
+
     def test_a_failed_snapshot_sets_nothing(self):
         self.put(self.other, "ofx.glow")
         args = {"timeline": "Edit", "action": "disable", "items": [1], "effect_id": "ofx.glow"}

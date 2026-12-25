@@ -61,7 +61,8 @@ def _read_after(tl):
 
 def _others(project, tl_id):
     """{unique id: (name, its layout, None where it cannot be read)} of every other timeline."""
-    tls = [project.GetTimelineByIndex(i) for i in range(1, int(project.GetTimelineCount() or 0) + 1)]
+    tls = [project.GetTimelineByIndex(i)
+           for i in range(1, int(project.GetTimelineCount() or 0) + 1)]
     return {tl.GetUniqueId(): (tl.GetName(), _read_after(tl)) for tl in tls
             if tl and tl.GetUniqueId() != tl_id}
 

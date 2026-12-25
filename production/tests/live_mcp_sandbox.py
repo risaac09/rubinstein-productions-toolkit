@@ -53,7 +53,10 @@ tool has a case here. Last, it deletes the render jobs it queued (and
 the empty folder their destination made) and checks that nothing that
 existed before changed and that the UI is where it was. New timelines are
 named "MCP live <time> ... [auto]" and stay in the sandbox, as does the still
-album "MCP live <time> stills", emptied at the end; --camera-bins
+album "MCP live <time> stills", emptied at the end, and the copies a delete
+makes first ("MCP live <time> [auto] [snapshot <date time>]"). The version,
+the colour group and the effect the run adds are deleted again by the tools
+under test, with one of its stills and one of its render jobs; --camera-bins
 moves that bin's clips, which stay moved, and --retag sets that clip's Input
 Color Space and Data Level from detect, which stay set. With --captions it also runs
 create_captions on the copy (Resolve transcribes it, about as long as the
@@ -130,7 +133,8 @@ def cases(a):
             "reframe_apply": a.reframe_plan, "vertical_apply": a.crops,
             "cut": a.manifest and a.clip, "trim_review_markers": a.manifest and a.clip,
             "stabilize": a.stabilize, "create_captions": a.captions,
-            "queue_render": a.render_dir, "save_powergrade": a.powergrade}
+            "queue_render": a.render_dir, "render_job_delete": a.render_dir,
+            "save_powergrade": a.powergrade}
     return EVERY_RUN | {t for t, v in have.items() if v}
 
 
@@ -592,23 +596,50 @@ def main():
             check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
         else:
             print("  skip  copy_grade: the timeline has one item on V1")
-        version, group = f"MCP live {stamp}", "MCP live harness"
+        version, group = f"MCP live {stamp}", f"MCP live {stamp}"
+        err, r = c.tool("timeline_items", **P, timeline=dup_name, track=1, grades=True, limit=1)
+        held = ((r.get("rows") or [{}])[0].get("grade") or {}).get("version") or {}
+        first_version = held.get("name") if held.get("type") == "local" else None
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
                         name=version)
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
-        # rename_version and the group actions. The colour group is made on the first run and
-        # stays (nothing here deletes one), so a later run is refused by name.
+        # rename_version, then the version taken out again, then the group actions on a group of
+        # the run's own, deleted with item 1 in it. Whether AddVersion makes the new version
+        # current is not known, so the one item 1 had before is loaded first where it is not.
         err, r = c.both("color_versions", **P, timeline=dup_name, action="rename_version",
                         items=[1], name=version, new_name=version + " b")
         check(items_ok(err, r), "color_versions renamed the version, read back, no leak")
+        version += " b"
+        err, r = c.tool("color_versions", **P, timeline=dup_name, action="load_version", items=[1],
+                        name=version)
+        print(f"  item 1's current version after add and rename: "
+              f"{[t['current'] for t in (r.get('targets') or r.get('unchanged') or [])]}")
+        if first_version:
+            err, r = c.both("color_versions", **P, timeline=dup_name, action="load_version",
+                            items=[1], name=first_version)
+            check(not err and r.get("exit_status") == 0, "color_versions loaded item 1's first "
+                  "version again, or it was current")
+            err, r = c.both("color_versions", **P, timeline=dup_name, action="delete_version",
+                            items=[1], name=version)
+            check(items_ok(err, r) and version not in r["results"][0]["detail"]["read_back"],
+                  "color_versions deleted the run's own version, the others stay, no leak "
+                  f"({r.get('way_back')}; {(r.get('results') or [{}])[0].get('detail')})")
+        else:
+            print("  skip  delete_version: item 1's version before the run's was not read")
         err, r = c.both("color_versions", **P, action="create_group", group=group)
-        check(r.get("exit_status") == 0 if not err
-              else "already has a colour group" in r.get("summary", ""),
-              "color_versions created the harness colour group, or refused the one it has")
+        check(not err and r.get("exit_status") == 0,
+              "color_versions created a colour group of the run's own")
         for action, more in (("assign_group", {"group": group}), ("remove_from_group", {})):
             err, r = c.both("color_versions", **P, timeline=dup_name, action=action, items=[1],
                             **more)
             check(items_ok(err, r), f"color_versions {action} on item 1, read back, no leak")
+        c.both("color_versions", **P, timeline=dup_name, action="assign_group", items=[1],
+               group=group)
+        err, r = c.both("color_versions", **P, action="delete_group", group=group)
+        check(items_ok(err, r) and r.get("clips") == 1 and group not in r["groups"],
+              f"color_versions deleted the run's own group with item 1 in it ({r.get('clips')} "
+              f"clip(s), {r.get('pre_clip_nodes')} and {r.get('post_clip_nodes')} shared nodes, "
+              f"leaks {r.get('leaks')}, {(r.get('results') or [{}])[0].get('detail')})")
         # The node setters (T70), on node 1 of item 1 of the copy: a label, off, a colour and
         # a cache mode, which timeline_items must then show; then on again, named by the label.
         node_label = f"MCP live {stamp}"
@@ -701,6 +732,12 @@ def main():
                       f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         else:
             print("  skip  copy_attributes: the timeline has one item on V1")
+        if fx:  # the run's own effect comes off item 1 again
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="remove", items=[1],
+                            effect_id=fx["id"])
+            check(items_ok(err, r), f"item_effect_set removed '{fx['name']}' from item 1, the rest "
+                  f"of the item as before, no leak ({r.get('way_back')}; "
+                  f"{(r.get('results') or [{}])[0].get('detail')})")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
@@ -760,6 +797,13 @@ def main():
             check(not err and len(r["rows"]) == 1 and r["rows"][0]["kind"] == "still"
                   and (r["rows"][0]["stills"] or 0) > len(stills_in),
                   f"list_still_albums reads the album's stills ({r.get('rows')})")
+            labels = ((r.get("rows") or [{}])[0].get("labels")) or []
+            if labels:  # one of the run's own stills; the rest go at the end
+                err, r = c.both("still_albums", **P, action="delete_stills", album=still_album,
+                                stills=[{"index": 1, "label": labels[0] or ""}])
+                check(not err and r.get("exit_status") == 0, "still_albums deleted one still of "
+                      "the run's own album, no other album changed "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         # The render cache of item 1 of the copy (it holds the comp above by now), each word in
@@ -899,6 +943,12 @@ def main():
                 restore = [w for w in restore if "codec read empty" not in w
                            and "had no format set before" not in w]
             check(not restore, "Deliver format and render mode put back without warnings")
+            if job_ids:  # the first of the run's own jobs, by the tool; the rest go at the end
+                err, r = c.both("render_job_delete", **P, job_id=job_ids[0])
+                if check(not err and r.get("exit_status") == 0,
+                         f"render_job_delete took the run's own job out and no other (leaks "
+                         f"{r.get('leaks')}, {(r.get('results') or [{}])[0].get('detail')})"):
+                    job_ids.pop(0)
         if "import_timeline" in todo:
             tl_name = f"MCP live {stamp} fcpxml [auto]"
             err, r = c.both("import_timeline", **P, name=tl_name, file=a.fcpxml)
@@ -1023,7 +1073,9 @@ def main():
     check(not changed, "every pre-existing timeline is unchanged" +
           (f" (changed: {', '.join(changed)})" if changed else ""))
     new = [after["timelines"][k][0] for k in after["timelines"] if k not in before["timelines"]]
-    check(all(n.endswith(" [auto]") for n in new), f"every new timeline is [auto] ({len(new)} new)")
+    # A delete copies its [auto] timeline first: those copies are the run's too, by name.
+    check(all(n.endswith(" [auto]") or n.startswith(f"MCP live {stamp}") and "[snapshot " in n
+              for n in new), f"every new timeline is [auto] or a snapshot of one ({len(new)} new)")
     changed = {}
     for k, v in before["clips"].items():
         now = after["clips"].get(k) or {}

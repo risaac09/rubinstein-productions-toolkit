@@ -1,6 +1,7 @@
 """
 rpresolve.render: queue a render job for a delivery destination, and read
-it back. Never starts rendering: that stays a person's decision.
+it back, or delete one job by its id. Never starts rendering: that stays a
+person's decision.
 
 Resolve can set render settings but not read them (there is no
 GetRenderSettings), so queueing overwrites the project's current Deliver
@@ -239,3 +240,94 @@ def _same(key, got, want):
         return float(got) == float(want)
     except (TypeError, ValueError):
         return str(got) == str(want)
+
+
+def _delete_render_job(project, job_id):
+    """The one place a render job is deleted: the one job with this id."""
+    return project.DeleteRenderJob(job_id)
+
+
+def _queue(project):
+    """The render queue as a list of dicts, each with a JobId. Raises Refused where it was not
+    read: an empty list is an empty queue, any other answer is not."""
+    from .workflows import Refused
+    jobs = project.GetRenderJobList()
+    if not isinstance(jobs, (list, tuple)) or any(
+            not isinstance(j, dict) or not j.get("JobId") for j in jobs):
+        raise Refused("the render queue could not be read (GetRenderJobList answered no list, or "
+                      "a job with no JobId)")
+    return [dict(j) for j in jobs]
+
+
+def delete_job(resolve, project_name, job_id, dry_run=False, project_id=None, check_cancel=None,
+               expect_sha=None):
+    """Delete the one render job `job_id` (Project.DeleteRenderJob). The plan holds the job as
+    Resolve lists it, its status and the rest of the queue. The project is exported as a .drp
+    first; whether a .drp holds the render queue is not known, so `job` keeps the settings a
+    person would need to queue it again. Refused: a render in progress or not readable, a queue
+    that cannot be read, an id it does not hold. The queue read back decides: the job is off it,
+    and every other is on it, in order and with the same settings."""
+    from . import snapshot
+    from .workflows import Refused, plan_sha
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+
+    def not_rendering():
+        if api._safe_call(project, "IsRenderingInProgress") is not False:
+            raise Refused("a render is running in Resolve, or whether one is could not be read; "
+                          "no job is deleted while one runs")
+
+    not_rendering()
+    jobs = _queue(project)
+    hits = [j for j in jobs if j["JobId"] == job_id]
+    if len(hits) != 1:
+        raise Refused(f"the render queue has {len(hits) or 'no'} job(s) with the id '{job_id}' "
+                      f"among its {len(jobs)}; render_queue_status lists them")
+    status = (api._safe_call(project, "GetRenderJobStatus", job_id) or {}).get("JobStatus")
+    sha = plan_sha("render_job_delete", pin.unique_id, job_id, status, jobs)
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "job": {**hits[0],
+                                                                       "JobStatus": status},
+           "jobs_before": len(jobs), "jobs_after": None, "results": [], "leaks": [],
+           "warnings": ["the queue does not say who made a job, so a person may have; the stub "
+                        "speaks of the job alone, so a file it rendered should stay. The real run "
+                        "exports the project as a .drp first; whether that holds the render queue "
+                        "is not known, so take the deletion as final and keep `job`"],
+           "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the job or the queue differs); run the "
+                      "dry run again")
+    snapshot.project(pm, project)
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        not_rendering()
+        if _queue(project) != jobs:
+            raise Refused("the render queue changed since the plan, so nothing was deleted; run "
+                          "the dry run again")
+        try:
+            said = _delete_render_job(project, job_id)
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        try:
+            after = _queue(project)
+        except Exception:
+            after = None
+    out["ui_restore_problems"] = snap.problems
+
+    def settings(job):  # the display name may be a running number
+        return {k: v for k, v in job.items() if k != "RenderJobName"}
+
+    gone = after is not None and all(j["JobId"] != job_id for j in after)
+    if after is not None:
+        out["jobs_after"] = len(after)
+        kept = [settings(j) for j in after if j["JobId"] != job_id]
+        want = [settings(j) for j in jobs if j["JobId"] != job_id]
+        if kept != want:
+            out["leaks"] = [j["JobId"] for j in want if j not in kept] or ["the queue's order"]
+    out["results"] = [{"name": job_id, "ok": gone, "detail": {
+        "listed": None if after is None else not gone, "returned": said}}]
+    out["exit_status"] = 0 if gone and not out["leaks"] and not snap.problems else 1
+    return out

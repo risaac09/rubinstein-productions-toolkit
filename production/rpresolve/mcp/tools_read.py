@@ -812,7 +812,7 @@ def register(registry):
         "List the Gallery's still albums and PowerGrade albums (kind, name, how many stills) "
         "and the current album's name; with album, only the albums of that name, with their "
         "stills' labels in order. stills is null where an album was not read. PowerGrade "
-        "albums are shared by every project. Read-only; still_albums adds to still albums. "
+        "albums are shared by every project. Read-only; still_albums changes still albums. "
         "Not run live yet.",
         obj({"album": {"type": "string", "minLength": 1,
                        "description": "An album's exact name: list its stills' labels."},

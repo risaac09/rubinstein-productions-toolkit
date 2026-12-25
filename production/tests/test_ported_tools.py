@@ -4,8 +4,9 @@ copy_grade, color_versions (rpresolve.gradewrite) and export_frame (rpresolve.fr
 through the MCP server against the shared Resolve
 fakes: dry run then plan_sha, the write read back, the journal, the refusals, a leak onto
 another timeline, and on a timeline not ending [auto] the warning and the snapshot taken
-first (a failed snapshot writes nothing). color_versions' create_group, remove_from_group
-and rename_version are this toolkit's own and are covered here too. export_frame's compare (an off and on pair) is
+first (a failed snapshot writes nothing). color_versions' create_group, remove_from_group,
+rename_version, delete_version and delete_group are this toolkit's own and are covered here too:
+a delete makes the way back first, takes the one named thing and nothing else. export_frame's compare (an off and on pair) is
 covered too: the fake's picture changes with every node and effect switch. Resolve Studio
 21.2.2 showed a node switch at once on 2026-12-25; an effect switch is not run live.
 
@@ -103,6 +104,11 @@ class GItem(rf.Item):
         self.versions = [new if v == old else v for v in self.versions]
         if self.version["versionName"] == old:
             self.version = {"versionName": new, "versionType": kind}
+        return True
+
+    def DeleteVersionByName(self, name, kind):  # the stub's, not seen live
+        rf.CALLS.append(("Item", "DeleteVersionByName", (name, kind)))
+        self.versions = [v for v in self.versions if v != name]
         return True
 
     def GetTakesCount(self): return self.takes
@@ -441,6 +447,207 @@ class TestColorVersions(Base):
         self.assertEqual((real["snapshot"][0]["kind"], real["exit_status"]), ("timeline", 0))
         with self.assertRaisesRegex(workflows.Refused, "needs timeline"):
             call("color_versions", {"action": "remove_from_group", "items": [1]}, self.resolve)
+
+
+class TestDeleteVersion(Base):
+    def setUp(self):
+        super().setUp()
+        for it in (*self.items[:2], self.other):
+            it.versions = ["Version 1", "Warm", "Cool"]
+
+    def args(self, name="Warm", **kw):
+        return {"timeline": "Look [auto]", "action": "delete_version", "items": [1], "name": name,
+                **kw}
+
+    def test_one_named_version_goes_after_a_copy_that_holds_it(self):
+        dry, real = self.run_tool("color_versions", self.args(items=[1, 2]))
+        self.assertIn("would delete version 'Warm' on 2 item(s)", dry["summary"])
+        self.assertTrue(any("the grade in version 'Warm' is deleted" in w
+                            for w in dry["warnings"]))
+        self.assertEqual([c[2] for c in rf.CALLS if c[1] == "DeleteVersionByName"],
+                         [("Warm", 0)] * 2)
+        self.assertEqual(self.items[0].versions, ["Version 1", "Cool"])
+        self.assertEqual(real["results"][0]["detail"], {
+            "read_back": ["Cool", "Version 1"], "returned": True, "rest_unchanged": True})
+        self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
+        names = self.names()  # an [auto] timeline is copied too, before the delete
+        self.assertLess(names.index("DuplicateTimeline"), names.index("DeleteVersionByName"))
+        self.assertIn(f"the timeline copy '{real['snapshot'][0]['name']}' holds it",
+                      real["summary"])
+        self.assertEqual(self.project.timelines[-1].tracks["video"][0][0].versions,
+                         ["Version 1", "Warm", "Cool"])
+        self.assertIs(self.project.current, self.edit)
+        self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
+
+    def test_a_copy_that_does_not_hold_it_adds_a_project_export(self):
+        copies = rf.Timeline.DuplicateTimeline
+
+        def bare(tl, name=None):
+            dup = copies(tl, name)
+            for it in dup.tracks["video"][0]:
+                it.versions = ["Version 1"]
+            return dup
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", bare):
+            _, real = self.run_tool("color_versions", self.args())
+        self.assertEqual([s["kind"] for s in real["snapshot"]], ["timeline", "project"])
+        self.assertIn("does not read as holding it", real["way_back"])
+        self.assertLess(self.names().index("ExportProject"),
+                        self.names().index("DeleteVersionByName"))
+        self.assertEqual(real["exit_status"], 0)
+
+    def test_the_current_the_last_and_an_unknown_version_are_refused(self):
+        self.items[2].version = None
+        self.items[2].versions = ["Version 1", "Warm"]
+        for args, why in ((self.args("Version 1"), "is its current version"),
+                          (self.args("Gone"), "no local version 'Gone'"),
+                          (self.args(items=[3]), "which one is could not be read"),
+                          (self.args(items=[1], name=None), "needs name")):
+            args = {k: v for k, v in args.items() if v is not None}
+            with self.assertRaisesRegex(workflows.Refused, why):
+                call("color_versions", args, self.resolve)
+        self.items[0].versions = ["Warm"]
+        self.items[0].version = {"versionName": "R", "versionType": 1}
+        with self.assertRaisesRegex(workflows.Refused, "only local version"):
+            call("color_versions", self.args(), self.resolve)
+        self.assertEqual(rf.mutating_calls(), [])
+
+    def test_the_read_decides_and_anything_else_that_changed_fails(self):
+        with mock.patch.object(GItem, "DeleteVersionByName", lambda it, name, kind: True):
+            _, real = self.run_tool("color_versions", self.args())
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+        takes = GItem.DeleteVersionByName
+        with mock.patch.object(GItem, "DeleteVersionByName",
+                               lambda it, name, kind: takes(it, name, kind) and None):
+            _, real = self.run_tool("color_versions", self.args())
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (True, 0))
+
+        def switches(it, name, kind):  # the item ends on another version
+            it.version = {"versionName": "Version 1", "versionType": 1}
+            return takes(it, name, kind)
+        with mock.patch.object(GItem, "DeleteVersionByName", switches):
+            _, real = self.run_tool("color_versions", self.args("Cool"))
+        self.assertEqual((real["results"][0]["detail"]["rest_unchanged"], real["exit_status"]),
+                         (False, 1))
+
+        def leaks(it, name, kind):  # the same media's item on the other timeline loses it too
+            self.other.versions = [v for v in self.other.versions if v != name]
+            return takes(it, name, kind)
+        with mock.patch.object(GItem, "DeleteVersionByName", leaks):
+            _, real = self.run_tool("color_versions", self.args(items=[2]))
+            self.assertEqual(real["leaks"], [])  # item 2 plays other media than Edit's
+            self.items[0].versions = ["Version 1", "Cool"]
+            self.items[0].version = {"versionName": "Version 1", "versionType": 0}
+            _, real = self.run_tool("color_versions", self.args("Cool"))
+        self.assertEqual((real["leaks"], real["exit_status"]), (["Edit V1 #1"], 1))
+
+    def test_versions_that_differ_once_the_timeline_is_current_are_not_touched(self):
+        dry = call("color_versions", self.args(), self.resolve)
+        copies = rf.Timeline.DuplicateTimeline
+
+        def meanwhile(tl, name=None):
+            self.items[0].versions = ["Version 1", "Warm", "Cool", "New"]
+            return copies(tl, name)
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", meanwhile):
+            real = call("color_versions", self.args(dry_run=False, plan_sha=dry["plan_sha"]),
+                        self.resolve)
+        self.assertIn("nothing was deleted", real["results"][0]["detail"]["not_written"])
+        self.assertNotIn("DeleteVersionByName", self.names())
+
+
+class TestDeleteGroup(Base):
+    ARGS = {"action": "delete_group", "group": "Night"}
+
+    def setUp(self):
+        super().setUp()
+        self.night = rf.ColorGroup("Night", pre=[("in", "", None)],
+                                   post=[("a", "", None), ("b", "", None)])
+        self.day = rf.ColorGroup("Day", pre=[("in", "", None)])
+        self.project.groups = [self.night, self.day]
+        self.items[0].group = self.items[1].group = self.other.group = self.night
+        self.items[2].group = self.day
+
+    def test_the_plan_names_what_goes_and_the_run_takes_only_that(self):
+        dry = call("color_versions", self.ARGS, self.resolve)
+        self.assertEqual(rf.mutating_calls(), [])
+        self.assertEqual((dry["clips"], dry["clips_by_timeline"], dry["pre_clip_nodes"],
+                          dry["post_clip_nodes"]), (3, {"Look [auto]": 2, "Edit": 1}, 1, 2))
+        self.assertTrue(dry["summary"].startswith("WARNING: clips on timelines that are not"))
+        self.assertIn("would DELETE the colour group 'Night' in 'RP Automation Sandbox': it "
+                      "ungroups 3 clip(s) (2 on 'Look [auto]', 1 on 'Edit'), and its shared grades "
+                      "(1 pre-clip node(s) and 2 post-clip node(s)) go with it", dry["summary"])
+        real = call("color_versions", {**self.ARGS, "dry_run": False,
+                                       "plan_sha": dry["plan_sha"]}, self.resolve)
+        self.assertEqual((self.project.groups, self.items[0].group, self.other.group,
+                          self.items[2].group), ([self.day], None, None, self.day))
+        self.assertEqual((real["results"][0]["ok"], real["groups"], real["leaks"],
+                          real["exit_status"]), (True, ["Day"], [], 0))
+        names = self.names()
+        self.assertLess(names.index("ExportProject"), names.index("DeleteColorGroup"))
+        self.assertNotIn("DuplicateTimeline", names)
+        self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
+
+    def test_refusals(self):
+        for more, why in (({"group": "Gone"}, "no colour group.s. 'Gone'"),
+                          ({"timeline": "Look [auto]"}, "takes no timeline and no items"),
+                          ({"items": [1]}, "takes no timeline and no items")):
+            with self.assertRaisesRegex(workflows.Refused, why):
+                call("color_versions", {**self.ARGS, **more}, self.resolve)
+        self.project.groups.append(rf.ColorGroup("Night"))
+        with self.assertRaisesRegex(workflows.Refused, "has 2 colour group"):
+            call("color_versions", self.ARGS, self.resolve)
+        self.project.groups.pop()
+        dry = call("color_versions", self.ARGS, self.resolve)
+        real = {**self.ARGS, "dry_run": False, "plan_sha": dry["plan_sha"]}
+        self.items[2].group = self.night
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("color_versions", real, self.resolve)
+        self.items[2].group = self.day
+        self.night.post.nodes.pop()
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("color_versions", real, self.resolve)
+        self.night.post.nodes.append(("b", "", None))
+        self.resolve.pm.export_fails = True
+        with self.assertRaises(snapshot.SnapshotFailed):
+            call("color_versions", real, self.resolve)
+        self.assertNotIn("DeleteColorGroup", self.names())
+
+    def test_a_group_that_stays_a_clip_still_grouped_and_a_leak_fail_the_run(self):
+        deletes = rf.Project.DeleteColorGroup
+
+        def run(answer):
+            with mock.patch.object(rf.Project, "DeleteColorGroup", answer):
+                return self.run_tool("color_versions", self.ARGS)[1]
+        real = run(lambda p, g: True)
+        self.assertEqual((real["results"][0]["detail"]["listed"], real["exit_status"]), (True, 1))
+        self.assertIn("it is still listed", real["summary"])
+
+        def others(p, g):  # another group's clip, another group's grade, a clip's own grade
+            self.items[2].group = None
+            self.day.pre.nodes.append(("new", "", None))
+            self.items[0].graph.nodes.append(("new", "", None))
+            return deletes(p, g)
+        real = run(others)
+        self.assertEqual((real["results"][0]["ok"], sorted(real["leaks"]), real["exit_status"]), (
+            True, ["Look [auto] V1 #1 (its own grade)", "Look [auto] V1 #3",
+                   "colour group 'Day'"], 1))
+
+    def test_a_member_left_grouped_and_a_dead_read_are_said(self):
+        def unlist(p, g):
+            p.groups = [self.day]
+            return True
+        with mock.patch.object(rf.Project, "DeleteColorGroup", unlist):
+            _, real = self.run_tool("color_versions", self.ARGS)
+        self.assertEqual((len(real["results"][0]["detail"]["still_grouped"]),
+                          real["exit_status"]), (3, 1))
+        self.project.groups = [self.night, self.day]
+
+        def dies(p, g):
+            p.GetColorGroupsList = mock.Mock(side_effect=RuntimeError("gone"))
+            return True
+        with mock.patch.object(rf.Project, "DeleteColorGroup", dies):
+            _, real = self.run_tool("color_versions", self.ARGS)
+        self.assertIn("could not be read back", real["summary"])
+        self.assertEqual(real["exit_status"], 1)
 
 
 class TestExportFrame(Base):

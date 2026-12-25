@@ -284,6 +284,11 @@ class Item(Thumbnails, Fake):
 
     def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
+    def DeleteEffects(self, effects):  # the stub's, not seen live
+        _log(self, "DeleteEffects", self.uid, [e.id for e in effects])
+        self.effects = [e for e in self.effects if e not in effects]
+        return True
+
     # Auto colour (Resolve 21.2), as the stub describes it and not seen live: None for an item
     # with none, else whether it is enabled.
     auto_color = None
@@ -889,6 +894,14 @@ class Project(Fake):
         self.groups.append(ColorGroup(name))
         return self.groups[-1]
 
+    def DeleteColorGroup(self, group):  # the stub's, not seen live: its clips are ungrouped
+        _log(self, "DeleteColorGroup", group.name)
+        self.groups = [g for g in self.groups if g is not group]
+        for tl in self.timelines:
+            for it in (i for track in tl.tracks["video"] for i in track):
+                it.group = None if it.group is group else it.group
+        return True
+
     def GetSetting(self, key=None): return self.settings.get(key)
     def GetSettings(self): return dict(self.settings)
 
@@ -917,6 +930,12 @@ class Project(Fake):
     def GetRenderJobStatus(self, job_id):
         job = next((j for j in self.jobs if j["JobId"] == job_id), None)
         return {"JobStatus": job.get("_status", "Ready"), "CompletionPercentage": 0} if job else {}
+
+    def DeleteRenderJob(self, job_id):
+        _log(self, "DeleteRenderJob", job_id)
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j["JobId"] != job_id]
+        return len(self.jobs) < before
 
     def IsRenderingInProgress(self): return self.rendering
 

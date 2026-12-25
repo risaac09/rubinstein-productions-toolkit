@@ -5,6 +5,12 @@ write back (but for magic_mask, whose track nothing reads) and compares the grad
 timelines and on this track, before and after (a change there is a leak). A timeline whose
 name does not end ' [auto]' is warned and snapshotted first (rpresolve.snapshot).
 
+color_versions deletes two things, each by its exact name: a local grade version that is neither
+the item's current nor its last (TimelineItem.DeleteVersionByName) and a colour group
+(Project.DeleteColorGroup), which by the stub ungroups its clips, so its two shared grades are
+gone. A copy that holds the thing is made first: _way_back for a version, a .drp for a group.
+Neither delete is run live.
+
 Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
 src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5:
 - SetCDL takes every value as text ("1.0 1.0 1.0"), as Resolve's README example does
@@ -36,7 +42,8 @@ TOLERANCE = 1e-3
 # color_versions: action -> the inputs it needs
 ACTIONS = {"add_version": ("name",), "load_version": ("name",), "select_take": ("take",),
            "assign_group": ("group",), "create_group": ("group",), "remove_from_group": (),
-           "rename_version": ("name", "new_name")}
+           "rename_version": ("name", "new_name"), "delete_version": ("name",),
+           "delete_group": ("group",)}
 # node_set: action -> (the Graph setter, the read_grade node key it changes)
 NODE_ACTIONS = {"label": ("SetNodeLabel", "label"), "enable": ("SetNodeEnabled", "enabled"),
                 "disable": ("SetNodeEnabled", "enabled"), "color": ("SetNodeColor", "color"),
@@ -179,6 +186,34 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
     out["exit_status"] = 1 if failed else 0
     return out
+
+
+def _way_back(resolve, pm, project, tl, out, read):
+    """Before a delete on the items of out["targets"]: duplicate `tl`, an ' [auto]' one too, and
+    compare read(item) on the copy with the original, each read with its timeline current. Where
+    the copy does not read the same, the project is exported as a .drp as well, which holds
+    everything. Returns the sentence that says which of the two holds the deleted thing."""
+    was = api._timeline_key(project.GetCurrentTimeline())
+    record = snapshot.timeline(project, tl)
+    _, copy = api.find_timeline(project, record["unique_id"])
+
+    def held(which):
+        with api.timeline_current(resolve, project, which):
+            items = which.GetItemListInTrack("video", out["timeline"]["track"]) or []
+            return [read(items[t["index"] - 1]) for t in out["targets"]]
+
+    same = held(copy) == held(tl)
+    if api._timeline_key(project.GetCurrentTimeline()) != was:
+        raise snapshot.SnapshotFailed(f"'{was[1]}' could not be made current again after the "
+                                      "snapshot; nothing was deleted")
+    if same:
+        return f"the timeline copy '{record['name']}' holds it"
+    return (f"the timeline copy '{record['name']}' does not read as holding it, so the project was "
+            f"exported too: {snapshot.project(pm, project)['path']}")
+
+
+WAY_BACK = ("the real run duplicates the timeline first, also an [auto] one, and checks that the "
+            "copy holds what is deleted; where it does not, the project is exported as a .drp too")
 
 
 def cdl_apply(resolve, project_name, timeline, items, track=1, dry_run=False, project_id=None,
@@ -342,21 +377,162 @@ def _create_group(resolve, project_name, project_id, group, dry_run, expect_sha)
     return out
 
 
+def _delete_group(project, group):
+    """The one place a colour group is deleted: the ColorGroup handle `group`."""
+    return project.DeleteColorGroup(group)
+
+
+def _delete_version(item, name):
+    """The one place a grade version is deleted: the item's local version `name`."""
+    return item.DeleteVersionByName(name, 0)
+
+
+def _grouped(project):
+    """{unique id: (place, timeline name, item, its group's name or None)} of every video item of
+    every timeline."""
+    out = {}
+    for i in range(1, int(project.GetTimelineCount() or 0) + 1):
+        tl = project.GetTimelineByIndex(i)
+        for t in range(1, int(tl.GetTrackCount("video") or 0) + 1):
+            for n, it in enumerate(tl.GetItemListInTrack("video", t) or [], 1):
+                g = it.GetColorGroup()
+                out[it.GetUniqueId()] = (f"{tl.GetName()} V{t} #{n}", tl.GetName(), it,
+                                         g.GetName() if g else None)
+    return out
+
+
+def _group_graphs(project):
+    """[(name, pre-clip fingerprint, post-clip fingerprint)] of the project's colour groups; a
+    fingerprint is None where the graph was not read."""
+    out = []
+    for g in project.GetColorGroupsList() or []:
+        graphs = [api._safe_call(g, call) for call in ("GetPreClipNodeGraph",
+                                                       "GetPostClipNodeGraph")]
+        out.append((g.GetName(), *(x and grade.graph_fingerprint(x) for x in graphs)))
+    return sorted(out, key=lambda r: r[0])
+
+
+def _own_grade(item):
+    """_sig without the group's name, which a deleted group takes with it by design."""
+    sig = _sig(item)
+    return sig and (sig[0], sig[1], sig[3])
+
+
+def _group_delete(resolve, project_name, project_id, group, dry_run, check_cancel, expect_sha):
+    """color_versions' delete_group: delete the project's colour group `group`. The plan counts
+    the clips it ungroups per timeline and the nodes of the two shared grades that go with it. The
+    project is exported as a .drp first. Read back: the group is off the list and every other one
+    is on it with its graphs as before, no former member is in a group, every other item is in the
+    group it was in, and the former members' own grades read as before."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    graphs = _group_graphs(project)
+    mine = [r for r in graphs if r[0] == group]
+    if len(mine) != 1:
+        raise Refused(f"the project has {len(mine) or 'no'} colour group(s) '{group}' (it has: "
+                      f"{', '.join(r[0] for r in graphs) or 'none'})")
+    before = _grouped(project)
+    members = {u: r for u, r in before.items() if r[3] == group}
+    counts = {}
+    for _, tl_name, _, _ in members.values():
+        counts[tl_name] = counts.get(tl_name, 0) + 1
+    nodes = dict(zip(("pre_clip_nodes", "post_clip_nodes"),
+                     (None if fp is None else len(fp) for fp in mine[0][1:])))
+    own = {u: _own_grade(r[2]) for u, r in members.items()}
+    sha = plan_sha("color_versions", pin.unique_id, "delete_group", group, graphs,
+                   counts, own)
+    theirs = sorted(n for n in counts if not n.endswith(snapshot.AUTO))
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "action": "delete_group",
+           "group": group, "groups": [r[0] for r in graphs], "clips": len(members),
+           "clips_by_timeline": counts, **nodes, "results": [], "leaks": [],
+           "warnings": ["the group's pre-clip and post-clip grades are deleted with it and its "
+                        "clips keep only their own; photos of the Photo page in the group are not "
+                        "counted. The real run exports the project as a .drp first, the way back"],
+           "policy_warnings": [
+               "clips on timelines that are not [auto] lose the group's grade: "
+               f"{', '.join(repr(n) for n in theirs[:5])}"
+               + (f" and {len(theirs) - 5} more" if len(theirs) > 5 else "")] if theirs else [],
+           "plan_sha": sha, "dry_run": dry_run, "exit_status": 0, "ui_restore_problems": []}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the groups, their clips or a grade "
+                      "differ); run the dry run again")
+    snapshot.project(pm, project)
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        try:
+            said = _delete_group(project, _groups(project)[group])
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+    out["ui_restore_problems"] = snap.problems
+    try:
+        left, after = _group_graphs(project), _grouped(project)
+    except Exception as e:  # the delete has been called: say so instead of raising
+        out["results"] = [{"name": group, "ok": False, "detail": {
+            "returned": said, "unread": f"the groups could not be read back "
+                                        f"({type(e).__name__}: {e}); look in Resolve"}}]
+        out["exit_status"] = 1
+        return out
+    out["groups"] = [r[0] for r in left]
+    still = [r[0] for u, r in after.items() if u in members and r[3] is not None]
+    gone = group not in out["groups"]
+    out["leaks"] = (
+        [f"colour group '{r[0]}'" for r in graphs if r[0] != group and r not in left]
+        + [r[0] for u, r in before.items() if u not in members
+           and (u not in after or after[u][3] != r[3])]
+        + [f"{members[u][0]} (its own grade)" for u, was in own.items()
+           if u not in after or _own_grade(after[u][2]) != was])
+    out["results"] = [{"name": group, "ok": gone and not still,
+                       "detail": {"listed": not gone, "still_grouped": still, "returned": said}}]
+    failed = not gone or still or out["leaks"] or snap.problems
+    out["exit_status"] = 1 if failed else 0
+    return out
+
+
+def _versions(item):
+    """(the local version names, the remote ones), each sorted."""
+    return tuple(sorted(item.GetVersionNameList(kind) or []) for kind in (0, 1))
+
+
+def _version_delete(it, t, name):
+    """(ok, detail) of deleting the local version `name` of one item: the names left are the
+    others, and the current version, its grade and the remote versions read as before."""
+    local, remote = _versions(it)
+    now = (grade.item_version(it) or {}).get("name")
+    if (local, now) != (t["versions"], t["current"]):
+        return False, {"read_back": local, "returned": None, "not_written":
+                       "the item's versions read differently from the plan, so nothing was "
+                       "deleted; run the dry run again"}
+    before = _sig(it)
+    try:
+        said = _delete_version(it, name)
+    except Exception as e:
+        said = f"{type(e).__name__}: {e}"
+    left, remote_left = _versions(it)
+    same = (_sig(it), remote_left) == (before, remote)
+    return left == [v for v in local if v != name] and same, {
+        "read_back": left, "returned": said, "rest_unchanged": same}
+
+
 def color_versions(resolve, project_name, timeline, action, items, track=1, name=None,
                    take=None, group=None, new_name=None, dry_run=False, project_id=None,
                    check_cancel=None, expect_sha=None):
-    """One of: add_version (a new local grade version `name` on each item), load_version
-    (make the item's local version `name` current), rename_version (the item's local version
-    `name` becomes `new_name`), select_take (take `take`, from 1, of a take selector),
-    assign_group (put the item in the project's existing colour group `group`),
-    remove_from_group (take the item out of its colour group), create_group (a new, empty
-    colour group `group` in the project; it takes no timeline and no items). Each is read
-    back. Refused: a missing name, new_name, take or group; a version the item does not
-    have; a new_name the item already has; an item that is not a take selector or a take
-    past its count; a group the project does not have, or for create_group one it has.
-    Versions are local only: a remote one is shared with every timeline using the clip. An
-    item already in the asked state writes nothing. Nothing here deletes a colour group or a
-    version."""
+    """One of: add_version (a new local grade version `name` on each item), load_version (make the
+    item's local version `name` current), rename_version (the item's local version `name` becomes
+    `new_name`), select_take (take `take`, from 1, of a take selector), assign_group (put the item
+    in the project's existing colour group `group`), remove_from_group (take the item out of its
+    colour group), create_group (a new, empty colour group `group` in the project; it takes no
+    timeline and no items), delete_version (the item's local version `name`; the timeline is made
+    current), delete_group (_group_delete; no timeline and no items). Each is read back. Refused: a
+    missing name, new_name, take or group; a version the item does not have; a new_name the item
+    already has; an item that is not a take selector or a take past its count; a group the project
+    does not have, or for create_group one it has; for delete_version the item's current version,
+    its last one, or a current one that is not read. Versions are local only: a remote one is
+    shared with every timeline using the clip. An item already in the asked state writes
+    nothing."""
     if action not in ACTIONS:
         raise Refused(f"action must be one of {', '.join(ACTIONS)}")
     given = {"name": name, "take": take, "group": group, "new_name": new_name}
@@ -367,6 +543,12 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
         if items:
             raise Refused("create_group takes no items; assign_group puts items in the group")
         return _create_group(resolve, project_name, project_id, group, dry_run, expect_sha)
+    if action == "delete_group":
+        if items or timeline:
+            raise Refused("delete_group takes no timeline and no items: it deletes the group for "
+                          "the whole project; remove_from_group takes single items out")
+        return _group_delete(resolve, project_name, project_id, group, dry_run, check_cancel,
+                             expect_sha)
     if not timeline:
         raise Refused(f"{action} needs timeline")
     pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
@@ -381,7 +563,7 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
     for n in sorted(items):
         it = all_items[n - 1]
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
-        if action in ("add_version", "load_version", "rename_version"):
+        if action in ("add_version", "load_version", "rename_version", "delete_version"):
             have = list(it.GetVersionNameList(0) or [])
             cur = grade.item_version(it) or {}
             row["current"] = cur.get("name")
@@ -392,6 +574,15 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
             elif name not in have:
                 raise Refused(f"item {n} has no local version '{name}' (it has: "
                               f"{', '.join(have) or 'none'})")
+            elif action == "delete_version":
+                row["versions"] = _versions(it)[0]
+                if not cur.get("name") or (cur["name"], cur.get("type")) == (name, "local"):
+                    raise Refused(f"item {n}: '{name}' is its current version, or which one is "
+                                  "could not be read; load another version first")
+                if len(have) < 2 or have.count(name) != 1:
+                    raise Refused(f"item {n}: '{name}' is its only local version, or two have the "
+                                  "name")
+                done = False
             elif action == "rename_version":
                 if new_name in have:
                     raise Refused(f"item {n} already has a local version '{new_name}'")
@@ -413,13 +604,22 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
         (unchanged if done else targets).append(row)
     sha = plan_sha("color_versions", pin.unique_id, tl.GetUniqueId(), track, action,
                    [given[k] for k in ACTIONS[action]],
-                   [(t["index"], t["name"], t["current"]) for t in targets])
-    out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+                   [(t["index"], t["name"], t["current"], t.get("versions")) for t in targets])
+    deletes = action == "delete_version"
+    out = _out(pin, tl, track, targets, unchanged,
+               [f"the grade in version '{name}' is deleted with it; {WAY_BACK}"] if deletes else [],
+               sha, dry_run, policy)
     out["action"] = action
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again")
+
+    if deletes:
+        out["way_back"] = _way_back(resolve, pm, project, tl, out, _versions)
+        return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, [],
+                      lambda it, t: _version_delete(it, t, name),
+                      sig=lambda it: (_sig(it), _versions(it)), current=True)
 
     def one(it, t):
         if action == "add_version":

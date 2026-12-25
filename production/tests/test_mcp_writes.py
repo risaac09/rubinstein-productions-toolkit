@@ -4,7 +4,7 @@ journal: the dry-run-then-plan_sha contract, journalling, refusals that
 write nothing, and a static write-path guard over the non-test .py files
 under production/ (everything except the top-level production/tests/
 directory). The scan fails any file that names LoadProject, CreateProject,
-SaveProject, StartRendering, any Delete*, eval or exec (or the other calls
+SaveProject, StartRendering, a Delete* outside the functions ALLOWED_DELETES names, eval or exec (or the other calls
 that open, create, export or close a project), and any file outside
 rpresolve/ (the library and the MCP server) that names a call on its list of
 Resolve write calls or one that starts with a change verb (Set, Add, Load,
@@ -303,7 +303,8 @@ class TestCut(Base):
 # Never, in any scanned file: opening, creating, closing, importing, restoring, archiving,
 # saving or exporting a project is a human decision made in Resolve (api.py rule 2; the one
 # save-and-export is the snapshot, in ALLOWED_DELETES below); starting
-# a render is the person's step; nothing is deleted; no eval or exec.
+# a render is the person's step; a Delete* call only in the functions ALLOWED_DELETES names; no
+# eval or exec.
 FORBIDDEN = {"LoadProject", "CreateProject", "SaveProject", "StartRendering", "eval", "exec",
              "DeleteProject", "ImportProject", "CloseProject", "RestoreProject",
              "ArchiveProject", "ExportProject"}
@@ -335,9 +336,10 @@ WRITE_LAYER = "rpresolve"
 TEST_DIR = "tests"
 
 
-# The one exception to "no Delete* anywhere" (Isaac, 2026-11-14): assemble_timeline removes the
-# audio items Resolve spills onto A2 and up when a source has several streams (T36), and the
-# tracks they empty. They are items its own run just appended to the timeline it just created.
+# The exceptions to "no Delete* anywhere". Each holds inside the named top-level functions only.
+# The first (2026-11-14): assemble_timeline removes the audio items Resolve spills onto A2 and up
+# when a source has several streams (T36), and the tracks they empty. They are items its own run
+# just appended to the timeline it just created.
 # The exemption holds inside the named functions only, so a delete anywhere else in the file (a
 # MediaPool.DeleteClips, a delete on a person's timeline) still fails the guard.
 ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "DeleteTrack"}),
@@ -358,7 +360,16 @@ ALLOWED_DELETES = {"rpresolve/cmd_assemble.py": (("_spill",), {"DeleteClips", "D
                    "rpresolve/workflows.py": (("_drop_blank_captions",), {"DeleteClips"}),
                    # create_project (personal/scratch mode only) is restricted
                    # to personal_mode=True + explicit confirm_switch_from + non-existing project name.
-                   "rpresolve/resolve21.py": (("create_project",), {"CreateProject"})}
+                   "rpresolve/resolve21.py": (("create_project",), {"CreateProject"}),
+                   # The deletes of the write tools (2026-12-25), one small function per call. Each
+                   # is reached only by a plan that names one thing: item_effect_set remove,
+                   # color_versions delete_version and delete_group, still_albums delete_stills,
+                   # render_job_delete. A copy or a .drp is made first and the rest is read back.
+                   "rpresolve/effects.py": (("_delete_effects",), {"DeleteEffects"}),
+                   "rpresolve/gradewrite.py": (("_delete_version", "_delete_group"),
+                                               {"DeleteVersionByName", "DeleteColorGroup"}),
+                   "rpresolve/powergrade.py": (("_delete_stills",), {"DeleteStills"}),
+                   "rpresolve/render.py": (("_delete_render_job",), {"DeleteRenderJob"})}
 
 
 def allowed_lines(path, funcs):
@@ -460,6 +471,21 @@ class TestForbiddenCalls(unittest.TestCase):
                 "def other(media_pool):\n    media_pool.DeleteClips([])\n", encoding="utf-8")
             found = scan_production(root)
         self.assertEqual(found, {"rpresolve/cmd_assemble.py": [(7, "DeleteClips")]})
+
+    def test_each_write_tools_delete_is_allowed_in_its_own_function_only(self):
+        # Every function named exists and holds its call, and the same call beside it fails.
+        for rel in ("effects", "gradewrite", "powergrade", "render"):
+            funcs, calls = ALLOWED_DELETES[f"rpresolve/{rel}.py"]
+            source = PRODUCTION / "rpresolve" / f"{rel}.py"
+            lines = allowed_lines(source, funcs)
+            self.assertEqual({n for line, n in forbidden_uses(source) if line in lines}, calls)
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "rpresolve").mkdir()
+                (Path(d) / "rpresolve" / f"{rel}.py").write_text(
+                    "".join(f"def other_{n}(x):\n    x.{n}()\n" for n in sorted(calls)),
+                    encoding="utf-8")
+                found = scan_production(Path(d))
+                self.assertEqual({n for _, n in found[f"rpresolve/{rel}.py"]}, calls)
 
     def test_the_guard_fails_a_write_in_any_script_and_names_it(self):
         # A scratch tree shaped like production/: a write call in the legacy script, in the

@@ -23,9 +23,8 @@ tool saves what the item holds.
 ExportStills returns False and writes nothing unless the Gallery panel is open on the Color
 page, and no call opens it (measured by samuelgursky/davinci-resolve-mcp, CHANGELOG
 "ExportStills needs the Gallery panel open"; MIT, THIRD_PARTY.md). When it fails, the still
-this run grabbed stays in the album, labelled, and the result says so: no tool here calls a
-Delete* method (the write-path guard, test_mcp_writes), so take it out on screen, or export
-it from the Gallery by hand.
+this run grabbed stays in the album, labelled, and the result says so: save_powergrade deletes
+nothing, so take it out on screen, or export it from the Gallery by hand.
 
 A PowerGrade album is shared by every project in the database, so a .drp snapshot would not
 hold it; nothing is snapshotted. The write only adds: one still, and the album when it is
@@ -36,8 +35,10 @@ behind list_still_albums: make an album (Gallery.CreateGalleryStillAlbum, SetAlb
 import saved stills into one (GalleryStillAlbum.ImportStills) or grab a still of every clip of
 a timeline into one (Timeline.GrabAllStills). Still albums belong to the project, so the .drp
 snapshot comes first. A still has no id the API can read, so what changed is read as the
-number of stills and their labels, in every album, before and after. None of these calls is
-run live. ImportStills and GrabAllStills are made with the Color page open; whether they need
+number of stills and their labels, in every album, before and after. delete_stills takes stills
+out of a still album (GalleryStillAlbum.DeleteStills), each named by its place and its label; a
+PowerGrade album is not touched, since every project shares it. None of these calls is run live
+as a tool. ImportStills and GrabAllStills are made with the Color page open; whether they need
 it, or the Gallery panel as ExportStills does, is not known.
 """
 
@@ -53,7 +54,8 @@ from rpresolve.workflows import Refused, _frames_to_timecode, plan_sha
 
 PAGE = "color"
 # still_albums: action -> the inputs it needs beside the album
-STILL_ACTIONS = {"create": (), "import": ("files",), "grab_all": ("timeline",)}
+STILL_ACTIONS = {"create": (), "import": ("files",), "grab_all": ("timeline",),
+                 "delete_stills": ("stills",)}
 STILL_FRAMES = {"first": 1, "middle": 2}  # GrabAllStills' stillFrameSource
 # The formats README.txt lists for ExportStills; nothing says which of them ImportStills takes.
 STILL_FILES = (".drx", ".dpx", ".cin", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".ppm", ".bmp",
@@ -294,19 +296,46 @@ def _album_keys(rows):
             for r in rows]
 
 
+def _delete_stills(album, wanted):
+    """The one place stills are deleted: the stills of the still album handle `album` that
+    `wanted`, [{index, label}], names, and only when each has that label there now."""
+    stills = album.GetStills() or []
+    chosen = [stills[w["index"] - 1] for w in wanted if w["index"] <= len(stills)]
+    if [album.GetLabel(s) for s in chosen] != [w["label"] for w in wanted]:
+        return "not called: the stills at these places have other labels now"
+    return album.DeleteStills(chosen)
+
+
+def _named_stills(stills, target):
+    """`stills` in album order, checked against the labels of `target` (a read_albums row)."""
+    labels = target["labels"]
+    if len({s["index"] for s in stills}) != len(stills):
+        raise Refused("stills names a place more than once")
+    for s in stills:
+        held = labels[s["index"] - 1] if s["index"] <= len(labels) else None
+        if held is None or held != s["label"]:
+            raise Refused(f"still {s['index']} of '{target['name']}' " + (
+                f"is labelled '{held}', not '{s['label']}'" if held is not None else
+                f"is not there or reads no label ({len(labels)} still(s))")
+                + "; list_still_albums with album lists the labels in order")
+    return sorted(({"index": s["index"], "label": s["label"]} for s in stills),
+                  key=lambda s: s["index"])
+
+
 def still_albums(resolve, project_name, action, album, files=None, timeline=None, frame=None,
-                 dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
-    """One of: create (a new, empty still album named `album`), import (`files`, saved stills,
-    into the still album `album`) and grab_all (one still of every clip of `timeline`, at its
-    first or middle `frame`, into `album`). `album` is an exact name; import and grab_all need
-    it to exist. Every album is read before and after through the gallery anew, and that read
+                 stills=None, dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """One of: create (a new, empty still album named `album`), import (`files`, saved stills, into
+    the still album `album`), grab_all (one still of every clip of `timeline`, at its first or
+    middle `frame`, into `album`) and delete_stills (`stills`, [{index, label}], index from 1 in
+    the album's order, taken out of `album`). `album` is an exact name; every action but create
+    needs it to exist. Every album is read before and after through the gallery anew, and that read
     decides ok; the calls' own answers are `returned`. A still or PowerGrade album other than
-    `album` that changed is a leak. exit_status 2 says grab_all added another number of stills
-    than the timeline has clips. The project is exported as a .drp first, and the current
-    album, page, timeline and playhead are put back."""
+    `album` that changed is a leak. exit_status 2 says grab_all added another number of stills than
+    the timeline has clips. The project is exported as a .drp first, and the current album, page,
+    timeline and playhead are put back."""
     if action not in STILL_ACTIONS:
         raise Refused(f"action must be one of {', '.join(STILL_ACTIONS)}")
-    for key, value in (("files", files), ("timeline", timeline)):
+    for key, value in (("files", files), ("timeline", timeline), ("stills", stills)):
         if (key in STILL_ACTIONS[action]) != bool(value):
             raise Refused(f"{action} takes {'no ' if value else ''}{key}")
     if frame and action != "grab_all":
@@ -334,6 +363,15 @@ def still_albums(resolve, project_name, action, album, files=None, timeline=None
         out["warnings"].append("the API cannot delete an album: taking it out is a screen step")
     elif action == "import":
         out["files"] = [p for p, _, _ in stats]
+    elif action == "delete_stills":
+        out["deletes"] = _named_stills(stills, target)
+        twins = [s["index"] for s in out["deletes"] if target["labels"].count(s["label"]) > 1]
+        if twins:
+            out["warnings"].append(f"another still of '{album}' has the label of still(s) {twins}, "
+                                   "so the labels read back cannot tell which of them went")
+        out["warnings"].append(f"deletes {len(stills)} of the {target['stills']} still(s) of "
+                               f"'{album}', each with the grade it holds; the real run exports "
+                               "the project with its stills as a .drp first, the way back")
     else:
         _, tl = api.find_timeline(project, timeline)
         tl_name = tl.GetName()
@@ -353,14 +391,14 @@ def still_albums(resolve, project_name, action, album, files=None, timeline=None
     adds = clips or len(stats)
     if adds:
         out["warnings"].append(f"adds {'about ' if clips else ''}{adds} still(s) to '{album}'; "
-                               "no tool here takes a still out of an album")
+                               "delete_stills takes one out again, by its place and label")
     unread = [f"{r['kind']} album '{r['name']}'" for r in rows if r["labels"] is None]
     if unread:
         out["warnings"].append(f"not read, so a change there would not be seen: "
                                f"{', '.join(unread)}")
     sha = out["plan_sha"] = plan_sha(
         "still_albums", pin.unique_id, action, album, stats, frame,
-        tl and tl.GetUniqueId(), items, _album_keys(rows))
+        tl and tl.GetUniqueId(), items, _album_keys(rows), out.get("deletes"))
     if dry_run:
         return out
     if expect_sha and expect_sha != sha:
@@ -375,11 +413,11 @@ def still_albums(resolve, project_name, action, album, files=None, timeline=None
             check_cancel()
         project = pin.check(pm)
         if action != "create" and not gradewrite._on_page(resolve, PAGE):
-            raise Refused("the Color page could not be opened, so nothing was added")
+            raise Refused("the Color page could not be opened, so nothing was written")
         gallery = project.GetGallery()
         before = read_albums(gallery)
         if _album_keys(before) != _album_keys(rows):
-            raise Refused("the albums read differently from the plan now, so nothing was added; "
+            raise Refused("the albums read differently from the plan now, so nothing was written; "
                           "open the Color page and run the dry run again")
         said = _still_write(gallery, tl, action, _still_album(before, album), out)
         if tl:
@@ -415,6 +453,8 @@ def _still_write(gallery, tl, action, target, out):
             into = target["album"]
             if action == "import":
                 said["ImportStills"] = into.ImportStills(list(out["files"]))
+            elif action == "delete_stills":
+                said["delete"] = _delete_stills(into, out["deletes"])
             else:
                 said["SetCurrentStillAlbum"] = gallery.SetCurrentStillAlbum(into)
                 if gallery.GetAlbumName(gallery.GetCurrentStillAlbum()) == album:
@@ -454,13 +494,16 @@ def _still_judge(action, album, before, after, files, out):
         old = next(r for r in before if (r["kind"], r["name"]) == ("still", album))
         labels = new[0]["labels"] if len(new) == 1 else None
         added = None if labels is None else len(labels) - len(old["labels"])
-        lost = labels is not None and bool(Counter(old["labels"]) - Counter(labels))
+        kept = Counter(old["labels"]) - Counter(s["label"] for s in out.get("deletes", ()))
+        lost = labels is not None and bool(kept - Counter(labels))
         detail = {"stills_before": old["stills"], "added": added,
                   "stills_after": None if labels is None else len(labels)}
         ok = bool(added) and not lost and added > 0 and (action != "import" or added == files)
         if lost:
-            detail["problem"] = "a still that was in the album is gone or has another label"
-        if not ok and added != 0:
+            detail["problem"] = "a still nobody named is gone or has another label"
+        if action == "delete_stills":
+            ok = labels is not None and Counter(labels) == kept
+        elif not ok and added != 0:
             detail["before_any_retry"] = ("stills were or may have been added; look at the album "
                                           "first, since a retry adds them again")
     out["leaks"] = sorted({f"{k[0]} album '{k[1]}'" for k in other})

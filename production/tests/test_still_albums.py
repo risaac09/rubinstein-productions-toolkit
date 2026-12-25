@@ -1,7 +1,8 @@
 """
 Tests for still_albums and list_still_albums (rpresolve.powergrade), through the MCP server
 against the shared Resolve fakes plus a gallery: albums are listed without a write; an album is
-made, stills are imported into one and grabbed from a timeline into one, each after a .drp
+made, stills are imported into one, grabbed from a timeline into one and deleted by place and
+label, each after a .drp
 snapshot and read back from every album; the current album and the UI are put back; a partial
 import, a grab of another number of stills, a still lost and another album that changed are
 all said; an album that cannot be read is kept apart from an empty one.
@@ -25,7 +26,7 @@ import resolve_fakes as rf  # noqa: E402
 import test_ported_tools as tpt  # noqa: E402
 from test_reframe_apply import call  # noqa: E402
 from test_save_powergrade import Album, Gallery  # noqa: E402
-from rpresolve import api, snapshot, workflows  # noqa: E402
+from rpresolve import api, powergrade, snapshot, workflows  # noqa: E402
 
 WRITES = ("CreateGalleryStillAlbum", "SetAlbumName", "ImportStills", "GrabAllStills")
 
@@ -40,6 +41,12 @@ class SAlbum(Album):
         rf.CALLS.append(("Album", "ImportStills", tuple(paths)))
         for p in paths:
             self.add(os.path.basename(p))
+        return True
+
+
+    def DeleteStills(self, stills):
+        rf.CALLS.append(("Album", "DeleteStills", tuple(self.labels[s] for s in stills)))
+        self.stills = [s for s in self.stills if s not in stills]
         return True
 
 
@@ -159,6 +166,88 @@ class TestCreate(Base):
         self.gallery.CreateGalleryStillAlbum = lambda: None
         _, real = self.run_tool("still_albums", self.args("create", "Other"))
         self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+
+class TestDeleteStills(Base):
+    def setUp(self):
+        super().setUp()
+        for label in ("two", "two", ""):
+            self.refs.add(label)  # after "ref one"
+
+    def args(self, *stills, **kw):
+        return {"action": "delete_stills", "album": "Refs",
+                "stills": [{"index": i, "label": label} for i, label in stills], **kw}
+
+    def deleted(self): return [c[2] for c in rf.CALLS if c[1] == "DeleteStills"]
+
+    def test_the_named_stills_go_after_a_project_export(self):
+        dry, real = self.run_tool("still_albums", self.args((4, ""), (1, "ref one")))
+        self.assertIn("would DELETE #1 'ref one', #4 '' from 'Refs'", dry["summary"])
+        self.assertIn("deletes 2 of the 4 still(s)", dry["summary"])
+        self.assertEqual((self.deleted(), self.labels(self.refs)), ([("ref one", "")],
+                                                                    ["two", "two"]))
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]["added"],
+                          real["leaks"], real["exit_status"]), (True, -2, [], 0))
+        self.assertIn("did DELETE", real["summary"])
+        self.assertIn(": 2 still(s) gone, 2 left", real["summary"])
+        names = self.names()
+        self.assertLess(names.index("ExportProject"), names.index("DeleteStills"))
+        self.assertEqual(self.gallery.names[self.gallery.current], "Stills 1")
+        self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
+
+    def test_a_label_another_still_has_too_is_warned(self):
+        dry, real = self.run_tool("still_albums", self.args((3, "two")))
+        self.assertTrue(any("cannot tell which of them went" in w for w in dry["warnings"]))
+        self.assertEqual((self.labels(self.refs), real["exit_status"]),
+                         (["ref one", "two", ""], 0))
+
+    def test_refusals(self):
+        for args, why in ((self.args((1, "two")), "is labelled 'ref one', not 'two'"),
+                          (self.args((5, "")), "is not there"),
+                          (self.args((2, "two"), (2, "two")), "more than once"),
+                          ({**self.args((1, "ref one")), "album": "Gone"}, "no still album"),
+                          ({**self.args((1, "ref one")), "album": "Shared looks"},
+                           "no still album"),
+                          ({"action": "delete_stills", "album": "Refs"}, "takes stills"),
+                          ({**self.args((1, "ref one")), "action": "create", "album": "New"},
+                           "takes no stills")):
+            with self.assertRaisesRegex(workflows.Refused, why):
+                call("still_albums", args, self.resolve)
+        dry = call("still_albums", self.args((1, "ref one")), self.resolve)
+        self.refs.add("late")
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            call("still_albums", self.args((1, "ref one"), dry_run=False,
+                                           plan_sha=dry["plan_sha"]), self.resolve)
+        self.assertEqual(self.deleted(), [])
+
+    def test_a_still_that_stays_another_that_goes_and_another_album_fail(self):
+        deletes = SAlbum.DeleteStills
+
+        def run(answer):
+            with mock.patch.object(SAlbum, "DeleteStills", answer):
+                return self.run_tool("still_albums", self.args((1, "ref one")))[1]
+        real = run(lambda a, stills: True)
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+        self.assertIn("FAILED to DELETE", real["summary"])
+
+        def strays(a, stills):
+            self.pg.stills.clear()
+            return deletes(a, stills)
+        real = run(strays)
+        self.assertEqual((real["results"][0]["ok"], real["leaks"], real["exit_status"]),
+                         (True, ["powergrade album 'Shared looks'"], 1))
+        self.refs.stills.clear()
+        for label in ("ref one", "two", "three"):
+            self.refs.add(label)
+        real = run(lambda a, stills: deletes(a, a.stills[:2]))
+        self.assertIn("a still nobody named is gone", real["summary"])
+        self.assertEqual(real["exit_status"], 1)
+
+    def test_an_album_whose_order_changed_right_before_the_call_is_left_alone(self):
+        self.refs.stills.reverse()
+        said = powergrade._delete_stills(self.refs, [{"index": 1, "label": "ref one"}])
+        self.assertTrue(said.startswith("not called"))
+        self.assertEqual((self.deleted(), len(self.refs.stills)), ([], 4))
 
 
 class TestImport(Base):

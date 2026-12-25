@@ -185,7 +185,7 @@ class TestInsertGenerator(Base):
                 new = lands(tl, name)
                 tl.tracks["video"][0].insert(0, rf.Item("Extra", START + 420, START + 430, clip,
                                                         nodes=None))
-                return new
+                return None if clip else new  # with a clip beside it the answer is not needed
             return insert
         call_it = self.args(frame=300)
         self.run_tool("insert_generator", call_it)  # the timeline is 420 long now
