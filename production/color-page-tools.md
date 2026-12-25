@@ -12,7 +12,7 @@ Take the first that does the job.
 2. **A saved file applied by API.** Build it once on screen, save it with `save_powergrade` (a `.drx` and its manifest), and reapply it with `apply_grade`. A full-frame result with no key and no window can be baked into a LUT and put on a node with `apply_grade`.
 3. **A screen step.** Write it as a `ui_steps` entry ([edit-methods.md](edit-methods.md)) and do it by computer use, one batch at a time, with a read-back.
 
-The scripting API adds no node, window or qualifier ([resolve-traps.md](resolve-traps.md), "Things that cost time to find"), a Magic Mask needs strokes drawn on screen (T21), and no tool here adds a Resolve FX effect to a clip or switches a node. So route 1 reaches the CDL of a node that exists, a LUT on a node, a whole grade, versions and groups. Anything drawn, tuned, switched or added as an effect is route 2 or 3.
+The scripting API adds no node, window or qualifier ([resolve-traps.md](resolve-traps.md), "Things that cost time to find"), and a Magic Mask needs strokes drawn on screen (T21). So route 1 reaches the CDL of a node that exists, a LUT on a node, a whole grade, versions and groups, the state of a node that exists (`node_set`: label, on or off, colour, cache), and an effect on a clip at its default settings (`item_effects` to read, `item_effect_set` to add, switch, reorder or remove). Anything drawn or tuned, and any effect that must sit on a node, is route 2 or 3.
 
 `apply_grade` and `cdl_apply` are in the server's default tool list. Most of the others need `RPRESOLVE_MCP_PROFILE=full` ([resolve-mcp.md](resolve-mcp.md)). If the running server does not list a tool named here, treat its rows as screen steps.
 
@@ -25,7 +25,7 @@ The scripting API adds no node, window or qualifier ([resolve-traps.md](resolve-
 ## How to read the tables
 
 - **Route.** A tool name in backticks is the MCP tool that does it. "`.drx`" is route 2: build on screen once, `save_powergrade`, then `apply_grade`. "Screen" is route 3 on each clip.
-- **Effects.** Every effect is a screen step today: a `secondaries` entry of kind `resolvefx` becomes its `ui_steps` entry ([edit-methods.md](edit-methods.md)). "On a node" in a route marks an effect that needs a key, a second input or a set place among the nodes.
+- **Effects.** The rows below say "Screen" because a useful effect needs its controls set, and the scripting API cannot read or set them. `item_effect_set` adds an effect to a clip with its default settings (a `secondaries` entry of kind `ofx`); a `resolvefx` entry is the screen step ([edit-methods.md](edit-methods.md)). Measured on Resolve Studio 21.2.2 on 2026-12-25: Contrast Pop and Noise Reduction do nothing at their defaults, and Relight opens in its map preview, so each needs one control set on screen before it is saved and reapplied. "On a node" in a route marks an effect that needs a key, a second input or a set place among the nodes.
 - **Check on a frame.** Each check compares frames from `export_frame`, before and after the change, except a Magic Mask matte (standing rule 2). Percentiles (P5, P50) are of luma unless the row says otherwise.
 - **(Studio)** marks a tool the manual lists as Studio only.
 - **Manual** is the page range in the 21.1 Reference Manual.
@@ -164,14 +164,14 @@ Each of these belongs on its own node after the correction node. Each is a scree
 
 | Tool | Reach for it when | Route | Check on a frame | Manual |
 |---|---|---|---|---|
-| Node Editor and Corrector nodes | Any grade with more than one step. One decision a node, so each can be switched and revised. | No API call adds or connects a node. Build on screen, `save_powergrade`, then `apply_grade` with `drx`. Switching a node on or off is a screen step. | With one node off, only its intended change goes. | 3041, 3053, 3385, 3388-3389, 3408 |
+| Node Editor and Corrector nodes | Any grade with more than one step. One decision a node, so each can be switched and revised. | No API call adds or connects a node. Build on screen, `save_powergrade`, then `apply_grade` with `drx`. `node_set` labels a node that exists and switches it on or off. | With one node off, only its intended change goes. | 3041, 3053, 3385, 3388-3389, 3408 |
 | Parallel Mixer | Several secondaries keyed from the same clean image, blended equally. | Screen, `.drx` | With each branch off in turn, the difference stays inside that branch's matte. | 3408, 3411-3412, 3415, 3435 |
 | Layer Mixer | One isolation that must win over the rest, such as natural skin over a strong look. | Screen, `.drx` | Inside the skin matte, hue is within 2 degrees of the priority node's. Outside, it matches the look. | 3041, 3052, 3408, 3413-3414, 3435 |
 | Custom Mixer | A dial between two grades, or a blend by channel. | Screen, on its own node | At blend 0 the frame matches input 1, at 1 it matches input 2, at 0.5 the channel means are halfway. | 3607-3608 |
 | Shared node | One correction that must ripple to every clip that carries it. | Screen. Through a `.drx`: not tested. | Edit it: every instance moves and a clip without it differs by 0. | 3373-3375 |
 | Copying a grade | One setup across many takes. | `copy_grade`, item to item on one track | Source and target frames of the same subject match. | 3040, 3054 |
 | Versions | Alternate looks of one shot kept side by side. | `color_versions` (`add_version`, `load_version`) | Each version's frame differs from the others as intended. | 3040, 3054 |
-| Groups | All clips of a scene, a camera or a subject share a treatment. | `color_versions` (`assign_group`) into a group that exists. Making the group: screen. A `.drx` can land in the group's graph (T67). | Change the group grade: every member moves and a non-member differs by 0. | 3377-3378, 3380 |
+| Groups | All clips of a scene, a camera or a subject share a treatment. | `color_versions`: `create_group` makes the group and `assign_group` puts items in it. A `.drx` can land in the group's graph (T67). | Change the group grade: every member moves and a non-member differs by 0. | 3377-3378, 3380 |
 | Gallery stills | A hero grade kept as the match reference for a scene. | The picture: `export_frame`. The grade: `save_powergrade`, with the clip selected on screen first (T49). | A skin or neutral patch on the matched frame is within about 2 percent of the reference. | 3039-3040, 3050, 3060, 3084-3086, 3332-3333, 3341 |
 | PowerGrade albums | A base node tree or a look reused across projects. | `save_powergrade` writes the still, the `.drx` and its manifest. `apply_grade` reapplies it. | Applied to one reference clip in two projects, the exported frames match. | 3342 |
 | Effects panel | An effect is wanted on a shot. | Screen. Where the effect sits among the nodes changes the result. | With the effect off and on, the difference is in the intended zone and near zero outside. | 3047, 3049, 3408 |
@@ -201,42 +201,33 @@ The `WB` node of the PowerGrades of record grades a camera LUT's Rec.709 picture
 
 ## Planned tools, not built
 
-Three tools would move rows above off the screen route. None is in the server, so no plan names one, and every route above is the one that works today.
+Nothing here is in the server, so no plan names it.
 
-- `item_effects` would read which effects the running Resolve offers and which a clip carries.
-- `item_effect_set` would add one to a clip with `TimelineItem.AddEffect`.
-- `node_set` would switch a node that exists on or off.
+- Setting an effect's controls by API. The scripting API has no call for it, so a tuned effect is built on screen once and carried by a saved grade.
+- Adding a node, a window or a qualifier by API. The scripting API has no call for these either.
+- An effect placed on a colour node by API. The effect tools put it on the timeline item.
 
-What follows is read from the scripting stub and the manual. None of it is run live.
+## Effects on a clip, as measured
 
-- An effect added through `AddEffect` sits on the timeline item, with its default settings.
-- It is not a colour node. It has no place in the node tree, so correction before look does not order it, and whether it renders before or after the clip's grade is not known. An effect whose place matters (Color Stabilizer ahead of the grade, grain and halation on `TEX`) stays on a node.
-- It cannot be limited by a window or a qualifier on a node. An effect that needs a key (Defocus Background, Sky Replacement, Deband on one area, a blur on one face) goes on a node, on screen.
-- The stub shows no call that sets an effect's parameters. An effect that does nothing useful at its defaults needs a screen step for its settings.
-- A Studio effect needs Resolve Studio.
+Measured on Resolve Studio 21.2.2 on 2026-12-25 through the tools in [resolve-mcp.md](resolve-mcp.md).
 
-So the candidates are whole-frame effects whose defaults are acceptable and whose place among the nodes does not matter, such as Vignette, Glow, Dehaze, Deflicker, Split Tone or a whole-frame Gaussian Blur.
-
-A method's `secondaries` entry of kind `resolvefx` is built as a `ui_steps` entry on the OpenFX palette ([edit-methods.md](edit-methods.md)). That stays the route for an effect in a manifest when the tool exists, until the code that fills the manifest changes, so that no effect goes on twice.
-
-When a tool lands, it needs one run on a sandbox project before a plan relies on it:
-
-- **Each effect through `AddEffect`.** Does the add return true, does a read list it, does an exported frame change, and does it render before or after the clip's grade.
-- **A node switched by API.** Switch a node, export a frame, and confirm it differs from the one before.
+- An effect added through `item_effect_set` sits on the timeline item, with its default settings, and reads back at once. Effect ids are paths such as `Resolve FX/Resolve FX Color/Dehaze`; `item_effects` lists them, and lists effects applied by hand too.
+- The add works only while the item's timeline is the current one; the tool makes it current for the write and puts the earlier one back (T69).
+- An effect on the item is not a colour node. A window or a qualifier on a node cannot limit it. Not run live: where in the processing order it sits against the grade.
 
 ## A standard node tree
 
-The tree is the eleven labelled nodes of [resolve-template-spec.md](resolve-template-spec.md) ("Node structure"), serial, with exact labels. No API call adds a node, so the whole tree is built once on screen and travels as a `.drx`. The API then fills two nodes. Switching a node on or off is a screen step.
+The tree is the eleven labelled nodes of [resolve-template-spec.md](resolve-template-spec.md) ("Node structure"), serial, with exact labels. No API call adds a node, so the whole tree is built once on screen and travels as a `.drx`. The API then fills two nodes, and `node_set` switches a node on or off by its label.
 
 | # | Label | For | Filled by |
 |---|---|---|---|
-| 1 | `NR` | Noise reduction, saved off | Screen, and switched on there for a clip that needs it. Through a `.drx`: not tested. |
+| 1 | `NR` | Noise reduction, saved off | Settings on screen; switched on with `node_set` for a clip that needs it. Through a `.drx`: not tested. |
 | 2 | `EXP` | Exposure, by offset | Screen |
 | 3 | `WB` | White balance and shot balance | `cdl_apply` on node 3, from a measured `export_frame` |
 | 4 | `CON` | Contrast on luminance, pivot at 18 percent grey | Built in the `.drx`. Its composite mode through a `.drx`: not tested. |
 | 5 | `SAT` | Saturation and density | Built in the `.drx`, adjusted on screen |
-| 6 | `SKIN` | Skin qualifier, saved off | Built in the `.drx`, adjusted and switched on on screen |
-| 7 | `WIN` | Windows, tracker, depth; saved off | Screen, and switched on there. A Magic Mask is drawn on every clip. |
+| 6 | `SKIN` | Skin qualifier, saved off | Built in the `.drx`, adjusted on screen, switched on with `node_set` |
+| 7 | `WIN` | Windows, tracker, depth; saved off | Drawn and tracked on screen, switched on with `node_set`. A Magic Mask is drawn on every clip. |
 | 8 | `LOOK` | One look, the same file on every clip | `apply_grade` with `lut.node` 8 and `overwrite` true |
 | 9 | `TEX` | Halation and grain | Built in the `.drx`. Effects through a `.drx`: not tested. |
 | 10 | `CST OUT` | Tail, empty in a colour-managed project | Nothing |
@@ -261,7 +252,7 @@ The `enabled` values are an example with `NR`, `SKIN` and `WIN` saved off. Keep 
 5. `export_frame`, measure, then `cdl_apply` on node 3.
 6. `export_frame` again and judge that frame.
 
-`cdl_apply` and `apply_grade` address a node by number and never by label. On a grade with another numbering, such as the PowerGrades of record in the spec, read the node number off that grade's own manifest, and check [the code space](#a-cdl-and-its-code-space) before a CDL goes on it.
+`cdl_apply` and `apply_grade` address a node by number and never by label; `node_set` takes either. On a grade with another numbering, such as the PowerGrades of record in the spec, read the node number off that grade's own manifest, and check [the code space](#a-cdl-and-its-code-space) before a CDL goes on it.
 
 ## Not tested yet
 
@@ -271,6 +262,5 @@ Each of these needs one run on a sandbox project before a plan relies on it. Unt
 - **A tracked window through `copy_grade`.** Track a window, copy the grade to a second take, and check on frames at the start, middle and end whether the window follows. A copy made before tracking kept a still window (T57).
 - **A Color-page Magic Mask in a frame export.** Re-track one, run `export_frame`, and compare it with a frame of a real render (T52 measured a Fusion mask only).
 - **Windows against reframing.** Mask one clip with a Color-page window, reframe an `[auto]` copy with `reframe_apply`, and see whether the window stays on the subject (T47).
-- **A node toggle in a frame export.** Switch a node off on screen, run `export_frame`, and confirm the frame differs from the one before. Every "node off and on" check in this file waits on it.
 
 The spec's own open points sit beside these: a node's composite mode, a compound node and its Key Output Gain through a `.drx` ([resolve-template-spec.md](resolve-template-spec.md), "Open spikes"), and a mode 1 or 2 apply onto a clip with a different start frame (T19).

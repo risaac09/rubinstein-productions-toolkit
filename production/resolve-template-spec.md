@@ -127,7 +127,7 @@ The `enabled` values are an example with `NR`, `SKIN` and `WIN` saved off; keep 
 |---|---|
 | `WB` (3) | `cdl_apply` on node 3, from a measured `export_frame`. |
 | `LOOK` (8) | `apply_grade` with `lut.node` 8 and `overwrite` true |
-| `NR` (1), `SKIN` (6), `WIN` (7) | Saved off. Switching one on for a clip that needs it is a screen step, since no tool switches a node. What each holds is set on screen, and a Magic Mask is drawn on every clip. |
+| `NR` (1), `SKIN` (6), `WIN` (7) | Saved off. `node_set` switches one on for a clip that needs it, by its label. What each holds is set on screen, and a Magic Mask is drawn on every clip. |
 | `EXP`, `CON`, `SAT`, `TEX` | Built in the `.drx`, adjusted on screen |
 | `CST OUT`, `LUT` | Nothing in a colour-managed project |
 
