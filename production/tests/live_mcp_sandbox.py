@@ -443,9 +443,23 @@ def main():
             check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
         else:
             print("  skip  copy_grade: the timeline has one item on V1")
+        version, group = f"MCP live {stamp}", "MCP live harness"
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
-                        name=f"MCP live {stamp}")
+                        name=version)
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
+        # The three actions not run live yet. The colour group is made on the first run and
+        # stays (nothing here deletes one), so a later run is refused by name.
+        err, r = c.both("color_versions", **P, timeline=dup_name, action="rename_version",
+                        items=[1], name=version, new_name=version + " b")
+        check(items_ok(err, r), "color_versions renamed the version, read back, no leak")
+        err, r = c.both("color_versions", **P, action="create_group", group=group)
+        check(r.get("exit_status") == 0 if not err
+              else "already has a colour group" in r.get("summary", ""),
+              "color_versions created the harness colour group, or refused the one it has")
+        for action, more in (("assign_group", {"group": group}), ("remove_from_group", {})):
+            err, r = c.both("color_versions", **P, timeline=dup_name, action=action, items=[1],
+                            **more)
+            check(items_ok(err, r), f"color_versions {action} on item 1, read back, no leak")
         # The node setters (T70), on node 1 of item 1 of the copy: a label, off, a colour and
         # a cache mode, which timeline_items must then show; then on again, named by the label.
         node_label = f"MCP live {stamp}"

@@ -661,6 +661,8 @@ class Project(Fake):
         self.pool = Pool(root or Folder("Master"), self)
         self.jobs = [dict(j) for j in jobs]
         self.rendering = rendering
+        self.groups = []  # the colour groups
+        self.refuse_group = False  # AddColorGroup answers None and makes nothing
         self.refuse = set()  # SetRenderSettings keys this fake refuses
         self.render_mode = 1  # 0 Individual clips, 1 Single clip
         self.stuck_mode = False  # SetCurrentRenderMode says yes and changes nothing
@@ -682,6 +684,15 @@ class Project(Fake):
 
     def GetCurrentTimeline(self): return self.current
     def GetMediaPool(self): return self.pool
+    def GetColorGroupsList(self): return list(self.groups)
+
+    def AddColorGroup(self, name):
+        _log(self, "AddColorGroup", name)
+        if self.refuse_group:
+            return None
+        self.groups.append(ColorGroup(name))
+        return self.groups[-1]
+
     def GetSetting(self, key=None): return self.settings.get(key)
     def GetSettings(self): return dict(self.settings)
 

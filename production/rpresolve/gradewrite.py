@@ -15,7 +15,10 @@ src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72
   replaces the targets' whole graph (_safe_copy_grade).
 - Versions are named, type 0 local and 1 remote; takes are 1-based; a colour group is
   found by name in Project.GetColorGroupsList (timeline_item_color, timeline_item_takes).
-The plan, guard, journal and read-back are this toolkit's.
+The plan, guard, journal and read-back are this toolkit's, and so are color_versions'
+create_group, remove_from_group and rename_version (Project.AddColorGroup,
+TimelineItem.RemoveFromColorGroup and RenameVersionByName as the 21.2 stub documents them;
+not run live).
 """
 
 from rpresolve import api, grade, snapshot
@@ -25,7 +28,10 @@ CDL_KEYS = ("slope", "offset", "power")
 IDENTITY = {"slope": [1.0, 1.0, 1.0], "offset": [0.0, 0.0, 0.0], "power": [1.0, 1.0, 1.0],
             "saturation": 1.0}
 TOLERANCE = 1e-3
-ACTIONS = ("add_version", "load_version", "select_take", "assign_group")
+# color_versions: action -> the inputs it needs
+ACTIONS = {"add_version": ("name",), "load_version": ("name",), "select_take": ("take",),
+           "assign_group": ("group",), "create_group": ("group",), "remove_from_group": (),
+           "rename_version": ("name", "new_name")}
 # node_set: action -> (the Graph setter, the read_grade node key it changes)
 NODE_ACTIONS = {"label": ("SetNodeLabel", "label"), "enable": ("SetNodeEnabled", "enabled"),
                 "disable": ("SetNodeEnabled", "enabled"), "color": ("SetNodeColor", "color"),
@@ -119,10 +125,12 @@ def _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy):
 
 
 def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one,
-           sig=_sig):
+           sig=_sig, regroup=False):
     """Snapshot when policy says so, then call one(item, target) -> (ok, detail) per target
     under the UI snapshot, and fill results, leaks and exit_status. sig(item) is what a leak
-    would change on a watched item (rpresolve.effects passes the effect lists)."""
+    would change on a watched item (rpresolve.effects passes the effect lists). regroup is a
+    write that moves the item between colour groups: the group graphs it reads differ by
+    design, so the T67 check is left out."""
     if policy:
         snapshot.timeline(project, tl)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
@@ -141,7 +149,7 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
             item = all_items[t["index"] - 1]
             group_before = grade.group_fingerprints(item)
             ok, detail = one(item, t)
-            moved = grade.changed_graphs(item, group_before)
+            moved = [] if regroup else grade.changed_graphs(item, group_before)
             if moved:  # the group's graph is shared by every clip in it (T67)
                 ok, detail = False, (f"the colour group's {' and '.join(moved)} graph changed "
                                      f"(T67); {detail}")
@@ -289,44 +297,86 @@ def _groups(project):
     return {g.GetName(): g for g in (project.GetColorGroupsList() or [])}
 
 
+def _create_group(resolve, project_name, project_id, group, dry_run, expect_sha):
+    """color_versions' create_group: a new, empty colour group in the project, read back
+    from Project.GetColorGroupsList. It changes no timeline, so nothing is snapshotted."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    have = sorted(_groups(project))
+    if group in have:
+        raise Refused(f"the project already has a colour group '{group}'")
+    sha = plan_sha("color_versions", pin.unique_id, "create_group", group, have)
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "action": "create_group",
+           "group": group, "groups": have, "plan_sha": sha, "dry_run": dry_run,
+           "exit_status": 0, "ui_restore_problems": []}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        pin.check(pm)
+        made = project.AddColorGroup(group)
+    out["groups"] = sorted(_groups(project))
+    out["exit_status"] = 0 if made and group in out["groups"] else 1
+    out["ui_restore_problems"] = snap.problems
+    return out
+
+
 def color_versions(resolve, project_name, timeline, action, items, track=1, name=None,
-                   take=None, group=None, dry_run=False, project_id=None, check_cancel=None,
-                   expect_sha=None):
+                   take=None, group=None, new_name=None, dry_run=False, project_id=None,
+                   check_cancel=None, expect_sha=None):
     """One of: add_version (a new local grade version `name` on each item), load_version
-    (make the item's local version `name` current), select_take (take `take`, from 1, of a
-    take selector), assign_group (put the item in the project's existing colour group
-    `group`). Each is read back. Refused: a missing name, take or group; a version the item
-    does not have; an item that is not a take selector or a take past its count; a group the
-    project does not have. Versions are local only: a remote one is shared with every
-    timeline using the clip. An item already in the asked state writes nothing."""
+    (make the item's local version `name` current), rename_version (the item's local version
+    `name` becomes `new_name`), select_take (take `take`, from 1, of a take selector),
+    assign_group (put the item in the project's existing colour group `group`),
+    remove_from_group (take the item out of its colour group), create_group (a new, empty
+    colour group `group` in the project; it takes no timeline and no items). Each is read
+    back. Refused: a missing name, new_name, take or group; a version the item does not
+    have; a new_name the item already has; an item that is not a take selector or a take
+    past its count; a group the project does not have, or for create_group one it has.
+    Versions are local only: a remote one is shared with every timeline using the clip. An
+    item already in the asked state writes nothing. Nothing here deletes a colour group or a
+    version."""
     if action not in ACTIONS:
         raise Refused(f"action must be one of {', '.join(ACTIONS)}")
-    need = {"add_version": name, "load_version": name, "select_take": take,
-            "assign_group": group}[action]
-    if need in (None, ""):
-        raise Refused(f"{action} needs " + {"select_take": "take"}.get(
-            action, "group" if action == "assign_group" else "name"))
+    given = {"name": name, "take": take, "group": group, "new_name": new_name}
+    missing = [k for k in ACTIONS[action] if given[k] in (None, "")]
+    if missing:
+        raise Refused(f"{action} needs {' and '.join(missing)}")
+    if action == "create_group":
+        if items:
+            raise Refused("create_group takes no items; assign_group puts items in the group")
+        return _create_group(resolve, project_name, project_id, group, dry_run, expect_sha)
+    if not timeline:
+        raise Refused(f"{action} needs timeline")
     pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
-                                            list(items), action)
+                                            list(items or []), action)
     policy = snapshot.not_auto(tl.GetName(), f"{action.replace('_', ' ')}")
     groups = _groups(project) if action == "assign_group" else {}
     if action == "assign_group" and group not in groups:
         raise Refused(f"the project has no colour group '{group}' (it has: "
-                      f"{', '.join(sorted(groups)) or 'none'}); make it in Resolve first")
+                      f"{', '.join(sorted(groups)) or 'none'}); make it with create_group first")
+    in_group = group if action == "assign_group" else None  # the group each item ends in
     targets, unchanged = [], []
     for n in sorted(items):
         it = all_items[n - 1]
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
-        if action in ("add_version", "load_version"):
+        if action in ("add_version", "load_version", "rename_version"):
             have = list(it.GetVersionNameList(0) or [])
             cur = grade.item_version(it) or {}
             row["current"] = cur.get("name")
             if action == "add_version":
                 done = name in have
+            elif action == "rename_version" and name not in have and new_name in have:
+                done = True
+            elif name not in have:
+                raise Refused(f"item {n} has no local version '{name}' (it has: "
+                              f"{', '.join(have) or 'none'})")
+            elif action == "rename_version":
+                if new_name in have:
+                    raise Refused(f"item {n} already has a local version '{new_name}'")
+                done = False
             else:
-                if name not in have:
-                    raise Refused(f"item {n} has no local version '{name}' (it has: "
-                                  f"{', '.join(have) or 'none'})")
                 done = cur.get("name") == name and cur.get("type") == "local"
         elif action == "select_take":
             count = int(it.GetTakesCount() or 0)
@@ -339,9 +389,10 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
         else:
             g = it.GetColorGroup()
             row["current"] = g.GetName() if g else None
-            done = row["current"] == group
+            done = row["current"] == in_group
         (unchanged if done else targets).append(row)
-    sha = plan_sha("color_versions", pin.unique_id, tl.GetUniqueId(), track, action, need,
+    sha = plan_sha("color_versions", pin.unique_id, tl.GetUniqueId(), track, action,
+                   [given[k] for k in ACTIONS[action]],
                    [(t["index"], t["name"], t["current"]) for t in targets])
     out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
     out["action"] = action
@@ -358,17 +409,22 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
             ok = it.LoadVersionByName(name, 0)
             now = grade.item_version(it) or {}
             return bool(ok) and now.get("name") == name, {"read_back": now}
+        if action == "rename_version":
+            ok = it.RenameVersionByName(name, new_name, 0)
+            now = list(it.GetVersionNameList(0) or [])
+            return bool(ok) and new_name in now and name not in now, {"read_back": now}
         if action == "select_take":
             ok = it.SelectTakeByIndex(take)
             now = it.GetSelectedTakeIndex()
             return bool(ok) and now == take, {"read_back": now}
-        ok = it.AssignToColorGroup(groups[group])
+        ok = (it.AssignToColorGroup(groups[group]) if action == "assign_group"
+              else it.RemoveFromColorGroup())
         g = it.GetColorGroup()
         now = g.GetName() if g else None
-        return bool(ok) and now == group, {"read_back": now}
+        return bool(ok) and now == in_group, {"read_back": now}
 
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
-                  one)
+                  one, regroup=action in ("assign_group", "remove_from_group"))
 
 
 def _node_sig(item):

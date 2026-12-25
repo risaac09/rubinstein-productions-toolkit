@@ -4,7 +4,8 @@ copy_grade, color_versions (rpresolve.gradewrite) and export_frame (rpresolve.fr
 through the MCP server against the shared Resolve
 fakes: dry run then plan_sha, the write read back, the journal, the refusals, a leak onto
 another timeline, and on a timeline not ending [auto] the warning and the snapshot taken
-first (a failed snapshot writes nothing). export_frame's compare (an off and on pair) is
+first (a failed snapshot writes nothing). color_versions' create_group, remove_from_group
+and rename_version are this toolkit's own and are covered here too. export_frame's compare (an off and on pair) is
 covered too: the fake's picture changes with every node and effect switch, which no live
 Resolve has shown this toolkit yet.
 
@@ -33,11 +34,6 @@ WARM = {"index": 1, "slope": [1.1, 1.0, 0.9], "offset": [0.01, 0.0, -0.01],
         "power": [1.0, 1.0, 1.0], "saturation": 0.9}
 
 
-class Group:
-    def __init__(self, name): self.name = name
-    def GetName(self): return self.name
-
-
 class TextTool:
     def __init__(self):
         self.inputs = {"StyledText": "Custom Title", "Center": {1: 0.5, 2: 0.5}}
@@ -63,7 +59,7 @@ class GItem(rf.Item):
         self.cdls, self.versions = {}, ["Version 1"]
         self.version = {"versionName": "Version 1", "versionType": 0}
         self.takes = self.take = 0
-        self.group, self.comps, self.on_set_cdl = None, [], None
+        self.group, self.comps, self.on_set_cdl, self.on_rename = None, [], None, None
 
     def SetCDL(self, c):
         rf.CALLS.append(("Item", "SetCDL", (dict(c),)))
@@ -98,6 +94,17 @@ class GItem(rf.Item):
         self.version = {"versionName": name, "versionType": kind}
         return True
 
+    def RenameVersionByName(self, old, new, kind):
+        rf.CALLS.append(("Item", "RenameVersionByName", (old, new, kind)))
+        if self.on_rename:
+            return self.on_rename(old, new)
+        if kind != 0 or old not in self.versions or new in self.versions:
+            return False
+        self.versions = [new if v == old else v for v in self.versions]
+        if self.version["versionName"] == old:
+            self.version = {"versionName": new, "versionType": kind}
+        return True
+
     def GetTakesCount(self): return self.takes
     def GetSelectedTakeIndex(self): return self.take
 
@@ -111,6 +118,11 @@ class GItem(rf.Item):
     def AssignToColorGroup(self, g):
         rf.CALLS.append(("Item", "AssignToColorGroup", (g.GetName(),)))
         self.group = g
+        return True
+
+    def RemoveFromColorGroup(self):
+        rf.CALLS.append(("Item", "RemoveFromColorGroup", ()))
+        self.group = None
         return True
 
     def GetFusionCompCount(self): return len(self.comps)
@@ -309,13 +321,105 @@ class TestColorVersions(Base):
     def test_assign_a_group_the_project_has(self):
         with self.assertRaisesRegex(workflows.Refused, "no colour group 'Day'"):
             call("color_versions", self.args("assign_group", group="Day"), self.resolve)
-        day = Group("Day")
-        self.project.GetColorGroupsList = lambda: [day]
+        day = rf.ColorGroup("Day", pre=[("Show LUT", "/l/show.cube", None)])
+        self.project.groups = [day]
         self.items[1].group = day
         dry, real = self.run_tool("color_versions", self.args("assign_group", group="Day"))
         self.assertEqual((len(dry["targets"]), len(dry["unchanged"])), (1, 1))
         self.assertIs(self.items[0].group, day)
-        self.assertEqual(real["exit_status"], 0)
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (True, 0))
+
+    def test_create_a_group_then_assign_and_remove(self):
+        with self.assertRaisesRegex(workflows.Refused, "make it with create_group first"):
+            call("color_versions", self.args("assign_group", group="Night"), self.resolve)
+        make = {"action": "create_group", "group": "Night"}
+        with self.assertRaisesRegex(workflows.Refused, "takes no items"):
+            call("color_versions", {**make, "items": [1]}, self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "needs group"):
+            call("color_versions", {"action": "create_group"}, self.resolve)
+        dry = call("color_versions", make, self.resolve)
+        self.assertEqual((self.project.groups, rf.mutating_calls()), ([], []))
+        self.assertIn("would create the colour group 'Night'", dry["summary"])
+        real = call("color_versions", {**make, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                    self.resolve)
+        self.assertEqual((real["groups"], real["exit_status"]), (["Night"], 0))
+        self.assertIn("read back", real["summary"])
+        self.assertEqual(self.journal(), ["started", "finished"])
+        self.assertNotIn("snapshot", real)  # it changes no timeline
+        with self.assertRaisesRegex(workflows.Refused, "already has a colour group 'Night'"):
+            call("color_versions", make, self.resolve)
+        self.assertEqual(len(self.project.groups), 1)
+
+        _, real = self.run_tool("color_versions", self.args("assign_group", group="Night"))
+        self.assertEqual([it.group.GetName() for it in self.items[:2]], ["Night", "Night"])
+        dry, real = self.run_tool("color_versions", {**self.args("remove_from_group"),
+                                                     "items": [1, 3]})
+        self.assertEqual(([t["current"] for t in dry["targets"]], len(dry["unchanged"])),
+                         (["Night"], 1))  # item 3 was in no group
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]),
+                         (True, {"read_back": None}))
+        self.assertEqual([it.group and it.group.GetName() for it in self.items],
+                         [None, "Night", None])
+        self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
+        self.assertIn("did remove from group on 1 of 1 item(s)", real["summary"])
+
+    def test_a_group_that_is_not_listed_or_not_left_fails_the_run(self):
+        make = {"action": "create_group", "group": "Night"}
+        self.project.refuse_group = True
+        dry = call("color_versions", make, self.resolve)
+        real = call("color_versions", {**make, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                    self.resolve)
+        self.assertEqual(real["exit_status"], 1)
+        self.assertIn("CREATE_GROUP FAILED", real["summary"])
+        self.items[0].group = rf.ColorGroup("Day")
+        self.items[0].RemoveFromColorGroup = lambda: True  # says yes and stays in the group
+        _, real = self.run_tool("color_versions", {**self.args("remove_from_group"),
+                                                   "items": [1]})
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+    def test_rename_a_local_version(self):
+        args = self.args("rename_version", name="Version 1", new_name="Base")
+        with self.assertRaisesRegex(workflows.Refused, "needs new_name"):
+            call("color_versions", self.args("rename_version", name="Version 1"), self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "no local version 'Cool'"):
+            call("color_versions", {**args, "name": "Cool"}, self.resolve)
+        self.items[1].versions = ["Version 1", "Base"]
+        with self.assertRaisesRegex(workflows.Refused, "item 2 already has a local version"):
+            call("color_versions", args, self.resolve)
+        self.items[1].versions = ["Base"]  # renamed before: nothing to write there
+        dry, real = self.run_tool("color_versions", args)
+        self.assertEqual((len(dry["targets"]), len(dry["unchanged"])), (1, 1))
+        self.assertEqual([c[2] for c in rf.CALLS if c[1] == "RenameVersionByName"],
+                         [("Version 1", "Base", 0)])
+        self.assertEqual(self.items[0].versions, ["Base"])
+        self.assertEqual(real["results"][0]["detail"], {"read_back": ["Base"]})
+        self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
+        self.assertIn("did rename version 'Version 1' to 'Base' on 1 of 1", real["summary"])
+
+    def test_a_rename_that_does_not_read_back_or_leaks_fails_the_run(self):
+        args = {**self.args("rename_version", name="Version 1", new_name="Base"), "items": [1]}
+        self.items[0].on_rename = lambda old, new: True  # says yes and renames nothing
+        _, real = self.run_tool("color_versions", args)
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+        def leaky(old, new):  # the same media's item on the other timeline is renamed too
+            self.other.version = {"versionName": new, "versionType": 0}
+            self.items[0].on_rename = None
+            return self.items[0].RenameVersionByName(old, new, 0)
+        self.items[0].on_rename = leaky
+        _, real = self.run_tool("color_versions", args)
+        self.assertEqual((real["leaks"], real["exit_status"]), (["Edit V1 #1"], 1))
+
+    def test_a_timeline_a_person_made_is_snapshotted_before_a_group_change(self):
+        self.other.group = rf.ColorGroup("Day")
+        dry, real = self.run_tool("color_versions", {"timeline": "Edit", "items": [1],
+                                                     "action": "remove_from_group"})
+        self.assertTrue(dry["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        self.assertLess(self.names().index("DuplicateTimeline"),
+                        self.names().index("RemoveFromColorGroup"))
+        self.assertEqual((real["snapshot"][0]["kind"], real["exit_status"]), ("timeline", 0))
+        with self.assertRaisesRegex(workflows.Refused, "needs timeline"):
+            call("color_versions", {"action": "remove_from_group", "items": [1]}, self.resolve)
 
 
 class TestExportFrame(Base):

@@ -611,16 +611,26 @@ def color_versions(args, ctx):
     _require_sha(args)
 
     def run():
+        action = args["action"]
         r = gradewrite.color_versions(
-            ctx.session.get(), args["project"], args["timeline"], args["action"],
-            args["items"], track=args["track"], name=args.get("name"), take=args.get("take"),
-            group=args.get("group"), dry_run=args["dry_run"],
-            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
-            expect_sha=args.get("plan_sha"))
+            ctx.session.get(), args["project"], args.get("timeline"), action,
+            args.get("items"), track=args["track"], name=args.get("name"),
+            take=args.get("take"), group=args.get("group"), new_name=args.get("new_name"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
         r.setdefault("ui_restore_problems", [])
-        what = args["action"].replace("_", " ") + " '" + str(
-            {"select_take": args.get("take"), "assign_group": args.get("group")}.get(
-                args["action"], args.get("name"))) + "'"
+        if action == "create_group":
+            where = f"colour group '{r['group']}' in '{r['project']['name']}'"
+            r["summary"] = (
+                f"would create the {where}" + _how(r) if r["dry_run"] else
+                (f"CREATE_GROUP FAILED: the project's group list does not show the {where}"
+                 if r["exit_status"] else f"created the {where}, read back from its group "
+                 "list") + _ui(r))
+            return r
+        key = {"select_take": "take", "assign_group": "group",
+               "remove_from_group": None}.get(action, "name")
+        what = action.replace("_", " ") + (f" '{args.get(key)}'" if key else "") + (
+            f" to '{args['new_name']}'" if action == "rename_version" else "")
         r["summary"] = _items_summary(r, f"{what} on", f"did {what} on", "grade")
         return r
 
@@ -2107,25 +2117,38 @@ def register(registry):
         "color_versions",
         "One change per call on named items of one video track, each read back: add_version "
         "(a new local grade version `name`), load_version (make the local version `name` "
-        "current), select_take (take `take`, from 1, of a take selector) or assign_group "
-        "(put the items in the project's existing colour group `group`). Versions are local "
-        "only, since a remote one is shared with every timeline using the clip. " + WARN +
-        "Refused: a missing name, take or group, a version the item does not have, an item "
-        "that is not a take selector or a take past its count, a group the project does not "
-        "have (make it in Resolve). An item already in that state writes nothing. " + LEAK +
-        "Dry run first; the real run needs its plan_sha.",
+        "current), rename_version (the local version `name` becomes `new_name`), select_take "
+        "(take `take`, from 1, of a take selector), assign_group (put the items in the "
+        "project's existing colour group `group`) or remove_from_group (take the items out "
+        "of their colour group). create_group is the one action on the project: it makes a "
+        "new, empty colour group `group`, takes no timeline and no items, snapshots nothing "
+        "and is read back from the project's group list. Versions are local only, since a "
+        "remote one is shared with every timeline using the clip. Nothing here deletes: "
+        "DeleteColorGroup and DeleteVersionByName are left out on purpose, so a group or a "
+        "version is removed on screen. " + WARN +
+        "Refused: a missing name, new_name, take or group, a version the item does not have, "
+        "a new_name the item already has, an item that is not a take selector or a take past "
+        "its count, a group the project does not have (create_group makes it), a create_group "
+        "name the project already has. An item already in that state writes nothing. " + LEAK +
+        "create_group, remove_from_group and rename_version are not run live. Dry run first; "
+        "the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(gradewrite.ACTIONS)},
             "items": {"type": "array", "minItems": 1, "maxItems": 500,
                       "items": {"type": "integer", "minimum": 1},
-                      "description": "Raw track positions (timeline_items)."},
+                      "description": "Raw track positions (timeline_items). Every action but "
+                                     "create_group needs them, and timeline."},
             "name": {"type": "string", "minLength": 1,
-                     "description": "The version, for add_version and load_version."},
+                     "description": "The version, for add_version, load_version and "
+                                    "rename_version (the name it has now)."},
+            "new_name": {"type": "string", "minLength": 1,
+                         "description": "For rename_version: the version's new name."},
             "take": {"type": "integer", "minimum": 1, "description": "For select_take."},
-            "group": {"type": "string", "minLength": 1, "description": "For assign_group."},
+            "group": {"type": "string", "minLength": 1,
+                      "description": "For assign_group and create_group."},
             **DRY_RUN},
-         "required": ["project", "timeline", "action", "items"],
+         "required": ["project", "action"],
          "additionalProperties": False},
         color_versions, title="Grade versions, takes and colour groups",
         annotations=DESTRUCTIVE))
