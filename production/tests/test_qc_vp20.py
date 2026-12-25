@@ -521,9 +521,9 @@ class PictureRows(unittest.TestCase):
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
         t = cls._tmp.name
-        cls.grey, cls.hot, cls.flick, cls.noisy, cls.edge, cls.full, cls.sd = (
+        cls.grey, cls.hot, cls.flick, cls.noisy, cls.edge, cls.full, cls.sd, cls.deep = (
             os.path.join(t, n) for n in ("grey.mp4", "hot.mp4", "flick.mp4", "noisy.mp4", "edge.mkv",
-                                         "full.mp4", "sd.mp4"))
+                                         "full.mp4", "sd.mp4", "deep.mov"))
         _yuv_clip(cls.grey, "128")
         _yuv_clip(cls.hot, "128", cr="240")  # legal codes that decode to R' near 1.3
         _yuv_clip(cls.flick, r"128+3*(1-2*mod(N\,2))")  # mean luma 131, 125, 131, ...
@@ -533,6 +533,8 @@ class PictureRows(unittest.TestCase):
         _yuv_clip(cls.edge, "128", cb=r"if(lt(X/SW\,80)\,16\,240)", codec=("-c:v", "ffv1", "-pix_fmt", "yuv420p"))
         _yuv_clip(cls.full, "128", codec=("-c:v", "libx264", "-pix_fmt", "yuvj420p"))
         _yuv_clip(cls.sd, "128", codec=("-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "smpte170m"))
+        # packed 16-bit RGB that flickers hard: its name ends in bits a pixel, 48
+        _yuv_clip(cls.deep, r"128+20*(1-2*mod(N\,2))", codec=("-c:v", "png", "-pix_fmt", "rgb48be"))
 
     @classmethod
     def tearDownClass(cls):
@@ -575,6 +577,12 @@ class PictureRows(unittest.TestCase):
         _, rows = self.rows(self.full)
         self.assertEqual([rows[n]["status"] for n in self.NAMES], [qc.SKIP, qc.SKIP, qc.PASS], rows)
         self.assertEqual(rows["gamut"]["found"], "legal range not applicable")
+
+    def test_flicker_is_not_read_on_a_packed_format_whose_code_scale_is_unknown(self):
+        _, rows = self.rows(self.deep)  # scaled as 48 bits a component, this flicker read 0.00 and passed
+        self.assertEqual([rows[n]["status"] for n in self.NAMES], [qc.SKIP, qc.SKIP, qc.WARN], rows)
+        self.assertEqual(rows["flicker"]["found"], "not read")
+        self.assertIn("rgb48be", rows["flicker"]["note"])
 
     def test_gamut_skips_a_matrix_that_is_not_rec709_and_noise_still_reads(self):
         _, rows = self.rows(self.sd)

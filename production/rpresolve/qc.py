@@ -184,7 +184,10 @@ colour row's read alone. A read that fails is a WARN row that says why:
                        (1, in 8-bit codes). A fade or one cut reads 0. A
                        beat slower than about 2 Hz barely registers, banding
                        that leaves the frame mean alone does not, and bars
-                       dilute the number
+                       dilute the number. A pixel format whose name ends in
+                       a bit count over 16 (rgb48be, rgba64le) is not read
+                       and gets the WARN row: that count is bits a pixel,
+                       and the scale of its codes is not known
 
 A row is {check, status, found, expected, source[, note]}; status is PASS,
 FAIL, WARN or SKIP. WARN sorts after FAIL, counts on its own and never
@@ -1099,7 +1102,11 @@ def _picture_rows(path, picture, th, has_video, streams):
         fps = _frame_rate(streams)
         # shortcut: signalstats at full size under measure's 300 s limit, so a long 4K file reads
         # "not read"; give flicker its own small-picture decode when that shows up.
-        frames = rpmeasure.signal_frames(path, rpmeasure.bit_depth(tags["pix_fmt"]), count=10 ** 9)
+        depth = rpmeasure.bit_depth(tags["pix_fmt"])
+        if depth > 16:  # a packed name ends in bits a pixel (rgb48be): scaled by it, any flicker reads 0
+            raise rpmeasure.MeasureError(f"pixel format {tags['pix_fmt']}: the scale of its signalstats codes is "
+                                         "not known, so flicker is not judged")
+        frames = rpmeasure.signal_frames(path, depth, count=10 ** 9)
         if not frames:
             raise rpmeasure.MeasureError("ffmpeg signalstats returned no frames")
         due = int(info["stream_duration"] * fps)
