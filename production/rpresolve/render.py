@@ -12,6 +12,73 @@ unverified, and the rendered file is checked instead (delivercheck).
 
 import os
 
+from . import api
+
+# queue_render's flat_pass values and the 21.2 stub's constants for them. Not run live.
+FLAT_PASS = {"off": "FLAT_PASS_OFF", "clip_settings": "FLAT_PASS_WITH_CLIP_SETTINGS",
+             "on": "FLAT_PASS_ALWAYS_ON"}
+# The 21.2 render settings no destination sets. The third works in Individual clips mode only,
+# by the stub, and a destination job is a Single clip, so no option sets it.
+OPTION_KEYS = ("FlatPass", "DisableSizingAndBlankingOutput", "RenderAtSourceResolution")
+
+
+def options(resolve, flat_pass=None, disable_sizing=None):
+    """The SetRenderSettings keys for queue_render's options, {} for none given. Raises
+    ResolveAPIError when the build lacks the flat pass constants, or counts off as anything
+    but 0, which is what renderguard puts back."""
+    out = {}
+    if flat_pass is not None:
+        value = getattr(resolve, FLAT_PASS[flat_pass], None)
+        if value is None or getattr(resolve, FLAT_PASS["off"], None) != 0:
+            raise api.ResolveAPIError("this build has no resolve.FLAT_PASS_* constants as the "
+                                      "21.2 stub lists them; nothing was queued")
+        out["FlatPass"] = int(value)
+    if disable_sizing is not None:
+        out["DisableSizingAndBlankingOutput"] = disable_sizing
+    return out
+
+
+def option_problems(job, opts):
+    """What a queued job reports differently from `opts`. A key it does not report is not a
+    problem here; the queue lists it as unverified."""
+    return [f"{k}: queued {job[k]!r}, expected {v!r}" for k, v in opts.items()
+            if job.get(k) is not None and not _same(k, job[k], v)]
+
+
+def option_warnings(opts):
+    out = []
+    if opts.get("FlatPass"):
+        out.append("FlatPass is on for this job: by its name the grade is left out, for "
+                   + ("the clips flagged for it" if opts["FlatPass"] == 1 else "every clip")
+                   + ". The file name does not say so (put it in the slug), and deliver_check may "
+                     "fail its log_flat row")
+    if opts.get("DisableSizingAndBlankingOutput"):
+        out.append("DisableSizingAndBlankingOutput is on for this job: by its name sizing "
+                   "(zoom, pan, crops) and output blanking are left out, so a reframed picture is not the one on the "
+                   "timeline")
+    return out
+
+
+def size_problem(project, dest, width, height):
+    """Why width x height is not a size Resolve lists for the destination's format and codec
+    (Project.GetRenderResolutions), or None. A list that cannot be read is a reason too."""
+    _, codec, matched = pick_codec(dest["codec"], dest.get("codec_fallbacks"),
+                                   project.GetRenderCodecs(dest["format"]) or {})
+    where = f"{dest['format']}/{codec if matched else dest['codec']}"
+    try:
+        listed = {(int(r["Width"]), int(r["Height"]))
+                  for r in project.GetRenderResolutions(dest["format"], codec)} if matched else ()
+    except Exception:  # a build without the call answers None, which is not a list either
+        listed = ()
+    if not listed:
+        return (f"the size {width}x{height} could not be checked: GetRenderResolutions gave no "
+                f"sizes for {where}")
+    if (width, height) not in listed:
+        return (f"{width}x{height} is not among the {len(listed)} sizes Resolve lists for {where}. "
+                "The list may leave out custom sizes; queue without check_size when this one is "
+                "meant")
+    return None
+
 
 def pick_codec(preferred_name, fallback_names, codecs_dict):
     """Given GetRenderCodecs()'s {description: name} dict, find the best

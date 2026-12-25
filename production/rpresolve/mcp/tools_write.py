@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, render, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, cliptranscript, retag
@@ -1356,25 +1356,60 @@ def queue_render(args, ctx):
     target = _abs(args["target_dir"], "target_dir") if args.get("target_dir") else None
     ctx.check_cancel()
 
+    keys = args.get("destinations") or [args["destination"]]
+    extra = {}
+
+    def queue(fn, **kw):
+        """fn's result. The call's render options go into each destination it names, where
+        the steps and the plan_sha take them from; without any, `config` goes on untouched."""
+        opts = render.options(ctx.session.get(), args.get("flat_pass"),
+                              args.get("disable_sizing"))
+        extra.update({"render_options": opts} if opts else {},
+                     **({"check_size": True} if args.get("check_size") else {}))
+        dests = config.get("destinations") or {}
+        used = {**config, "destinations": {**dests, **{
+            k: {**dests[k], **extra} for k in keys if dests.get(k)}}} if extra else config
+
+        def plan(dry_run):
+            return fn(ctx.session.get(), args["project"], args["timeline"], output_dir=target,
+                      name_parts=args.get("name") or {}, config=used, dry_run=dry_run,
+                      project_id=args.get("project_id"), expect_sha=args.get("plan_sha"),
+                      check_cancel=ctx.check_cancel, **kw)
+        if args.get("check_size"):
+            r = plan(True)
+            project = ctx.session.project()[2]
+            bad = [f"{k}: {p}" for k, job in zip(keys, r.get("jobs") or [r]) for p in
+                   [render.size_problem(project, deliver.destination(used, k),
+                                        job["settings"][0]["settings"]["FormatWidth"],
+                                        job["settings"][0]["settings"]["FormatHeight"])] if p]
+            if bad:
+                raise workflows.Refused("; ".join(bad) + ". Nothing was queued.")
+        return plan(args["dry_run"])
+
+    def summary(r, key):
+        """_queue_summary, with the render options read back from the job and named."""
+        opts = extra.get("render_options")
+        if not opts:
+            return _queue_summary(r, key, config)
+        r["render_options"] = opts
+        r["carried_over"] += [k for k in render.OPTION_KEYS if k not in opts]
+        r["warnings"] += render.option_warnings(opts)
+        differ = render.option_problems(r["job"] or {}, opts)
+        r["readback_problems"] += differ
+        r["exit_status"] = max(r["exit_status"], 1 if differ else 0)
+        _queue_summary(r, key, config)
+        r["summary"] += "".join(f"; {w}" for w in r["warnings"] if any(k in w for k in opts))
+        return r
+
     def one():
-        r = workflows.queue_render(ctx.session.get(), args["project"], args["timeline"],
-                                   output_dir=target, destination=args["destination"],
-                                   name_parts=args.get("name") or {}, config=config,
-                                   dry_run=args["dry_run"], project_id=args.get("project_id"),
-                                   expect_sha=args.get("plan_sha"),
-                                   check_cancel=ctx.check_cancel)
-        return _queue_summary(r, args["destination"], config)
+        return summary(queue(workflows.queue_render, destination=args["destination"]),
+                       args["destination"])
 
     def several():
-        keys = args["destinations"]
-        r = workflows.queue_renders(ctx.session.get(), args["project"], args["timeline"], keys,
-                                    output_dir=target, name_parts=args.get("name") or {},
-                                    config=config, dry_run=args["dry_run"],
-                                    project_id=args.get("project_id"),
-                                    expect_sha=args.get("plan_sha"),
-                                    check_cancel=ctx.check_cancel)
+        r = queue(workflows.queue_renders, destinations=keys)
         for key, job in zip(keys, r["jobs"]):
-            _queue_summary(job, key, config)
+            summary(job, key)
+        r["exit_status"] = max(job["exit_status"] for job in r["jobs"])
         r["warnings"] = [f"{job['destination']['name']}: {w}" for job in r["jobs"]
                          for w in job["warnings"]]
         lines = " | ".join(job["summary"] for job in r["jobs"])
@@ -2996,6 +3031,12 @@ def register(registry):
                 "additionalProperties": False,
                 "description": "File-name parts (show/episode/guest/index/slug, or client/slug)."},
             "target_dir": {"type": "string", "description": "Absolute target folder outside git."},
+            "flat_pass": {"type": "string", "enum": ["off", "clip_settings", "on"],
+                          "description": "Leave the grade out: every clip, or flagged clips."},
+            "disable_sizing": {"type": "boolean",
+                               "description": "Leave sizing and output blanking out."},
+            "check_size": {"type": "boolean",
+                           "description": "Refuse a size Resolve does not list for the codec."},
             **DRY_RUN},
          "required": ["project", "timeline"],
          "additionalProperties": False},

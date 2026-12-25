@@ -128,7 +128,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `assemble_timeline` | write | A method manifest ([edit-methods.md](edit-methods.md)) as a new ` [auto]` timeline at a given size, from clips at any frame rate, with its music on A1. More: [tool notes](resolve-traps.md#assemble_timeline). |
 | `vertical_apply` | write, destructive | **Frozen.** The 9:16 finish of a method build, on a ` [auto]` timeline: when the target does not exist, the source timeline is duplicated to it and the copy set to 1080x1920. More: [tool notes](resolve-traps.md#vertical_apply). |
 | `create_captions` | write | Resolve's auto captions on an ` [auto]` timeline that has no subtitle items, with characters per line and line breaks for its shape (`deliver.captions`), waited on through `GetCreateSubtitlesFromAudioStatus` (since 21.1.1 the call returns as the job starts; `job_status`, `error` and `previous_job` in the result), read back from the subtitle track. Blocks that read only `[BLANK_AUDIO]`, made by this run, are deleted (`blank_removed`). More: [tool notes](resolve-traps.md#create_captions). |
-| `queue_render` | write | Queue one render job for a delivery destination, or one each for several with `destinations`, under the house file name; a render is never started. More: [tool notes](resolve-traps.md#queue_render). |
+| `queue_render` | write | Queue one render job for a delivery destination, or one each for several with `destinations`, under the house file name; a render is never started. `flat_pass` and `disable_sizing` leave the grade, or sizing and output blanking, out of the job, and `check_size` refuses a size Resolve does not list (Resolve 21.2; these three are not run live yet). More: [tool notes](resolve-traps.md#queue_render). |
 | `sync` | write | Stack dual-system sound on a new ` [auto]` timeline: the reference on V1/A1, the other on A2 (or V2/A2) at the measured offset, every placement read back (start and source start exactly, length within a frame). More: [tool notes](resolve-traps.md#sync). |
 | `link_proxies` | write, changes a clip's proxy link | Link each BRAW clip to its ProRes LT proxy in `~/Movies/RPProxies/<project>` and set the project to prefer proxies, each read back. More: [tool notes](resolve-traps.md#link_proxies). |
 | `relink` | write, changes an offline clip | Point the open project's offline clips (File Path missing on disk) at files under `search_roots` that verify as the same take: start timecode, frame count (one frame of slack), resolution and frame rate must all be known and agree. More: [tool notes](resolve-traps.md#relink). |
@@ -476,7 +476,9 @@ did not come back is a warning. Resolve has no `GetRenderSettings`, so
 `AudioSampleRate` and the `SelectAllFrames` render range cannot be read or put
 back; the result's `render_guard.hand_reset` and the summary name them. The
 guard also restores any touched key when a Resolve does answer
-`GetRenderSettings` with a dict. It never starts a render.
+`GetRenderSettings` with a dict. The render options `FlatPass` and
+`DisableSizingAndBlankingOutput` go to off after a job that set them, also when
+the queue raises, and a warning says so; a job queued next would take them. It never starts a render.
 
 `perceive --targets` also writes `targets.json` for a private reference library;
 see `reference-library.md`.
@@ -530,7 +532,7 @@ Each item of its changelog, checked in `DaVinciResolveScript.pyi`:
 | `TimelineItem.SetStart`, `SetEnd` | Unused, useful: `assemble_timeline` and `cut` report an item one frame off its plan ("item 29 is 30 frames, planned 29") and stop there; `SetEnd` could trim it to the plan and read it back. `trim_review` could apply a reviewed trim the same way. |
 | `Folder.SetName` | Unused, not needed: bins are named when made. |
 | `GetClipProperty` option `skipEmpty` | Unused, not needed. |
-| Render settings `RenderAtSourceResolution`, `DisableSizingAndBlankingOutput`, `FlatPass` | Unused. `FlatPass` could give `queue_render` an ungraded reference render; the other two do not fit a delivery destination. |
+| Render settings `RenderAtSourceResolution`, `DisableSizingAndBlankingOutput`, `FlatPass` | `FlatPass` and `DisableSizingAndBlankingOutput` are used by `queue_render` (`flat_pass`, `disable_sizing`), read back from the job list and switched off on the Deliver page after the job; not run live. `RenderAtSourceResolution` is unused: by the stub it works in Individual clips mode only, and a destination job is one file in Single clip mode. |
 | Remote rendering workstations | Unused, not needed: one machine renders. |
 | `ImportTimelineFromFile` option `setProjectSettings` (default True) | Used: `import_timeline` passes False, so a file cannot reset the open project's settings. Run live 2026-12-10: a 29.97 FCPXML imported into a 24 fps project, every clip read back. |
 | `Timeline.GetSelectedClips` returns transitions | Unused. |

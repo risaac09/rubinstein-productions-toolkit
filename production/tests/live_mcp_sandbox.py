@@ -8,7 +8,7 @@ hand with Resolve open on the sandbox; CI never runs it.
         --timeline "<an existing timeline to copy>" \\
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
         [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
-        [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
+        [--render-dir <existing folder outside any git repo; client_master jobs are queued for it>] \\
         [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one and
                    clip_transcription transcribes one, best a clip with "speech" in its name>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
@@ -46,8 +46,8 @@ plan_sha) and every write tool it has material for, dry run then real run
 with the plan_sha the dry run returned. A write tool whose material is not
 given (the optional arguments above) is listed as not run at the end; the
 unit test test_live_harness_coverage.py pins that every registered write
-tool has a case here. Last, it deletes the one render job it queued (and
-the empty folder that job's destination made) and checks that nothing that
+tool has a case here. Last, it deletes the render jobs it queued (and
+the empty folder their destination made) and checks that nothing that
 existed before changed and that the UI is where it was. New timelines are
 named "MCP live <time> ... [auto]" and stay in the sandbox, as does the still
 album "MCP live <time> stills", emptied at the end; --camera-bins
@@ -398,7 +398,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="mcp-live-")
     c = Client()
     writes = c.write_tools()
-    job_id = made_folder = None
+    job_ids, made_folder = [], None
     retagged = set()  # clip ids whose RETAG_PROPS may change
     try:
         print("Reads")
@@ -761,12 +761,35 @@ def main():
                             parent=f"MCP live {stamp} cameras")
             check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
         if "queue_render" in todo:
-            err, r = c.both("queue_render", **P, timeline=dup_name, destination="client_master",
-                            target_dir=a.render_dir,
-                            name={"client": "McpLive", "slug": f"live-{stamp}"})
-            job_id = (r.get("job") or {}).get("JobId")
+            deliver = {**P, "timeline": dup_name, "destination": "client_master",
+                       "target_dir": a.render_dir}
+            # The render options first, then a plain job, which must not have caught them from
+            # the Deliver page. The size check is a dry run: whether Resolve lists a timeline's
+            # own size is not known, so its answer is printed and only held to be a real one.
+            err, r = c.tool("queue_render", **deliver, check_size=True,
+                            name={"client": "McpLive", "slug": f"size-{stamp}"})
+            check(not err or "is not among the" in r.get("summary", ""),
+                  "queue_render check_size read Resolve's list of sizes")
+            err, r = c.both("queue_render", **deliver, flat_pass="on", disable_sizing=True,
+                            name={"client": "McpLive", "slug": f"flat-{stamp}"})
+            job = r.get("job") or {}
+            job_ids += [job["JobId"]] if job.get("JobId") else []
             made_folder = r.get("made_folder")
-            check(not err and job_id and r["readback_problems"] == [], "render queued and read back")
+            check(not err and job and r["readback_problems"] == [] and not any(
+                "COULD NOT" in w for w in r["warnings"]),
+                "queue_render flat pass and no sizing queued, read back and switched off again "
+                f"(FlatPass {job.get('FlatPass')!r}, DisableSizingAndBlankingOutput "
+                f"{job.get('DisableSizingAndBlankingOutput')!r})")
+            err, r = c.both("queue_render", **deliver,
+                            name={"client": "McpLive", "slug": f"live-{stamp}"})
+            job = r.get("job") or {}
+            job_ids += [job["JobId"]] if job.get("JobId") else []
+            made_folder = made_folder or r.get("made_folder")
+            check(not err and job and r["readback_problems"] == [], "render queued and read back")
+            check(not job.get("FlatPass") and not job.get("DisableSizingAndBlankingOutput"),
+                  "the job after a flat one is graded and framed "
+                  f"(FlatPass {job.get('FlatPass')!r}, DisableSizingAndBlankingOutput "
+                  f"{job.get('DisableSizingAndBlankingOutput')!r})")
             restore = [w for w in r.get("warnings", []) if "back to" in w or "stays" in w]
             if not (before["format"] or {}).get("codec"):  # unreadable before: the guard says so
                 restore = [w for w in restore if "codec read empty" not in w
@@ -849,14 +872,15 @@ def main():
     finally:
         code = c.close()
         shutil.rmtree(tmp, ignore_errors=True)
-        # Always take the test job back out, even when a later step raised.
+        # Always take the test jobs back out, even when a later step raised.
         with api.ResolveLock():
             pm, project = api.current_project(resolve)
-            if job_id:
+            if job_ids:
                 rendering = project.IsRenderingInProgress()
                 check(not rendering, "no render was started")
                 if not rendering:
-                    check(bool(project.DeleteRenderJob(job_id)), "the test render job was deleted")
+                    check(all([project.DeleteRenderJob(j) for j in job_ids]),
+                          f"the {len(job_ids)} test render job(s) were deleted")
             if made_folder:
                 # The folder the destination made for the job; empty, as nothing rendered.
                 try:

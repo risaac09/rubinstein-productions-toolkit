@@ -22,6 +22,10 @@ What it reads and restores:
     - the touched render settings, only when this Resolve has a
       GetRenderSettings that answers with a dict (21.1.1.10 has none)
 
+A touched FlatPass or DisableSizingAndBlankingOutput that could not be read is
+set to off: left on, it would take the grade or the framing out of the next
+job. A line in `problems` says so.
+
 Every touched key it could not read is listed as unrestorable: it says what
 to reset by hand. Never starts a render. Never raises out of exit.
 """
@@ -32,6 +36,9 @@ HAND_RESET = {
     "AudioSampleRate": "the Audio tab's Sample Rate (it may have read 'Same as project' before)",
     "SelectAllFrames": "the render range (In/Out Range or Entire Timeline)",
 }
+# What a render option queue_render set goes back to when its earlier value cannot be read.
+# 0 is resolve.FLAT_PASS_OFF by the 21.2 stub (render.options checks it). Not run live.
+OFF = {"FlatPass": 0, "DisableSizingAndBlankingOutput": False}
 
 
 def _call(obj, name, *args):
@@ -137,6 +144,13 @@ class RenderGuard:
                 if key in old:
                     self._put(key, old[key], lambda k=key: (_settings(p) or {}).get(k),
                               lambda k=key: p.SetRenderSettings({k: old[k]}))
+        for key in self.touched:
+            if key in OFF and (old is None or key not in old):
+                self.problems.append(
+                    f"the Deliver page's {key} was set to off after the job; what it held "
+                    "before cannot be read" if _call(p, "SetRenderSettings", {key: OFF[key]})
+                    else f"COULD NOT set the Deliver page's {key} to off: do it by hand before "
+                         "the next job is queued, which would take it")
 
     def _restore_marks(self, old):
         tl = self.timeline

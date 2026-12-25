@@ -767,7 +767,8 @@ class TestQueueRenderIsDestinationOnly(Base):
         self.assertEqual(len(REG.list()), 83)
         tool = tools["queue_render"]
         props = tool["inputSchema"]["properties"]
-        self.assertEqual(sorted(props), ["destination", "destinations", "dry_run", "name",
+        self.assertEqual(sorted(props), ["check_size", "destination", "destinations", "disable_sizing",
+                                         "dry_run", "flat_pass", "name",
                                          "plan_sha", "project", "project_id", "target_dir",
                                          "timeline"])
         self.assertEqual(tool["inputSchema"]["required"], ["project", "timeline"])

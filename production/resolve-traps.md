@@ -404,6 +404,20 @@ Resolve's auto captions on an ` [auto]` timeline that has no subtitle items, wit
 
 Queue one render job for a delivery destination, or with `destinations` one job each for several (a master and the web files of one timeline in one call, under one `plan_sha`; any refusal queues none, two that name one file are refused, and the real run stops at the first job that does not come out clean), under the house file name: a clip name, a client master, or for a music montage `<Client>_<slug>_<aspect>.mp4`. The job's range is set, MarkIn and MarkOut from the timeline's first and last frame, and read back: with the entire timeline selected, a timeline whose sound ran past the picture was marked one frame too far (live 2026-12-13, two jobs; why is not known). A destination is the only way to queue a render. A hand-named timeline gets a WARNING and is queued as it stands, with no snapshot: queueing changes no timeline. Warns, and still queues, when files in the target folder or its destination subfolders carry another client prefix. The file goes in the target folder's destination subfolder; a `target_dir` that already ends in that folder's name is used as it is, not nested twice. Never starts it.
 
+**Three options for a render that is not the plain delivery** (Resolve 21.2). A call without them plans, sends and answers what it did before they existed. Each is part of the `plan_sha`, and with `destinations` each job takes them.
+
+- `flat_pass` sets `FlatPass`: `on` leaves the grade out of every clip (`resolve.FLAT_PASS_ALWAYS_ON`), `clip_settings` out of the clips flagged for it, and `off` makes sure it is in. Refused on a build without the constants.
+- `disable_sizing` sets `DisableSizingAndBlankingOutput`: true leaves zoom, pan, crops and output blanking out, so a reframed picture is not the one on the timeline.
+- `check_size` true asks `Project.GetRenderResolutions` for the destination's format and codec and refuses a size that is not in the list, or a list that cannot be read. The list may leave out custom sizes such as a vertical one, which is why the check is asked for and not made on every call.
+
+A setting asked for is required: when Resolve refuses it, nothing is queued. The value is read back from `GetRenderJobList`; one that differs fails the run with the job still in the queue, and one the list does not report is in `unverified`. With `destinations`, a job that differs in one of these does not stop the jobs after it. The file name does not say that a job is flat, so say it in the slug; `deliver_check` may fail its `log_flat` row.
+
+The Deliver page keeps a setting until something sets it, and none of these can be read from it. So after the job, and also when the queue fails, `FlatPass` and `DisableSizingAndBlankingOutput` are set to off, or the next job would render ungraded; the summary says so, and says loudly when it did not work. A job queued without these options still takes whatever a person left on the page, and `carried_over` names the three settings only on a call that uses one. Pass `flat_pass` `off` and `disable_sizing` false to be sure.
+
+`RenderAtSourceResolution` is not offered. By the stub it works in Individual clips mode with video export only, and a destination job is one named file with sound in Single clip mode.
+
+What the two settings leave out is read from their names; the stub says no more. Not run live: all three options, what each leaves out in a render, how the job list words them, whether the page takes the off values, and which sizes the list holds.
+
 ### `sync`
 
 Stack dual-system sound on a new ` [auto]` timeline: the reference on V1/A1, the other on A2 (or V2/A2) at the measured offset, every placement read back (start and source start exactly, length within a frame). Pool clips, or files imported into a new bin the run owns; only those may also go through AutoSyncAudio, which is checked against the measured offset.

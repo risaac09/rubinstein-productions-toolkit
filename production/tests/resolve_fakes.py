@@ -910,6 +910,12 @@ class Project(Fake):
         return {"mov": {"Apple ProRes 422 HQ": "ProRes422HQ"},
                 "mp4": {"H.264": "H264", "H.265": "H265"}}.get(fmt, {})
 
+    resolutions = ((1920, 1080), (3840, 2160))  # what GetRenderResolutions lists
+
+    def GetRenderResolutions(self, fmt=None, codec=None):  # not seen live
+        _log(self, "GetRenderResolutions", fmt, codec)
+        return [{"Width": w, "Height": h} for w, h in self.resolutions]
+
     def SetCurrentRenderFormatAndCodec(self, fmt, codec):
         _log(self, "SetCurrentRenderFormatAndCodec", fmt, codec)
         if fmt == "unknown":
@@ -957,7 +963,8 @@ class Project(Fake):
                           "FormatHeight": rs.get("FormatHeight"),
                           "VideoFormat": self.fmt["format"], "VideoCodec": self.fmt["codec"],
                           **{k: rs[k] for k in ("FrameRate", "AudioCodec", "AudioSampleRate",
-                                                "AudioBitDepth") if k in rs}})
+                                                "AudioBitDepth", "FlatPass",
+                                                "DisableSizingAndBlankingOutput") if k in rs}})
         return jid
 
 
@@ -1011,6 +1018,10 @@ class Resolve(Fake):
     EXPORT_LUT_33PTCUBE = 1.0
     EXPORT_LUT_65PTCUBE = 2.0
     EXPORT_LUT_PANASONICVLUT = 3.0
+    # FlatPass's constants; the values are the stub's.
+    FLAT_PASS_OFF = 0.0
+    FLAT_PASS_WITH_CLIP_SETTINGS = 1.0
+    FLAT_PASS_ALWAYS_ON = 2.0
     # Two of the stub's composite modes; the values are stand-ins.
     COMPOSITE_NORMAL = 0.0
     COMPOSITE_SCREEN = 5.0
