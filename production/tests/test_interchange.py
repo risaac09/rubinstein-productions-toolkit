@@ -676,12 +676,15 @@ class TestCutaways(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
             fields = {
-                "cutaway file": {"cutaways": [{"path": named, "in": 0, "out": 0.4, "frame": 0}]},
-                "overlay file": {"overlays": [{"path": named, "frame": 0, "frames": 5}]},
-                "sfx file": {"sfx": [{"path": named, "frame": 0}]},
-                "music file": {"music": {"path": named}},
-                "words file": {"words": named},
-                "approved text": {"approved_text": named}}
+                "cutaways[0].path": {"cutaways": [{"path": named, "in": 0, "out": 0.4, "frame": 0}]},
+                "overlays[0].path": {"overlays": [{"path": named, "frame": 0, "frames": 5}]},
+                "sfx[0].path": {"sfx": [{"path": named, "frame": 0}]},
+                "music.source": {"music": {"path": "/nowhere/ducked.wav", "source": named}},
+                "reel.beats": {"reel": {"beats": named}},
+                "clips[0].spans[0].layer.path": {"clips": [{"name": "c", "spans": [
+                    {"in": 1.0, "out": 2.0, "layer": {"path": named}}]}]},
+                "words": {"words": named},
+                "approved_text": {"approved_text": named}}
             for what, extra in fields.items():
                 with self.subTest(what):
                     with open(named, "wb") as f:
@@ -692,7 +695,7 @@ class TestCutaways(unittest.TestCase):
                     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                         code = ic.main([mpath, "--format", "edl", "--out", named])
                     self.assertEqual(code, 2)
-                    self.assertIn(f"is the {what}", err.getvalue())
+                    self.assertIn(f"is the manifest's {what};", err.getvalue())
                     with open(named, "rb") as f:
                         self.assertEqual(f.read(), b"camera original")
             with open(mpath, "w", encoding="utf-8") as f:  # not a path: ignored, not a crash
@@ -870,12 +873,13 @@ class TestCommandLine(unittest.TestCase):
             json.dump(manifest([{"in": 1.0, "out": 2.0}], fps=25, source=src), f)
         with open(mpath, "rb") as f:
             mbytes = f.read()
-        for out, label in ((src, "source"), (os.path.join(self.dir, "linked.mov"), "source"),
+        for out, label in ((src, "manifest's source_path"),
+                           (os.path.join(self.dir, "linked.mov"), "manifest's source_path"),
                            (mpath, "manifest")):
             with self.subTest(out=os.path.basename(out)):
                 code, _, err = self.main(mpath, "--format", "edl", "--out", out)
                 self.assertEqual(code, 2)
-                self.assertIn(f"is the {label}", err)
+                self.assertIn(f"is the {label};", err)
         with open(src, "rb") as f:
             self.assertEqual(f.read(), b"camera original")
         with open(mpath, "rb") as f:

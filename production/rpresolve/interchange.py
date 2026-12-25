@@ -752,6 +752,18 @@ def summary(rep):
              if rep["transitions"] or rep["scaled"] or rep["layers"] or rep["music"] else ""))
 
 
+def _strings(value, key=""):
+    """(key, text) for every string in a parsed manifest."""
+    if isinstance(value, str):
+        yield key, value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(v, f"{key}.{k}" if key else k)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _strings(v, f"{key}[{i}]")
+
+
 def add_arguments(p):
     p.add_argument("manifest", help="a cut manifest (see rpresolve/cutlist.py)")
     p.add_argument("--format", required=True, choices=FORMATS)
@@ -769,19 +781,11 @@ def run(args):
         if problem:
             raise paths.OutputRefused(problem)
         manifest = cutlist.load_manifest(args.manifest, allow_no_speech=True)
-        named = ([("manifest", args.manifest)]  # every file the manifest names
-                 + [(what, s.get(key)) for s in cutlist.sources(manifest) for key, what in
-                    (("path", "source"), ("words", "words file"), ("approved_text", "approved text"))]
-                 + [(what, x.get("path")) for key, what in
-                    (("cutaways", "cutaway file"), ("overlays", "overlay file"), ("sfx", "sfx file"))
-                    for x in manifest.get(key) or [] if isinstance(x, dict)]
-                 + [("music file", (manifest.get("music") or {}).get("path"))]
-                 + [("layer file", (s.get("layer") or {}).get("path"))
-                    for c in manifest["clips"] for s in c["spans"]])
-        for label, p in named:
-            if isinstance(p, str) and p and (os.path.realpath(args.out) == os.path.realpath(p) or (
-                    os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p))):
-                raise paths.OutputRefused(f"--out {args.out} is the {label}; write the "
+        for key, p in [("", args.manifest), *_strings(manifest)]:  # any key may name a file
+            if p and ((os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p))
+                      or (os.path.isabs(p) and os.path.realpath(args.out) == os.path.realpath(p))):
+                what = f"the manifest's {key}" if key else "the manifest"
+                raise paths.OutputRefused(f"--out {args.out} is {what}; write the "
                                           f"{args.format} elsewhere")
         text, rep = build(manifest, args.format, clip=args.clip, fps=args.fps,
                           media_root=args.media_root, title=args.title)
