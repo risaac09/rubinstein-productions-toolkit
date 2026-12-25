@@ -94,7 +94,7 @@ FAILS = []
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
              "item_effect_set", "export_frame",
-             "export_thumbnails", "apply_effect",
+             "export_thumbnails", "export_lut", "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -385,6 +385,19 @@ def main():
         check(not c.tool("media_pool", **P, depth=1)[0], "media_pool")
         check(not c.tool("render_queue_status", **P)[0], "render_queue_status")
 
+        # ValidateDCTL on a source that should pass and one that should not.
+        for name, source, valid in (
+                ("good", "__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, "
+                 "int p_Y, float p_R, float p_G, float p_B) { return make_float3(p_R, p_G, "
+                 "p_B); }\n", True),
+                ("bad", "__DEVICE__ float3 transform(int p_Width) { return nothing\n", False)):
+            dctl = os.path.join(tmp, f"{name}.dctl")
+            with open(dctl, "w", encoding="utf-8") as f:
+                f.write(source)
+            err, r = c.tool("validate_dctl", path=dctl)
+            check(not err and r.get("valid") is valid,
+                  f"validate_dctl calls the {name} source {'valid' if valid else 'not valid'}")
+
         print("Refusals")
         if plain:
             err, r = c.tool("apply_grade", **P, timeline=plain, lut={"path": a.lut}, overwrite=True)
@@ -540,6 +553,14 @@ def main():
                   and 0 < max(r["width"] or 0, r["height"] or 0) <= 960,
                   f"export_thumbnails wrote a grid from a {kind}, within the size asked "
                   f"({(r or {}).get('error')})")
+        # Item 1's grade as each kind of LUT, into the temp folder; the tool reads a .cube back.
+        for kind, name in (("cube17", "17.cube"), ("cube33", "33.cube"), ("cube65", "65.cube"),
+                           ("panasonic_vlut", "panasonic.vlt")):
+            lut_path = os.path.join(tmp, name)
+            err, r = c.both("export_lut", **P, timeline=dup_name, item=1, kind=kind,
+                            path=lut_path)
+            check(not err and r.get("exit_status") == 0 and os.path.exists(lut_path),
+                  f"export_lut wrote item 1's grade as {kind} ({(r or {}).get('error')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         if "stabilize" in todo:

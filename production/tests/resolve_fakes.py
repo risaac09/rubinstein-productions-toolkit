@@ -286,6 +286,15 @@ class Item(Thumbnails, Fake):
 
     def GetAutoColorEnabled(self): return self.auto_color
 
+    def ExportLUT(self, export_type, path):  # the stub's; what Resolve writes is not seen live
+        _log(self, "ExportLUT", self.uid, export_type, path)
+        n = {Resolve.EXPORT_LUT_17PTCUBE: 17, Resolve.EXPORT_LUT_33PTCUBE: 33,
+             Resolve.EXPORT_LUT_65PTCUBE: 65}.get(export_type)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'TITLE "fake"\nLUT_3D_SIZE {n}\n\n' + "0.5 0.25 -0.01\n" * n ** 3
+                    if n else "panasonic vlt\n")
+        return True
+
     def ApplyAutoColor(self):
         _log(self, "ApplyAutoColor", self.uid)
         self.auto_color = True
@@ -883,6 +892,11 @@ class Resolve(Fake):
     AUDIO_SYNC_TIMECODE = 21.0
     AUDIO_SYNC_CHANNEL_AUTOMATIC = -1
     AUDIO_SYNC_CHANNEL_MIX = -2
+    # ExportLUT's types, named in the 21.2 stub; the values are stand-ins.
+    EXPORT_LUT_17PTCUBE = 0.0
+    EXPORT_LUT_33PTCUBE = 1.0
+    EXPORT_LUT_65PTCUBE = 2.0
+    EXPORT_LUT_PANASONICVLUT = 3.0
 
     def __init__(self, project, page="edit"):
         self.pm, self.page = ProjectManager(project), page
@@ -900,6 +914,10 @@ class Resolve(Fake):
 
     def GetEffectsList(self, media_type=None):
         return [dict(e) for e in self.effects_list.get(media_type or "video", [])]
+
+    def ValidateDCTL(self, source):  # the stub's: None for a good source, else the error
+        _log(self, "ValidateDCTL", source)
+        return None if "__DEVICE__" in source else "error: no transform function"
 
     def GetProductName(self): return "DaVinci Resolve Studio"
     def GetVersionString(self): return "21.0.4.5"

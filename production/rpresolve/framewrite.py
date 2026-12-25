@@ -1,6 +1,6 @@
 """
-framewrite: the work behind the MCP tools export_frame and export_thumbnails, which write
-pictures out of the open project. Timeline.ExportFrame (new in Resolve 21.2) writes one frame
+framewrite: the work behind the MCP tools export_frame, export_thumbnails and export_lut,
+which write pictures, and one item's grade as a LUT, out of the open project. Timeline.ExportFrame (new in Resolve 21.2) writes one frame
 of a timeline, or a region of it, to an image file. Without `compare` nothing in the project
 changes; the current timeline, page and the timeline's own playhead are read before and put
 back after.
@@ -19,6 +19,10 @@ clip as one labelled grid with ExportThumbnails (21.2, on all three classes). It
 nothing in the project and keeps the rules of a plain export_frame. ExportThumbnails is not
 run live.
 
+export_lut writes the grade of one timeline item as a LUT file with TimelineItem.ExportLUT,
+under the same output rules, and counts the points of a .cube it wrote. ExportLUT is not run
+live.
+
 Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
 src/server.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5 (timeline_frame,
 _playhead_frame_export): a still capture is a read of the picture, not an edit, so the
@@ -29,6 +33,7 @@ frame offset and a region of interest and does not need the playhead moved.
 """
 
 import filecmp
+import math
 import os
 
 from rpresolve import api, effects, gradewrite, paths, snapshot
@@ -41,6 +46,13 @@ MAX_THUMBNAILS = 100  # frames in one export_thumbnails sheet
 # The long edge of a whole sheet when none is given: the stub's own default is no scaling,
 # which for a grid of UHD cells is a picture of hundreds of megapixels.
 SHEET_DIMENSION = 4096
+# export_lut: kind -> (the resolve.* constant, the file's extension, points per side of a cube)
+LUT_KINDS = {"cube17": ("EXPORT_LUT_17PTCUBE", ".cube", 17),
+             "cube33": ("EXPORT_LUT_33PTCUBE", ".cube", 33),
+             "cube65": ("EXPORT_LUT_65PTCUBE", ".cube", 65),
+             "panasonic_vlut": ("EXPORT_LUT_PANASONICVLUT", ".vlt", None)}
+LUT_NOTE = ("a LUT maps one colour to one colour, so windows, tracking, blur, glow, grain, noise "
+            "reduction and every other spatial or temporal part of the grade are not in it")
 
 
 def _new_files(path, formats, files, what):
@@ -386,4 +398,106 @@ def export_thumbnails(resolve, project_name, path, frames, timeline=None, item=N
         out["error"] = f"the sheet has {grid} cell(s) for {len(frames)} frames"
     out["exit_status"] = 1 if out.get("error") else 0
     _playhead_back(tl, playhead, out)
+    return out
+
+
+def _read_cube(path, points):
+    """({points, rows} as the .cube at `path` holds them, why it is not a whole cube of
+    `points` per side or None). A 1D shaper ahead of the cube counts its own rows."""
+    size, shaper, rows = None, 0, 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for parts in map(str.split, f):
+                if parts[:1] == ["LUT_3D_SIZE"]:
+                    size = int(parts[1])
+                elif parts[:1] == ["LUT_1D_SIZE"]:
+                    shaper = int(parts[1])
+                elif parts and parts[0][0] in "+-.0123456789":
+                    if len(parts) != 3 or not all(math.isfinite(float(x)) for x in parts):
+                        raise ValueError(" ".join(parts)[:60])
+                    rows += 1
+    except (ValueError, IndexError) as e:
+        return {"points": size, "rows": rows}, f"it does not read as a .cube ({e})"
+    if size != points:
+        return {"points": size, "rows": rows}, f"its LUT_3D_SIZE is {size}, not {points}"
+    if rows != points ** 3 + shaper:
+        return {"points": size, "rows": rows}, (f"it holds {rows} rows of values, not "
+                                                f"{points ** 3 + shaper}")
+    return {"points": size, "rows": rows}, None
+
+
+def export_lut(resolve, project_name, timeline, item, path, track=1, kind="cube33",
+               dry_run=False, project_id=None, expect_sha=None):
+    """Write the grade of `item` (raw position on `track`) as a LUT of `kind` (LUT_KINDS) to
+    `path`, a file that does not exist yet with the kind's extension, under the output rules
+    of export_frame. The timeline is made current for the call and the UI put back. The grade
+    is part of the plan. Nothing in the project changes.
+
+    The file on disk decides `written`: a .cube must state the size asked for and hold every
+    row (`cube` gives both), and one that does not is removed. The inside of a Panasonic VLUT
+    is not checked, so there ExportLUT must answer True as well. Its answer is `returned`.
+    Refused: an item with no node graph, a build without the constant or the call."""
+    if kind not in LUT_KINDS:
+        raise Refused(f"kind must be one of {', '.join(LUT_KINDS)}")
+    constant, extension, points = LUT_KINDS[kind]
+    pm, project, pin, tl, all_items = gradewrite._open(
+        resolve, project_name, project_id, timeline, track, [item], "the LUT")
+    it = all_items[item - 1]
+    grade_now = gradewrite._sig(it)
+    if not grade_now:
+        raise Refused(f"item {item}: it has no node graph")
+    export_type = getattr(resolve, constant, None)
+    if export_type is None or getattr(it, "ExportLUT", None) is None:
+        raise Refused(f"this build has no TimelineItem.ExportLUT with resolve.{constant}")
+    path = os.path.expanduser(path)
+    _new_files(path, (extension,), [path], "a LUT")
+    sha = plan_sha("export_lut", pin.unique_id, tl.GetUniqueId(), track, item,
+                   it.GetUniqueId(), it.GetName(), grade_now, kind, path)
+    out = {"project": {"name": pin.name, "id": pin.unique_id},
+           "timeline": {"name": tl.GetName(), "unique_id": tl.GetUniqueId(), "track": track,
+                        "other_tracks": api.other_video_tracks(tl, track)},
+           "item": {"index": item, "name": it.GetName()}, "kind": kind, "path": path,
+           "written": False, "returned": None, "cube": None, "note": LUT_NOTE,
+           "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the item's grade is part of it); "
+                      "run the dry run again")
+    folder, stem = os.path.dirname(path), os.path.basename(path)[:-len(extension)]
+    before = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    snap = api.UISnapshot(resolve, project)
+    with snap, api.timeline_current(resolve, project, tl):
+        again = (tl.GetItemListInTrack("video", track) or [])[item - 1:item]
+        if not again or (again[0].GetUniqueId(), gradewrite._sig(again[0])) != \
+                (it.GetUniqueId(), grade_now):
+            raise Refused(f"item {item} of '{tl.GetName()}' or its grade reads differently with "
+                          "the timeline current, so nothing was exported; make it current and "
+                          "run the dry run again")
+        pin.check(pm)
+        try:
+            out["returned"] = again[0].ExportLUT(export_type, path)
+        except Exception as e:
+            out["returned"] = f"{type(e).__name__}: {e}"
+    out["ui_restore_problems"] = snap.problems
+    error = None
+    if not os.path.isfile(path):
+        error = "ExportLUT wrote no file there"
+        strays = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else [])
+                        if f.startswith(stem) and f not in before)
+        if strays:  # an extension of Resolve's own, for one
+            error += f"; new beside it: {', '.join(strays)}"
+    else:
+        if points:
+            out["cube"], bad = _read_cube(path, points)
+        else:
+            bad = (None if os.path.getsize(path) and out["returned"] is True else
+                   "it is empty, or ExportLUT did not answer True and its inside is not checked")
+        if bad:
+            os.remove(path)  # this run's own: the path was free before the call
+            error = f"the file was not a whole {kind} and was not kept: {bad}"
+    out["written"] = not error
+    if error:
+        out["error"] = error
+    out["exit_status"] = 1 if error or snap.problems else 0
     return out

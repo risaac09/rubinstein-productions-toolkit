@@ -265,6 +265,14 @@ One timeline's items per track: timeline and source frames, media file, input co
 
 The effects on the items of one track of a timeline (`track_type` video or audio, `track`, default 1), per category (`fusion`, `ofx`, `audio`): each effect's `id`, `name`, `enabled` and 1-based `index` within its category, from `TimelineItem.GetEffects` with `Effect.GetInfo`, `GetIsEnabled` and `GetIndex` (Resolve 21.2). `category` limits the read to one category. With `catalog` true it lists what Resolve offers for that `track_type` (`Resolve.GetEffectsList`) as `category`, `id` and `name`, filtered by `name_contains` (a substring of the name, any case) and `category`; no timeline is needed then. A category is null where `GetEffects` answered no list: it was not read, and the item may carry effects; an empty list means the item has none, and the summary counts the lists not read. Both lists are paged with `offset` and `limit`. `index` in an item row is the raw track position, as in `timeline_items`. Reads a timeline without making it current and changes nothing. It is in the full profile only. On Resolve Studio 21.2.2 on 2026-12-25 `GetEffects` listed added effects and effects applied by hand, and ids are paths such as `Resolve FX/Resolve FX Color/Dehaze`, so `name_contains`, which looks at the name, does not find an id's prefix. Whether it lists the effects of an item on a timeline that is not current is not run live (T69).
 
+### `validate_dctl`
+
+Sends the source text of one `.dctl` file to `Resolve.ValidateDCTL`, which by the 21.2 stub takes the text, not a path, and returns None for a good source or an error string. The result is `valid` with `error` (Resolve's text, or null). `path` is absolute and ends in `.dctl`; a file over 1,000,000 bytes, an empty one, one that is not UTF-8 text and an encrypted `.dctle` are refused before Resolve is asked.
+
+None is also what a missing call, a failed call and a lost Resolve can look like, so None alone is not taken as valid. The tool fails when the build lacks `ValidateDCTL`, when the call raises, and when it answers anything but None or an error text. After a None it sends a second text that is no DCTL: only when that one gets an error back is the file `valid`. The tool changes nothing and needs no open project. It is in the full profile only.
+
+Not run live: what `ValidateDCTL` answers for a good and a bad source, whether it reports an error for the second text (if it does not, the tool says the answer proves nothing), and whether an `#include` is found, since only the text is sent. A DCTL that validates can still look wrong; check it on a frame. The live harness has a case for a good and a bad source.
+
 ### `measure`
 
 Luma (p1, p5, p50, p95, p99), clipping, legal range, highlight tail slope, shadow classes (readable, sculpted, lost), skin tone and per-face lighting ratio in stops in faces found by macOS Vision, and camera match for a video file, with the transfer named. The CLI's `--delivery` adds the master-against-encode readable-shadow row.
@@ -460,6 +468,18 @@ Several frames of one source as one labelled grid image, with `ExportThumbnails`
 Nothing in the project changes, so there is no snapshot; the current timeline, page and the timeline's playhead are put back and checked, and the run is journalled. The file on disk decides `written`. The call's own answer is `returned`. The run fails when there is no file, when the call reports an error although a file is there, or when the sheet has fewer cells than frames. `width`, `height`, `columns`, `rows` and the cell size are what Resolve answers. It is in the full profile only.
 
 Not run live: all of it. That includes whether each of the three calls works on a timeline that is not current (`ExportFrame` does, and the tool switches nothing), whether an item's or a timeline's cells show the grade as `ExportFrame` does, whether `.tif` is taken, how a retimed item counts its frames, and whether a node switched off a moment before shows in the cells. The live harness has a case for each of the three sources.
+
+### `export_lut`
+
+The grade of one timeline item (`item`, its raw position on `track`, default 1) as a LUT file, with `TimelineItem.ExportLUT`. `kind` is `cube17`, `cube33` (the default) or `cube65` for a `.cube` of that many points a side, or `panasonic_vlut` for a `.vlt`. `path` follows `export_frame`: absolute, with the kind's extension, not there yet, outside any git tree and iCloud.
+
+A LUT maps one colour to one colour. Windows, tracking, blur, glow, grain, noise reduction and every other spatial or temporal part of the grade are not in it, so a shot that leans on them looks different under the LUT. The result carries that line as `note`.
+
+Nothing in the project changes, so there is no snapshot. The real run makes the timeline current for the call, since `AddEffect` was measured to need that (T69) and `ExportLUT` is unmeasured, and puts the UI back. The item's grade (graph, version, group, each node's CDL) is part of the plan: a change to it makes the `plan_sha` stale, and nothing is exported when the grade reads differently once the timeline is current.
+
+The file on disk decides `written`. A `.cube` is read back: its `LUT_3D_SIZE` must be the size asked for and it must hold every row of three finite numbers (plus the rows of a 1D shaper when it has one). `cube` gives the points and rows found. A file that fails this is removed, since the run made it, and the run fails. When there is no file at `path`, any new file beside it with the same stem is named, in case Resolve adds an extension of its own. The inside of a `.vlt` is not checked, so there the call must answer True as well. The call's own answer is `returned`. Refused: an item with no node graph, a build without the call or the constant. It is in the full profile only.
+
+Not run live: all of it. That includes what `ExportLUT` answers, whether it needs the timeline current or a page open, whether it takes `.cube` and `.vlt` paths as given, whether a colour group's graphs or the project's colour management are in the LUT, and what it does with a node a LUT cannot hold. Compare the LUT with a frame of the graded shot before handing it on. The live harness has a case for each kind.
 
 ### `save_powergrade`
 

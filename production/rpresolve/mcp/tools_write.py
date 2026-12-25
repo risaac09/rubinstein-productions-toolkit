@@ -798,6 +798,31 @@ def export_thumbnails(args, ctx):
         return _go("export_thumbnails", args, run, ctx)
 
 
+def export_lut(args, ctx):
+    _require_sha(args)
+    path = _abs(args["path"], "path")
+
+    def run():
+        r = framewrite.export_lut(ctx.session.get(), args["project"], args["timeline"],
+                                  args["item"], path, track=args["track"], kind=args["kind"],
+                                  dry_run=args["dry_run"], project_id=args.get("project_id"),
+                                  expect_sha=args.get("plan_sha"))
+        what = (f"the grade of #{r['item']['index']} {r['item']['name']} on "
+                f"'{r['timeline']['name']}' as {r['kind']}")
+        if r["dry_run"]:
+            r["summary"] = f"would export {what} to {r['path']}; {r['note']}" + _how(r)
+        elif r["written"]:
+            held = (f"{r['cube']['points']} points a side, {r['cube']['rows']} rows, checked"
+                    if r["cube"] else "its inside is not checked")
+            r["summary"] = f"exported {what} to {r['path']} ({held}); {r['note']}" + _ui(r)
+        else:
+            r["summary"] = f"FAILED to export {what}: {r['error']}" + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("export_lut", args, run, ctx)
+
+
 def save_powergrade(args, ctx):
     _require_sha(args)
     out_dir = _abs(args["out_dir"], "out_dir")
@@ -2419,6 +2444,32 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "frames", "path"], "additionalProperties": False},
         export_thumbnails, title="Export a grid of frames", annotations=WRITE))
+    registry.add(Tool(
+        "export_lut",
+        "Write the grade of one timeline item as a LUT file with TimelineItem.ExportLUT: a "
+        "17, 33 or 65 point .cube, or a Panasonic VLUT (.vlt). A LUT carries only what a LUT "
+        "can hold, one colour in and one colour out: no windows, no tracking, no blur, glow, "
+        "grain or other spatial or temporal effect of the grade. The path is absolute, ends "
+        "in the kind's extension, must not exist, and is refused inside a git tree or "
+        "iCloud. Nothing in the project changes; the real run makes the timeline current and "
+        "puts the UI back. A .cube is read back from disk: it must state the size asked for "
+        "and hold every row, or it is removed and the run fails. The inside of a .vlt is not "
+        "checked. The item's grade is part of the plan, so a change to it makes the plan "
+        "stale. Refused: an item with no node graph. Not run live yet. Dry run first; the "
+        "real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "track": track_field,
+            "item": {"type": "integer", "minimum": 1,
+                     "description": "The item's raw track position (timeline_items)."},
+            "kind": {"type": "string", "enum": list(framewrite.LUT_KINDS),
+                     "default": "cube33"},
+            "path": {"type": "string", "minLength": 1},
+            **DRY_RUN},
+         "required": ["project", "timeline", "item", "path"], "additionalProperties": False},
+        export_lut, title="Export an item's grade as a LUT", annotations=WRITE))
     registry.add(Tool(
         "save_powergrade",
         "Save the grade of one video item as a PowerGrade: make the timeline current, open "

@@ -15,6 +15,7 @@ import sys
 from .. import api, audiostate, effects, grade, render, workflows
 from . import __version__, journal
 from .registry import READ, Tool
+from .tools_offline import _abs
 
 TOOLKIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 STATUS_LOCK_WAIT = 5.0
@@ -552,6 +553,64 @@ def audio_state(args, ctx):
     return result
 
 
+# ---------------------------------------------------------------------------
+# validate_dctl
+# ---------------------------------------------------------------------------
+
+DCTL_MAX_BYTES = 1000000
+NOT_A_DCTL = "this is not a dctl"  # the control text: a working ValidateDCTL reports an error
+
+
+def _dctl_error(resolve, source):
+    """Resolve.ValidateDCTL's answer: its error text, or None. Raises ResolveAPIError when
+    the build lacks the call, it raised, or it answered something the stub does not name, so
+    that None is only ever an answer (api._safe_call gives None for all of these)."""
+    check = getattr(resolve, "ValidateDCTL", None)
+    if check is None:
+        raise api.ResolveAPIError("this Resolve has no ValidateDCTL (new in 21.2); the DCTL "
+                                  "was NOT checked")
+    try:
+        got = check(source)
+    except Exception as e:
+        raise api.ResolveAPIError(f"ValidateDCTL failed ({type(e).__name__}: {e}); the DCTL "
+                                  "was NOT checked")
+    if got is not None and not (isinstance(got, str) and got.strip()):
+        raise api.ResolveAPIError(f"ValidateDCTL answered {got!r}, which is neither an error "
+                                  "text nor None; whether the DCTL is valid is unknown")
+    return got
+
+
+def validate_dctl(args, ctx):
+    path = _abs(args["path"], "path")
+    if not path.lower().endswith(".dctl"):
+        raise ValueError("path must be a .dctl file (an encrypted .dctle holds no source text).")
+    if not os.path.isfile(path):
+        raise ValueError(f"path {path} is not a file.")
+    with open(path, "rb") as f:
+        raw = f.read(DCTL_MAX_BYTES + 1)
+    if len(raw) > DCTL_MAX_BYTES:
+        raise ValueError(f"{path} is over {DCTL_MAX_BYTES} bytes; not read as a DCTL.")
+    try:
+        source = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path} is not UTF-8 text ({e}).") from None
+    if not source.strip():
+        raise ValueError(f"{path} is empty.")
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        resolve = ctx.session.get()
+        error = _dctl_error(resolve, source)
+        # None is also what a lost Resolve gives to every call, so None counts as valid only
+        # while the same call still reports an error for a text that is no DCTL.
+        if error is None and _dctl_error(resolve, NOT_A_DCTL) is None:
+            raise api.ResolveAPIError("ValidateDCTL reports no error for a text that is not a "
+                                      "DCTL either, so its answer proves nothing; whether the "
+                                      "DCTL is valid is unknown")
+    return {"path": path, "bytes": len(raw), "valid": error is None, "error": error,
+            "summary": (f"{os.path.basename(path)}: " +
+                        ("valid, ValidateDCTL reports no error" if error is None else
+                         f"NOT VALID: {error}"))}
+
+
 def register(registry):
     registry.add(Tool(
         "resolve_status",
@@ -669,3 +728,20 @@ def register(registry):
             "loudness_settings": {"type": "object"}, "unreadable": {"type": "array"},
             "notes": {"type": "array"}},
             "required": ["summary", "project", "timeline", "tracks", "unreadable"]}))
+    registry.add(Tool(
+        "validate_dctl",
+        "Check the source text of one .dctl file with Resolve.ValidateDCTL (Resolve 21.2): "
+        "valid true, or false with Resolve's error text. Fails, and never says valid, when "
+        "the call is missing, fails, or reports no error for a text that is no DCTL. Only the "
+        "text is sent, so an #include may not be found. Read-only; needs Resolve running and "
+        "no project. Not run live yet.",
+        {"type": "object", "properties": {
+            "path": {"type": "string", "minLength": 1,
+                     "description": f"Absolute .dctl path, up to {DCTL_MAX_BYTES} bytes."}},
+         "required": ["path"], "additionalProperties": False},
+        validate_dctl, title="Validate a DCTL", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "path": {"type": "string"},
+            "bytes": {"type": "integer"}, "valid": {"type": "boolean"},
+            "error": {"type": ["string", "null"]}},
+            "required": ["summary", "path", "valid", "error"]}))

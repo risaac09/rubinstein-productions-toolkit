@@ -59,17 +59,17 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 73 tools: 7 reads, 29 offline tools
+tool must name that project. There are 75 tools: 8 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 37
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 38
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
 `tools/list` exposes 25 core tools (6 live Resolve reads including
-`audio_state`, with `item_effects` in the full profile only, 5 high-frequency offline preflight tools `detect`,
+`audio_state`, with `item_effects` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 70
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 72
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -83,6 +83,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `media_pool` | read | The folder tree (capped at 300 folders) and one folder's clips with their properties. |
 | `render_queue_status` | read | Every render job with its status, whether a render is running, and the Deliver page's format and codec. |
 | `audio_state` | read | One timeline's audio state from Resolve (`rpresolve.audiostate`): audio tracks, items, `Audio*` properties, Voice Isolation, source audio mapping, Deliver format/codec, queued jobs' audio fields, loudness-meter settings, and what the API cannot read. |
+| `validate_dctl` | read | Whether the source text of one `.dctl` file (absolute `path`, up to 1,000,000 bytes) passes `Resolve.ValidateDCTL` (Resolve 21.2), with Resolve's error text when it does not. A missing or failed call is an error, never `valid`. Needs Resolve running, no project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#validate_dctl). |
 | `detect` | offline | Camera and picture profile per media file, with the proposed Input Color Space and Data Level. |
 | `survey` | offline | The read-only survey of every project from Resolve's databases on disk (needs Python 3.14). |
 | `measure` | offline | Luma (p1, p5, p50, p95, p99), clipping, legal range, highlight tail slope, shadow classes (readable, sculpted, lost), skin tone and per-face lighting ratio in stops in faces found by macOS Vision, and camera match for a video file, with the transfer named. More: [tool notes](resolve-traps.md#measure). |
@@ -143,6 +144,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `item_effect_set` | write, changes an item | One `action` on named items of one video track, each read back through `TimelineItem.GetEffects`: `add` (`category` and `effect_id`, an id `Resolve.GetEffectsList` lists), `enable` or `disable` (by `effect_id`, or by `category` and 1-based `index`) or `move` (to `to_index`). An added effect has its default settings; its settings are a screen step, and there is no remove. Separate from `apply_effect`. Makes the timeline current for the write and puts the UI back. Full profile only; `enable`, `disable` and `move` are not run live yet (T69). More: [tool notes](resolve-traps.md#item_effect_set). |
 | `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. With `compare` it writes an off and on pair in one call: the frame as it is, then with named colour nodes or one item effect switched off, then each switched back on. More: [tool notes](resolve-traps.md#export_frame). |
 | `export_thumbnails` | write | Up to 100 frames of one source as one labelled grid image with `ExportThumbnails` (Resolve 21.2): a `timeline`, one `item` of it (raw position on `track`), or `clip`, a media pool clip whose cells are source frames with no timeline grade claimed. `frames` are 0-based offsets from the source's start, `labels` replace the offsets drawn over the cells, and `max_dimension` caps the whole sheet. Reports width, height, columns and rows. Changes nothing in the project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#export_thumbnails). |
+| `export_lut` | write | The grade of one timeline item (`item`, raw position on `track`) as a LUT file with `TimelineItem.ExportLUT`: `kind` is `cube17`, `cube33` (default), `cube65` or `panasonic_vlut`. A LUT holds no window and no spatial effect. A `.cube` is read back from disk and kept only when it states the size asked for and holds every row. Changes nothing in the project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#export_lut). |
 | `save_powergrade` | write | The grade of one video item saved as a PowerGrade. More: [tool notes](resolve-traps.md#save_powergrade). |
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
 | `smart_reframe` | write, changes an item | Run Resolve 21.1+ `TimelineItem.SmartReframe()` on video items of a track (with `GetSmartReframeStatus` polling); warns and snapshots first on a non-` [auto]` timeline. |
