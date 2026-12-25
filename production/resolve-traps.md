@@ -280,7 +280,7 @@ How far the jobs are that Resolve runs on after a scripting call has returned, o
 
 The answer names no clip and no timeline, so it cannot be tied to one call, and a `Complete` may belong to an earlier job. Look at the result itself (the subtitle track, the cuts, the clip's transcription) before relying on it. Jobs in the render queue are in `render_queue_status`. Changes nothing, switches no page and waits for nothing. It is in the full profile only.
 
-Not run live: `transcription`, `scene_cuts` and `slate`, and how long any `Complete` stays before the next job. The live harness reads all six.
+Not run live as a tool. `create_captions` and `quick_export_review` have read the `subtitles` and `quick_export` answers on a live Resolve; the other four calls are taken from the stub, and how long a `Complete` stays before the next job is not known. The live harness reads all six.
 
 ### `list_still_albums`
 
@@ -415,6 +415,27 @@ Link each BRAW clip to its ProRes LT proxy in `~/Movies/RPProxies/<project>` and
 ### `relink`
 
 Point the open project's offline clips (File Path missing on disk) at files under `search_roots` that verify as the same take: start timecode, frame count (one frame of slack), resolution and frame rate must all be known and agree. Never on a name alone; a clip with no timecode, a still and an audio-only clip are UNVERIFIABLE and left alone; two verified files of different sizes are AMBIGUOUS and left alone; identical copies resolve to the earliest search root. An online clip is left alone unless `online` is true; then one with another file that verifies as the same take (its own file never counts) is planned too, with a WARNING. A real run exports a `.drp` snapshot first. Uses `MediaPool.RelinkClips` (the folder only), which should leave the clip's identity, timeline items, grade and tags alone (not yet confirmed on a live project: try a scratch project first); each clip is read back, and a property that reads differently afterwards is reported, never set back. `max_items` relinks a sample; dry run again before the rest.
+
+### `clip_transcription`
+
+Resolve's own transcription of one media pool clip (`clip`, a unique id or an exact name), in two steps with a wait between them.
+
+**`transcribe` starts it.** `MediaPoolItem.TranscribeAudio` runs on after the call returns, so the tool never says the clip is transcribed. It reads the job (`Project.GetTranscribeAudioStatus`) and the clip for a few seconds and reports `outcome`: `running`; `present` when no job is active and the clip has a transcription it did not have; `unconfirmed` (needs review) when Resolve answered True and neither shows; `not started`. The call's own answer is `returned`. Follow it with `job_status` and `kinds` `["transcription"]`. `speaker_detection` turns the detection on or off for this call; without it the project's setting holds, and the plan shows that setting with the project's transcription language. A clip that has a transcription is refused unless `overwrite` is true, since corrections a person made go with it. Refused too: a clip with no file (a timeline, a compound clip), a running transcription, and a job or transcription that cannot be read. The project is exported as a `.drp` first. What the job changes later is not compared, because it runs after the call has ended.
+
+**`export` writes the screened copy** to `path`, a new `.json` outside every git tree and iCloud, mode 0600. It is the Whisper shape `cutlist.load_words`, `wordsnap` and `pacing` read, with a `transcribe` block that names the clip's rate and start timecode. The rules:
+
+- No text of the transcript is in a result, an error, the journal or the log, and there is no unscreened file. The result has `ranges` (start, end, kind, withheld, speaker, segments; paged), `counts`, `withheld_segments`, `withheld_seconds` and `speakers`.
+- The screen is `vertcut`'s (`rpresolve.guard`, `segkind`). A segment taken for singing, music or a hallucination keeps its times and loses its words. Resolve gives none of Whisper's confidence numbers, so the clip's own sound is required: the screen decodes the file with ffmpeg and numpy.
+- Nothing is written when the screen cannot run or would be a guess: the file is offline or cannot be decoded, its sound is more than a second longer or shorter than the clip (a subclip), it has no voice where the transcript has words, sound from another file is linked to the clip, or the audio mapping cannot be read.
+- A detected speaker is a person's name. The file and the result say `Speaker 1`, `Speaker 2`, numbered in the order they first speak, sung parts included.
+- Pauses, which Resolve writes as `(...)`, are left out.
+- The times are timecodes of the clip. They become seconds from the clip's first frame with its `FPS`, `Start TC` and `Drop frame` properties. At 29.97 and 59.94 fps the count needs `Drop frame` to read 0 or 1, else the export is refused; drop frame is counted as SMPTE does. A time outside the clip or out of order refuses the export.
+
+The dry run screens as well, so it shows what would be withheld, and the transcription is part of the plan. The file is read back through the guard and is removed when it differs. `export` changes nothing in the project. The tool is in the full profile only.
+
+The screen's limits are `vertcut`'s ([README](../tools/vertcut/README.md)): singing is not reliably told from speech, and its thresholds were set on Whisper's segments, not Resolve's. ffmpeg listens to one sound stream of the file, the one it picks. `ClearTranscription` is not wrapped.
+
+Not run live: all of it. That includes whether `TranscribeAudio` needs a page open, what `GetTranscription` answers for a clip with none, whether its timecodes start at the clip's `Start TC` (when they do not, the export refuses), whether `end` is the last frame or the one after, how the `Drop frame` property reads, and whether the `.drp` holds a clip's transcription. The live harness transcribes a clip its own ingest made, exports it, and does both again with speaker detection.
 
 ### `clip_keywords`
 

@@ -13,7 +13,8 @@ word times, "words": [{"word", "start", "end"}]. Backends:
                  one; a missing module or uncached model exits 2 and says which.
     whisper.cpp  Other hosts. Shells out to `whisper-cli` on PATH with
                  --model FILE (or RPRESOLVE_WHISPER_CPP_MODEL).
-    resolve      A later backend (Resolve's own transcription). Exits 2.
+    resolve      A later backend (Resolve's own transcription). Exits 2. The MCP
+                 tool clip_transcription exports a pool clip's, screened.
     fake         Reads a JSON file of segments (--source FILE): for tests and
                  for transcripts made elsewhere.
 
@@ -105,7 +106,8 @@ def fake(path, language, source=None, **_):
 
 def resolve(path, language, **_):
     raise TranscribeError("the resolve backend is a later backend: Resolve's own transcription "
-                          "is not wired yet. Use mlx-whisper or whisper.cpp, or feed a "
+                          "is not wired here (the MCP tool clip_transcription "
+                          "exports a pool clip's). Use mlx-whisper or whisper.cpp, or feed a "
                           "transcript with --backend fake --source FILE")
 
 

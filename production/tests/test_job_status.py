@@ -4,7 +4,7 @@ Resolve fakes: each kind's answer comes back as Resolve gave it, a call that is 
 fails or that names no JobStatus is null with a reason and never 'Inactive', and nothing in
 the project is touched.
 
-The status words are the 21.2 stub's; transcription, scene cuts and slate are not run live.
+The status words are the 21.2 stub's; the tool is not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_job_status
 """

@@ -33,7 +33,7 @@ from .. import cli
 from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import camerabins, clipkeywords, retag
+from .. import camerabins, clipkeywords, cliptranscript, retag
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .. import snapshot, traps
@@ -1807,6 +1807,52 @@ def clip_keywords(args, ctx):
         return _go("clip_keywords", args, run, ctx, wid_box)
 
 
+def clip_transcription(args, ctx):
+    _require_sha(args)
+    exporting = args["action"] == "export"
+    given = [k for k in (("speaker_detection", "overwrite") if exporting else ("path",))
+             if args.get(k) not in (None, False)]
+    if given or (exporting and not args.get("path")):
+        raise workflows.Refused("action export takes path, and neither speaker_detection nor "
+                                "overwrite; action transcribe takes those two and no path")
+
+    def run():
+        kw = {"dry_run": args["dry_run"], "project_id": args.get("project_id"),
+              "expect_sha": args.get("plan_sha"), "check_cancel": ctx.check_cancel}
+        if exporting:
+            r = cliptranscript.export(ctx.session.get(), args["project"], args["clip"],
+                                      _abs(args["path"], "path"), **kw)
+            page = _page(r["ranges"], args)
+            r["ranges"] = page.pop("rows")
+            r.update(page)
+            kinds = ", ".join(f"{n} {k}" for k, n in r["counts"].items() if n)
+            told = (f"{kinds} segment(s), {r['withheld_segments']} withheld, "
+                    f"{len(r['speakers'])} speaker(s)")
+            r["summary"] = (
+                f"would write the screened transcript of '{r['clip']['name']}' to {r['path']}: "
+                f"{told}" + _how(r) if r["dry_run"] else
+                f"wrote the screened transcript of '{r['clip']['name']}' to {r['path']}: {told}"
+                if r["written"] else f"NO TRANSCRIPT WRITTEN: {r['error']}")
+            return r
+        r = cliptranscript.transcribe(ctx.session.get(), args["project"], args["clip"],
+                                      speakers=args.get("speaker_detection"),
+                                      overwrite=args["overwrite"], **kw)
+        name = r["clip"]["name"]
+        r["summary"] = (
+            f"would start Resolve's transcription of '{name}'" + _how(r) if r["dry_run"] else {
+                "running": f"started the transcription of '{name}'; it is NOT done: follow it "
+                           "with job_status, then export",
+                "present": f"'{name}' has a new transcription; no transcription job is running",
+                "unconfirmed": f"Resolve answered True for '{name}', but no job and no new "
+                               "transcription shows; look at job_status and the clip",
+                "not started": f"NO TRANSCRIPTION STARTED for '{name}' (Resolve answered "
+                               f"{r['returned']})"}[r["outcome"]] + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("clip_transcription", args, run, ctx)
+
+
 def camera_bins(args, ctx):
     _require_sha(args)
     wid_box = []
@@ -3173,6 +3219,32 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "plan"], "additionalProperties": False},
         clip_keywords, title="Write clip keywords", annotations=WRITE))
+    registry.add(Tool(
+        "clip_transcription",
+        "Resolve's own transcription of one media pool clip. action transcribe starts it "
+        "(MediaPoolItem.TranscribeAudio) and returns while it runs: follow it with job_status. "
+        "action export writes a screened copy to path as Whisper-shaped JSON with times in "
+        "seconds and speakers as Speaker 1, 2: singing, music and hallucinations are withheld "
+        "by listening to the clip's own file, and when that screen cannot run nothing is "
+        "written. The result gives ranges, kinds, speakers and counts, never text. A clip that "
+        "has a transcription needs overwrite. transcribe exports a .drp first. Not run live "
+        "yet. Dry run first.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": ["transcribe", "export"]},
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "The pool clip's unique id or exact name."},
+            "speaker_detection": {"type": "boolean",
+                                  "description": "transcribe: on or off (default: the project's "
+                                                 "setting)."},
+            "overwrite": {"type": "boolean", "default": False,
+                          "description": "transcribe: replace the transcription the clip has."},
+            "path": {"type": "string",
+                     "description": "export: an absolute .json that does not exist, outside git "
+                                    "and iCloud."},
+            **PAGING, "limit": _limit(100, 500), **DRY_RUN},
+         "required": ["project", "action", "clip"], "additionalProperties": False},
+        clip_transcription, title="Clip transcription", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "camera_bins",
         "Sort the clips of one media pool bin (default the root) into a bin per camera, "

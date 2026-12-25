@@ -769,8 +769,7 @@ def register(registry):
         "CompletionPercentage, EstimatedTimeRemaining, Error and the rest when given). status "
         "is null with a reason where it was not read, and a job may be running then. Resolve "
         "names no clip or timeline, and Complete may be an earlier job's. Render queue jobs "
-        "are in render_queue_status. Read-only. Transcription, scene cuts and slate are not "
-        "run live yet.",
+        "are in render_queue_status. Read-only. Not run live yet as a tool.",
         obj({"kinds": {"type": "array", "minItems": 1, "uniqueItems": True,
                        "items": {"type": "string", "enum": list(resolve21.JOB_CALLS)},
                        "description": "Default: every kind."}}),

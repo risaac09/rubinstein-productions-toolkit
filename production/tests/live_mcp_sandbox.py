@@ -9,7 +9,8 @@ hand with Resolve open on the sandbox; CI never runs it.
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
         [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
         [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
-        [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one>] \\
+        [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one and
+                   clip_transcription transcribes one, best a clip with "speech" in its name>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
         [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
         [--fcpxml <an FCPXML file for import_timeline>] \\
@@ -89,6 +90,7 @@ VOLATILE_CLIP_PROPS = {"Usage"}
 RETAG_PROPS = {"Input Color Space", "Data Level"}
 # The PowerGrade album save_powergrade writes to; made on the first run, emptied after each.
 PG_ALBUM = "MCP live harness"
+TRANSCRIBE_WAIT = 180  # seconds the transcription of one short clip may take
 SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grabs
 FAILS = []
 # Write tools every run calls with no material of its own (copy_grade and copy_attributes need
@@ -111,7 +113,7 @@ def cases(a):
     """The write tools a run with these arguments calls for real, decided from the arguments
     alone: what every run calls, and each tool whose material is given or comes from the run's
     own imports (see the module docstring)."""
-    have = {"ingest": a.ingest, "clip_keywords": a.ingest,
+    have = {"ingest": a.ingest, "clip_keywords": a.ingest, "clip_transcription": a.ingest,
             "timeline_from_clips": a.bin or a.ingest, "camera_bins": a.camera_bins or a.ingest,
             "camera_sound": a.silent_timeline or a.bin or a.ingest,
             "sync": a.sync, "retag_input_space": a.retag or a.sync,
@@ -285,6 +287,36 @@ def powergrade_case(c, P, resolve, dup_name, stamp, tmp, v1_items, ui0):
     with api.ResolveLock():
         if resolve.GetCurrentPage() != ui0[0]:
             resolve.OpenPage(ui0[0])
+
+
+def transcription_case(c, P, names, tmp):
+    """Resolve's transcription of a clip this run imported: started, followed with job_status
+    until no job is active, exported, then once more with speaker detection over the first. A
+    clip with no speech has nothing to export, which is only allowed when the kit made no
+    speech clip. Prints states, kinds and counts; the transcript is only in the temp folder."""
+    speech = next((n for n in names if "speech" in n), None)
+    clip = speech or names[0]
+    for n, more in enumerate(({}, {"speaker_detection": True, "overwrite": True})):
+        err, r = c.both("clip_transcription", **P, action="transcribe", clip=clip, **more)
+        if not check(not err and r.get("outcome") in ("running", "present", "unconfirmed"),
+                     f"clip_transcription started on an ingested clip {more} (answered "
+                     f"{r.get('returned')}, outcome {r.get('outcome')}, job {r.get('job')})"):
+            return
+        state, deadline = None, time.monotonic() + TRANSCRIBE_WAIT
+        while time.monotonic() < deadline:
+            err, r = c.tool("job_status", **P, kinds=["transcription"])
+            state = ((r.get("rows") or [{}])[0].get("status") or {}).get("JobStatus")
+            if err or state in (None, "Inactive", "Complete", "Cancelled", "Failed"):
+                break
+            time.sleep(2)
+        check(state in ("Inactive", "Complete"), f"the transcription ended (job {state})")
+        path = os.path.join(tmp, f"transcript-{n}.json")
+        err, r = c.both("clip_transcription", **P, action="export", clip=clip, path=path)
+        check(not err and r.get("written") and os.path.exists(path) and bool(r.get("ranges"))
+              if speech else (not err and r.get("written")) or
+              (err and "no transcription" in r.get("summary", "")),
+              f"clip_transcription exported the screened transcript (counts {r.get('counts')}, "
+              f"speakers {r.get('speakers')}, clock {r.get('clock')})")
 
 
 def stamp_pass(path, passed, skipped):
@@ -702,8 +734,9 @@ def main():
                     f.write(f"clip_id\tkeywords\n{os.path.basename(ingested[0]['path'])}\tmcplive\n")
                 err, r = c.both("clip_keywords", **P, plan=plan)
                 check(not err and r["problems"] == [], "clip_keywords tagged an ingested clip and read it back")
+                transcription_case(c, P, [os.path.basename(x["path"]) for x in ingested], tmp)
             else:
-                print("  skip  clip_keywords and what uses ingest's clips: ingest imported nothing "
+                print("  skip  clip_keywords, clip_transcription and what uses ingest's clips: ingest imported nothing "
                       "(already in the pool? build a fresh kit)")
         own_bin = ingested[0]["bin"] if ingested else None
         ladder = None  # the picture-only timeline timeline_from_clips builds
