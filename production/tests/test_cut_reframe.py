@@ -123,10 +123,107 @@ class TestNotBuilt(Base):
         self.assertEqual(self.cut(self.edited_top(music_gain_db=0), dry_run=True)["not_built"],
                          ["music_gain_db: not built by cut"])
 
-    def test_cutaways_are_named_not_built(self):
-        cuts = [{"path": "/b.mov", "in": 0, "out": 1, "frame": 5}]
-        self.assertEqual(self.cut(self.edited_top(cutaways=cuts), dry_run=True)["not_built"],
-                         ["cutaways: not built by cut"])
+
+
+class TestCutaways(Base):
+    """`cutaways` on V2, picture only, at their frame and from their in point, on the 16:9 and
+    on each version, where they are filled to the frame."""
+
+    def setUp(self):
+        super().setUp()
+        self.broll = os.path.join(self.dir, "broll.mp4")
+        with open(self.broll, "wb") as f:
+            f.write(b"synthetic b-roll")
+        # 16:9 at 50 fps on a 25 fps cut: source frames are counted in the file's own rate
+        self.pool_broll = rf.Clip("broll.mp4", "clip-2", {"File Path": self.broll,
+                                  "Resolution": "1920x1080", "FPS": 50, "Type": "Video + Audio"})
+        self.project.pool.root.clips[0].props["Type"] = "Video + Audio"  # the talking clip has sound
+
+    def pooled(self):
+        self.project.pool.root.clips.append(self.pool_broll)
+
+    def cutaways(self, **kw):
+        path = self.manifest(reframe_={"face_x": 640})
+        with open(path) as f:
+            m = json.load(f)
+        m["cutaways"] = [{"path": self.broll, "in": 1.0, "out": 1.4, "frame": 20}]
+        m.update(kw)
+        with open(path, "w") as f:
+            json.dump(m, f)
+        return path
+
+    def v2(self, name):
+        tl = self.timeline(name)
+        return [(it.GetStart() - tl.GetStartFrame(), it.GetDuration(), it.source, it.GetMediaPoolItem().GetName(),
+                 it.props.get("Scaling")) for it in tl.GetItemListInTrack("video", 2)]
+
+    def test_the_16x9_and_the_9x16_carry_it_and_the_sound_is_untouched(self):
+        self.pooled()
+        path = self.cutaways()
+        dry = self.cut(path, dry_run=True)
+        self.assertEqual(dry["cutaways"], [{"index": 1, "path": self.broll, "in": 1.0, "frame": 20,
+                                            "frames": 10}])
+        self.assertEqual(dry["not_built"], [])
+        r = self.cut(path, expect_sha=dry["plan_sha"])
+        self.assertEqual([x["ok"] for x in r["results"]], [True, True], r["results"])
+        self.assertEqual(self.v2("T_hi [auto]"), [(20, 10, (50, 70), "broll.mp4", None)])
+        self.assertEqual(self.v2("T_hi_9x16 [auto]"), [(20, 10, (50, 70), "broll.mp4", 3)])
+        sound = self.timeline("T_hi [auto]").GetItemListInTrack("audio", 1)
+        self.assertEqual([it.GetName() for it in sound], ["source.mp4", "source.mp4"])
+        self.assertEqual(len(self.items("T_hi [auto]")), 2)
+        self.assertIn("centre-cropped to fill 9x16", " ".join(r["results"][1]["warnings"]))
+
+    def test_another_shape_is_filled_on_the_16x9_too(self):
+        self.pool_broll.props["Resolution"] = "1080x1920"
+        self.pooled()
+        self.cut(self.cutaways(), make_9x16=False)
+        self.assertEqual(self.v2("T_hi [auto]")[0][4], 3)
+
+    def test_the_plan_sha_covers_the_cutaways(self):
+        self.pooled()
+        first = self.cut(self.cutaways(), dry_run=True)["plan_sha"]
+        moved = [{"path": self.broll, "in": 1.0, "out": 1.4, "frame": 30}]
+        with self.assertRaisesRegex(workflows.Refused, "plan changed"):
+            self.cut(self.cutaways(cutaways=moved), expect_sha=first)
+
+    def test_a_file_outside_the_pool_refuses_before_any_timeline(self):
+        path = self.cutaways()
+        with self.assertRaisesRegex(workflows.Refused, "cutaway 1 .*broll.mp4.*Import it first"):
+            self.cut(path)
+        self.assertNotIn("CreateEmptyTimeline", [c[1] for c in rf.CALLS])
+
+    def test_a_missing_or_excluded_file_refuses_at_the_gate(self):
+        listed = os.path.join(self.dir, "exclude.json")
+        with open(listed, "w") as f:
+            json.dump({"takes": ["broll"]}, f)
+        path = self.cutaways()
+        with self.assertRaisesRegex(workflows.Refused, r"cutaway 1 broll\.mp4 \(broll\)"):
+            workflows.cut_gate(path, audio=False, exclude=listed)
+        os.remove(self.broll)
+        with self.assertRaisesRegex(workflows.Refused, "cutaway file\\(s\\) not found"):
+            workflows.cut_gate(path, audio=False)
+
+    def test_a_version_is_made_only_from_a_16x9_that_holds_them(self):
+        self.pooled()
+        self.cut(self.manifest(reframe_={"face_x": 640}), make_9x16=False)  # built without them
+        r = self.cut(self.cutaways())
+        self.assertIn("V2 does not match the manifest's cutaways", r["refused"][0])
+        self.assertEqual(r["exit_status"], 1)
+
+    def test_a_cutaway_dropped_from_the_manifest_is_not_copied_into_a_version(self):
+        self.pooled()
+        two = [{"path": self.broll, "in": 1.0, "out": 1.4, "frame": f} for f in (5, 20)]
+        self.cut(self.cutaways(cutaways=two), make_9x16=False)
+        r = self.cut(self.cutaways())
+        self.assertIn("V2 holds 2 items for 1 cutaway(s)", r["refused"][0])
+
+    def test_a_version_is_added_to_a_16x9_that_holds_them(self):
+        self.pooled()
+        path = self.cutaways()
+        self.cut(path, make_9x16=False)
+        r = self.cut(path)
+        self.assertEqual(r["refused"], [])
+        self.assertEqual(self.v2("T_hi_9x16 [auto]"), [(20, 10, (50, 70), "broll.mp4", 3)])
 
 
 class TestPerSpan(Base):

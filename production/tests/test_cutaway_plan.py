@@ -1,6 +1,6 @@
 """
 Tests for cutaways: the manifest field and its checks (cutlist), the planner (cmd_cutaway_plan)
-on synthetic word times, interchange naming them as not built, and the draft farm drawing them
+on synthetic word times, and the draft farm drawing them
 on lavfi clips: the B-roll's picture on its frames, the talking clip's sound unbroken under it;
 and trim-apply and reel plan refusing a manifest that carries them.
 
@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from rpresolve import cmd_cutaway_plan as cp, cutlist, drafts, interchange, methods  # noqa: E402
+from rpresolve import cmd_cutaway_plan as cp, cutlist, drafts, methods  # noqa: E402
 from rpresolve import reel, trimapply  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
@@ -195,16 +195,6 @@ class TestTrimGuard(unittest.TestCase):
         with self.assertRaisesRegex(cutlist.CutlistError, "reel plan moves the spans"):
             reel.plan(m, "/song.m4a", {"beats_s": [0.5], "tempo": 120}, "/out")
         self.assertEqual(len(m["cutaways"]), 1)  # nothing dropped or shifted
-
-
-class TestInterchange(unittest.TestCase):
-    def test_cutaways_are_a_warning_not_a_silent_drop(self):
-        m = manifest()
-        m["cutaways"] = [{"path": "/b.mov", "in": 0, "out": 1, "frame": 60}]
-        tl = interchange.timeline(m)
-        self.assertIn("cutaways: not built by interchange", tl["warnings"])
-        del m["cutaways"]
-        self.assertNotIn("cutaways: not built by interchange", interchange.timeline(m)["warnings"])
 
 
 @unittest.skipUnless(FFMPEG, "needs ffmpeg")

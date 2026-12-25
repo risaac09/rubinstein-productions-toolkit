@@ -119,8 +119,10 @@ def read(path):
                         warnings.append(f"{ev['name']}: scale '{adjust.get('scale')}' is not a "
                                         "number; not checked")
                 out["events"].append(ev)
-            # children connected to this clip: their offsets count from its `start`
-            walk(el, record, frames(el.get("start", "0s"), el.get("name", el.tag)))
+            # children connected to this clip: their offsets count from its `start`. A clip with
+            # none is left alone: a B-roll file at another rate starts between sequence frames.
+            if len(el):
+                walk(el, record, frames(el.get("start", "0s"), el.get("name", el.tag)))
 
     spine = seq.find("spine")
     if spine is None:

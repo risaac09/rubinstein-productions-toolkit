@@ -217,6 +217,7 @@ def cut(args, ctx):
                             f"'{r['project']['name']}'" +
                             (f", {len(r['skipped_existing'])} already exist" if
                              r["skipped_existing"] else "") +
+                            (f"; {len(r['cutaways'])} cutaway(s) on V2" if r["cutaways"] else "") +
                             (f"; {len(blocked)} clip(s) {'forced past' if r['gate']['forced'] else 'blocked by'} "
                              "endcheck" if blocked else "") +
                             _unreframed(r["unreframed"]) + _refused(r["refused"]) +

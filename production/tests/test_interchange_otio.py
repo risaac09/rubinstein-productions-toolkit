@@ -90,6 +90,18 @@ class TestOTIOReadsOurFiles(unittest.TestCase):
                     self.assertEqual((ref.available_range.start_time.value, ref.available_range.duration.value),
                                      (tl["source"]["start"], 1000))
 
+    def test_otio_cutaway_track(self):
+        m = manifest(SPANS, fps=25)
+        m["cutaways"] = [{"path": "/nonexistent-interchange-test/b.mov", "in": 2.0, "out": 3.0, "frame": 40}]
+        tl = ic.timeline(m, media=media(Fraction(25), tc="01:02:03:04", frames=1000))
+        path = os.path.join(tempfile.mkdtemp(), "cut.otio")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(ic.otio(tl))
+        t = otio.adapters.read_from_file(path)
+        self.assertEqual([tr.name for tr in t.tracks], ["V1", "V2", "A1"])
+        self.assertEqual(ranges(t.tracks[0]), expected(tl, "v"))  # the spans are as they were
+        self.assertEqual(ranges(t.tracks[1]), [(50, 25, 40)])
+
     def test_edl(self):
         for label, (rate, tc) in RATES.items():
             with self.subTest(rate=label):
@@ -128,6 +140,16 @@ class TestOTIOReadsOurFiles(unittest.TestCase):
 
     def test_fcpxml_integer_rate(self):
         self.fcpxml_check("25")
+
+    def test_fcpxml_cutaway_is_read_at_its_record_frame(self):
+        m = manifest(SPANS, fps=25)
+        m["cutaways"] = [{"path": "/nonexistent-interchange-test/b.mov", "in": 2.0, "out": 3.0, "frame": 40}]
+        tl = ic.timeline(m, media=media(Fraction(25), tc="01:02:03:04", frames=1000))
+        path = os.path.join(tempfile.mkdtemp(), "cut.fcpxml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(ic.fcpxml(tl))
+        spine, lane = otio.adapters.read_from_file(path)[0].tracks
+        self.assertEqual([(sr, d, r) for sr, d, r in ranges(lane)], [(50, 25, tl["record_start"] + 40)])
 
     @unittest.expectedFailure
     def test_fcpxml_ntsc_rate(self):

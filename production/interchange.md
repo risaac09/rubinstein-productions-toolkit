@@ -18,7 +18,7 @@ python3 -m rpresolve.interchange MANIFEST --format edl|fcpxml|otio --out FILE
 - `--media-root` writes the media URL as `DIR/<file name>`, for media that sits elsewhere on the machine that imports the file (an iPad's Files folder, a drive mounted under another name). The source is still read at its manifest path.
 - `--title` names the timeline. The default is the clip's name.
 
-`--out` is refused inside any git working tree, because the file names client media. It is also refused when it names the manifest or the source (a hard link to either included), so a slip of the path cannot overwrite a camera original. The file is written to a temporary file beside `--out` that then replaces it, so a hard link to `--out` keeps its old content. The command prints one summary line, with any warning on stderr, and exits 2 on a refusal.
+`--out` is refused inside any git working tree, because the file names client media. It is also refused when it names the manifest or a file that any value in the manifest names (a hard link to one included), so a slip of the path cannot overwrite a camera original. The file is written to a temporary file beside `--out` that then replaces it, so a hard link to `--out` keeps its old content. The command prints one summary line, with any warning on stderr, and exits 2 on a refusal.
 
 From Python, `interchange.build(manifest, fmt, ...)` returns the text and a report dict (rate, drop-frame, source timecode, spans, frames, split edits, warnings). `add_arguments(parser)` and `run(args)` are there for a parent CLI.
 
@@ -54,6 +54,18 @@ Four optional fields carry a social reel's dressing (written by `rpresolve.reel`
 
 A lane file is probed when it is on this machine (length, picture, sound); otherwise its length follows the span or the timeline and the summary says so.
 
+## Cutaways
+
+A manifest's [`cutaways`](manifest.md#cutaways) are B-roll over a talking clip: each covers the picture from its `frame` for `out - in` seconds, and the clip's own sound plays on.
+
+| Format | Written as |
+|---|---|
+| FCPXML | a connected `asset-clip` on `lane="1"` with `srcEnable="video"`, anchored to the span it starts over (it may run into the next); a span's `layer` then takes `lane="2"` |
+| OTIO | a second video track, `V2`, with gaps between the cutaways |
+| EDL | left out, with a warning: it has one video track |
+
+A cutaway's file is probed when it is on this machine, so its own rate, start timecode and size are carried and a cutaway running past its end is refused. Otherwise it is taken to run at the timeline's rate from 00:00:00:00, and a warning says so. OpenTimelineIO reads the FCPXML and OTIO files back with the cutaway at its record frame (`tests/test_interchange_otio.py`). No import into Resolve has been tried, so whether Resolve keeps `srcEnable` and a B-roll file at another rate is still open.
+
 ## What each format holds
 
 | | EDL (CMX 3600) | FCPXML 1.10 | OTIO JSON |
@@ -68,7 +80,7 @@ Every FCPXML time is a whole number of frame durations, written over the frame d
 
 ## What it does not do
 
-- A [version 2 manifest](manifest.md) with several sources writes one asset per source (a reel per source in the EDL), events in span order. All sources must run at the timeline rate and agree on drop-frame; picture size follows the first source (a warning names a difference). OTIO needs every source to have sound or none to. A split edit at a change of source is refused. Beyond one music bed and one layer per span (FCPXML only), nothing goes on other tracks.
+- A [version 2 manifest](manifest.md) with several sources writes one asset per source (a reel per source in the EDL), events in span order. All sources must run at the timeline rate and agree on drop-frame; picture size follows the first source (a warning names a difference). OTIO needs every source to have sound or none to. A split edit at a change of source is refused. Beyond [cutaways](#cutaways), one music bed and one layer per span (the last two FCPXML only), nothing goes on other tracks.
 - No dips or other transitions beyond the cross dissolve, no speed changes, reframes, crops, titles, captions or markers. A reframed 9:16 or 1:1 version is still built by `cut` in Resolve.
 - No reading. It writes these files and reads none of them back.
 - Sound is written as one AA pair or one audio track. A file with four mono streams is described as four sources in FCPXML, but the EDL and OTIO do not map channels.

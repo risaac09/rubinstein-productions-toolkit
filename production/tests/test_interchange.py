@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from rpresolve import captions, cutlist, detect
+from rpresolve import captions, cutlist, detect, fcpxmlread
 from rpresolve import delivercheck as dc
 from rpresolve import interchange as ic
 
@@ -616,6 +616,124 @@ class TestReelFieldsProbed(unittest.TestCase):
                 ic.timeline(m, media=media(Fraction(25), frames=5000))
 
 
+class TestCutaways(unittest.TestCase):
+    """B-roll over the spans: two 2 s spans at 25 fps, one 1 s cutaway from frame 40, which
+    starts over the first span and runs 15 frames into the second."""
+
+    BROLL = "/nonexistent-interchange-test/broll.mov"
+
+    def tl(self, broll=None, first=None, **cut):
+        m = manifest([{"in": 1.0, "out": 3.0, **(first or {})}, {"in": 4.0, "out": 6.0}], fps=25)
+        m["cutaways"] = [{"path": broll or self.BROLL, "in": 2.0, "out": 3.0, "frame": 40, **cut}]
+        cutlist.validate_manifest(m, allow_no_speech=True)
+        return ic.timeline(m, media=media(Fraction(25), tc="01:00:00:00", frames=1000))
+
+    def spine(self, tl):
+        root = ET.fromstring(ic.fcpxml(tl).split("\n", 2)[2])
+        return root, root.find("library/event/project/sequence/spine")
+
+    def test_fcpxml_holds_a_picture_only_connected_clip(self):
+        tl = self.tl()
+        root, spine = self.spine(tl)
+        first, second = list(spine)
+        self.assertIsNone(second.find("asset-clip"))
+        b = first.find("asset-clip")
+        self.assertEqual((b.get("lane"), b.get("srcEnable"), b.get("name")), ("1", "video", "broll.mov"))
+        # offset counts in the parent's own time: its start, then 40 frames on
+        self.assertEqual(fcp_seconds(b.get("offset")), fcp_seconds(first.get("start")) + Fraction(40, 25))
+        self.assertEqual((fcp_seconds(b.get("start")), fcp_seconds(b.get("duration"))), (2, 1))
+        asset = {a.get("id"): a for a in root.findall("resources/asset")}[b.get("ref")]
+        self.assertEqual((asset.get("name"), asset.get("format")), ("broll.mov", "r1"))
+        self.assertIn("broll.mov is not on this machine", " ".join(tl["warnings"]))
+        self.assertIn(", 1 cutaway(s)", ic.summary(ic.report(tl, "fcpxml")))
+
+    def test_a_scaled_span_with_a_layer_keeps_the_dtd_order_and_the_lanes_apart(self):
+        tl = self.tl(first={"scale": 1.2, "layer": {"path": "/nonexistent-interchange-test/pop.mov"}})
+        kids = list(self.spine(tl)[1][0])
+        self.assertEqual([(k.tag, k.get("lane")) for k in kids],
+                         [("adjust-transform", None), ("asset-clip", "2"), ("asset-clip", "1")])
+
+    def test_otio_holds_a_second_video_track(self):
+        doc = json.loads(ic.otio(self.tl()))
+        tracks = doc["tracks"]["children"]
+        self.assertEqual([t["name"] for t in tracks], ["V1", "V2", "A1"])
+        gap, clip = tracks[1]["children"]
+        self.assertEqual((gap["OTIO_SCHEMA"], gap["source_range"]["duration"]["value"]), ("Gap.1", 40.0))
+        sr = clip["source_range"]
+        self.assertEqual((sr["start_time"]["value"], sr["duration"]["value"]), (50.0, 25.0))
+
+    def test_edl_leaves_them_out_and_says_so(self):
+        tl = self.tl()
+        plain = ic.timeline(manifest([{"in": 1.0, "out": 3.0}, {"in": 4.0, "out": 6.0}], fps=25),
+                            media=media(Fraction(25), tc="01:00:00:00", frames=1000))
+        self.assertEqual(ic.edl(tl), ic.edl(plain))
+        self.assertIn("edl has one video track", " ".join(tl["warnings"]))
+        rep = ic.report(tl, "edl")
+        self.assertEqual(rep["cutaways"], 0)
+        self.assertNotIn("cutaway(s)", ic.summary(rep))
+
+    def test_out_never_replaces_a_file_the_manifest_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
+            fields = {
+                "cutaways[0].path": {"cutaways": [{"path": named, "in": 0, "out": 0.4, "frame": 0}]},
+                "overlays[0].path": {"overlays": [{"path": named, "frame": 0, "frames": 5}]},
+                "sfx[0].path": {"sfx": [{"path": named, "frame": 0}]},
+                "music.source": {"music": {"path": "/nowhere/ducked.wav", "source": named}},
+                "reel.beats": {"reel": {"beats": named}},
+                "clips[0].spans[0].layer.path": {"clips": [{"name": "c", "spans": [
+                    {"in": 1.0, "out": 2.0, "layer": {"path": named}}]}]},
+                "words": {"words": named},
+                "approved_text": {"approved_text": named}}
+            for what, extra in fields.items():
+                with self.subTest(what):
+                    with open(named, "wb") as f:
+                        f.write(b"camera original")
+                    with open(mpath, "w", encoding="utf-8") as f:
+                        json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), **extra), f)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                        code = ic.main([mpath, "--format", "edl", "--out", named])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"is the manifest's {what};", err.getvalue())
+                    with open(named, "rb") as f:
+                        self.assertEqual(f.read(), b"camera original")
+            with open(mpath, "w", encoding="utf-8") as f:  # not a path: ignored, not a crash
+                json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), words=["a"]), f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ic.main([mpath, "--format", "edl", "--out", named + ".edl"]), 0)
+
+    @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
+    def test_a_probed_file_keeps_its_own_rate_timecode_and_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            broll = make_clip(os.path.join(d, "b50.mov"), seconds=4.0, rate="50",
+                              timecode="10:00:00:00")
+            tl = self.tl(broll=broll)
+            self.assertEqual(tl["warnings"], [])
+            root, spine = self.spine(tl)
+            b = spine[0].find("asset-clip")
+            self.assertEqual(fcp_seconds(b.get("start")), 36000 + 2)  # its timecode, then its in
+            self.assertEqual(fcp_seconds(b.get("duration")), 1)  # timeline time
+            asset = {a.get("id"): a for a in root.findall("resources/asset")}[b.get("ref")]
+            self.assertEqual((fcp_seconds(asset.get("start")), asset.get("hasAudio")), (36000, "1"))
+            fmt = {f.get("id"): f for f in root.findall("resources/format")}[asset.get("format")]
+            self.assertEqual((fcp_seconds(fmt.get("frameDuration")), fmt.get("width")),
+                             (Fraction(1, 50), "64"))
+            clip = json.loads(ic.otio(tl))["tracks"]["children"][1]["children"][1]["source_range"]
+            self.assertEqual((clip["start_time"]["rate"], clip["duration"]["value"]), (50.0, 50.0))
+            with self.assertRaisesRegex(ic.InterchangeError, "runs past the end of b50.mov"):
+                self.tl(broll=broll, **{"in": 3.5, "out": 4.5})
+            # what import_timeline reads: the cutaway above the spine, and no rounding warning for
+            # an in point that falls between the sequence's frames
+            path = os.path.join(d, "cut.fcpxml")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(ic.fcpxml(self.tl(broll=broll, **{"in": 0.42, "out": 1.42})))
+            read = fcpxmlread.read(path)
+            self.assertEqual([(e["lane"], e["record"], e["frames"]) for e in read["events"]],
+                             [(0, 0, 50), (1, 40, 25), (0, 50, 50)])
+            self.assertEqual(read["warnings"], [])
+
+
 @unittest.skipUnless(os.access(dc.FFMPEG, os.X_OK), "ffmpeg missing")
 class TestProbedSource(unittest.TestCase):
     """Real files from lavfi: the camera's timecode reaches every format."""
@@ -755,12 +873,13 @@ class TestCommandLine(unittest.TestCase):
             json.dump(manifest([{"in": 1.0, "out": 2.0}], fps=25, source=src), f)
         with open(mpath, "rb") as f:
             mbytes = f.read()
-        for out, label in ((src, "source"), (os.path.join(self.dir, "linked.mov"), "source"),
+        for out, label in ((src, "manifest's source_path"),
+                           (os.path.join(self.dir, "linked.mov"), "manifest's source_path"),
                            (mpath, "manifest")):
             with self.subTest(out=os.path.basename(out)):
                 code, _, err = self.main(mpath, "--format", "edl", "--out", out)
                 self.assertEqual(code, 2)
-                self.assertIn(f"is the {label}", err)
+                self.assertIn(f"is the {label};", err)
         with open(src, "rb") as f:
             self.assertEqual(f.read(), b"camera original")
         with open(mpath, "rb") as f:
