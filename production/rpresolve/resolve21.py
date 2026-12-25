@@ -101,8 +101,9 @@ def read_job(project, kind):
     return row
 
 
-def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_s=0.1):
-    """Poll an async Resolve 21.1+ status getter if present, else return None."""
+def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_s=0.1, ends=()):
+    """Poll an async Resolve 21.1+ status getter if present, else return None. ends are further
+    states, in lower case, that end the wait."""
     fn = getattr(project, getter_name, None)
     if not callable(fn):
         return None
@@ -117,7 +118,8 @@ def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_
         last = st
         state = _job_state(st)
         pct = st.get("CompletionPercentage")
-        if state in ("complete", "completed", "done", "failed", "cancelled", "canceled", "idle", "") or pct == 100:
+        if state in ("complete", "completed", "done", "failed", "cancelled", "canceled", "idle", "",
+                     *ends) or pct == 100:
             return st
         time.sleep(poll_s)
     return last

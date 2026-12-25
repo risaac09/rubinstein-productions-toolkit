@@ -157,6 +157,7 @@ class TestDestructiveHint(unittest.TestCase):
                    "settings_set",
                    "clip_transcription",
                    "extras_package",
+                   "insert_generator", "scene_cuts",
                    "smart_reframe", "normalize_audio"}
         marked = {t.name for t in server.build_registry().list()
                   if t.annotations.get("destructiveHint")}

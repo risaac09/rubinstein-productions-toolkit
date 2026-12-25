@@ -60,9 +60,9 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 87 tools: 11 reads, 29 offline tools
+tool must name that project. There are 89 tools: 11 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 47
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 49
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
@@ -70,7 +70,7 @@ writes.
 `audio_state`, with `item_effects`, `job_status`, `list_still_albums`, `list_extras_packages` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 84
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 86
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -161,6 +161,8 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
 | `smart_reframe` | write, changes an item | Run Resolve 21.1+ `TimelineItem.SmartReframe()` on video items of a track (with `GetSmartReframeStatus` polling); warns and snapshots first on a non-` [auto]` timeline. |
 | `normalize_audio` | write, changes an item | Run Resolve 21.1+ `Timeline.NormalizeAudioLevel()` on audio items of a track and read back levels with `AnalyzeAudioLevels` where available; warns and snapshots first on a non-` [auto]` timeline. |
+| `insert_generator` | write, can cut and move other items | One generator by `name` into a timeline at `frame` (0-based; the timeline's length is its end): `kind` `ofx`, `fusion` or `standard` (`Timeline.InsertOFXGeneratorIntoTimeline`, `InsertFusionGeneratorIntoTimeline`, `InsertGeneratorIntoTimeline`). A title inserted this way split the item under the playhead and moved every later one ([T53](resolve-traps.md)), so the dry run counts what is at risk and the result lists every item that moved, was cut, is new or is gone. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#insert_generator). |
+| `scene_cuts` | write, cuts items | Resolve's scene cut detection over a whole timeline (`Timeline.DetectSceneCuts`), which cuts its items at each scene change. The job is followed through `GetDetectSceneCutsStatus`, and `outcome` says complete only when the job was seen after the call. Items per track before and after. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#scene_cuts). |
 | `quick_export_review` | write (personal mode) | Render an ` [auto]` timeline with Resolve 21.1+ `Project.RenderWithQuickExport()` into a local folder outside git/iCloud; requires `personal_mode` and a new filename. Only installed local presets `H.264 Master`, `H.265 Master` and `ProRes 422 HQ` are allowed. Success requires completion and a nonempty output file. |
 | `create_project` | write (personal mode) | Create a fresh Resolve project in `personal_mode` (requiring `confirm_switch_from` for any open project) and apply colour management (`managed-dwg`) and optional Project Settings preset / frame rate, read back. |
 | `extras_package` | write, changes the application | Queue the `install` (`Resolve.InstallExtrasPackage`) or `uninstall` (`UninstallExtrasPackage`) of one Extras package by `name`. **An install is a download and needs a person's yes each time**: the dry run names the package and its size. An uninstall cancels a download under way. Both calls only queue, so the list is read again and `outcome` never calls a queued install done. No snapshot, since no project changes. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#extras_package). |

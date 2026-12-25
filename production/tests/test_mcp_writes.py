@@ -316,7 +316,8 @@ FORBIDDEN = {"LoadProject", "CreateProject", "SaveProject", "StartRendering", "e
 # change the layer does not use yet is caught too. Quit has no second word, so it is named.
 WRITE_CALLS = {"AddMarker", "AddRenderJob", "AddSubFolder", "AddTrack", "AppendToTimeline",
                "ApplyGradeFromDRX", "AutoSyncAudio", "ConvertTimelineToStereo",
-               "CreateEmptyTimeline", "CreateSubtitlesFromAudio", "DuplicateTimeline",
+               "CreateEmptyTimeline", "CreateSubtitlesFromAudio", "DetectSceneCuts",
+               "DuplicateTimeline",
                "Export", "ExportCurrentFrameAsStill", "ExportTimeline", "GrabAllStills",
                "GrabStill", "ImportMedia", "LoadBurnInPreset", "LoadLayoutPreset",
                "LoadRenderPreset", "OpenPage", "Quit", "RefreshLUTList", "RenderLUT",

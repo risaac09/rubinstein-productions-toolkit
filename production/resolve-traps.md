@@ -714,3 +714,33 @@ An uninstall takes the package from the application, for every project. While th
 The change is to the application. `project` is still named, for the pin and the journal, and no snapshot is taken, since a `.drp` holds nothing of it. No page or timeline is switched. It is in the full profile only and marked destructive.
 
 Not run live: both calls. The live harness reads the list and makes dry runs only, since a real run would download to, or remove from, the person's own application.
+
+### `insert_generator`
+
+One generator, by `name`, into a timeline at `frame`, counted from the timeline's start; a `frame` equal to its length is the end. `kind` picks the call: `ofx` (`Timeline.InsertOFXGeneratorIntoTimeline`), `fusion` (`InsertFusionGeneratorIntoTimeline`) or `standard` (`InsertGeneratorIntoTimeline`). No scripting call lists the generators, so the name is sent as given and a wrong one shows only as nothing inserted. The call takes no length and no track.
+
+**It can cut and move other items.** A title inserted by script went onto the Edit page's destination track, which no call reads or sets, split the item under the playhead and moved every later item of every video track (T53). Whether a generator does the same is not run live, and the tool expects it: the dry run names the items under the frame (`under`) and counts the ones that start at or after it (`later`). Insert at the end when nothing may move. To put one over a picture, a person picks an empty destination track on the Edit page and locks the others first (T53).
+
+The real run makes the timeline current, opens the Edit page, sets the playhead and reads it back, and stops before the call when the playhead or the items read differently from the plan. Every video, audio and subtitle track is read before and after. `inserted` is the one new item that starts at the frame and plays no media pool clip, with its `track` and its length in `frames`; that decides the result, and the call's own answer is `returned`. `changed` lists every other item that `moved`, was `cut` (its length changed), is `new` (the other half of a split) or is `gone`, 100 rows at most, with all of them counted in `changed_counts`. Exit status 1: no generator at the frame, another timeline changed, or the UI was not put back. Exit status 2: it is in and other items changed. When something changed and no generator is at the frame, `before_any_retry` says to look first, since a retry inserts again.
+
+A timeline not ending ` [auto]` gets a WARNING and is snapshotted first. No tool takes the generator out again; on screen, undo or delete it. Its settings are a screen step. It is in the full profile only.
+
+Not run live: all three calls, which names each takes, the length and the track. The live harness inserts at the end and in the middle of a copy of its own and prints what changed.
+
+### `scene_cuts`
+
+`Timeline.DetectSceneCuts` on a whole timeline: Resolve looks for scene changes in the picture and cuts the items there. The call takes no track, item, range or threshold, and no tool joins the pieces again, so run it on a copy.
+
+Since 21.1.1 the call answers while its job still runs. The job's status (`Project.GetDetectSceneCutsStatus`, the `scene_cuts` row of `job_status`) belongs to the application and names no timeline, and a `Complete` may be an earlier job's. So the status is read before the call, and the tool then waits up to 10 seconds to see the job run and up to 5 minutes for it to end, with the Resolve lock held. `outcome`:
+
+- `complete`: the status was seen active, or turned `Complete`, after the call.
+- `failed`, `cancelled`: the same, with that word.
+- `running`: it still ran when the wait ended, or the client cancelled the call, which stops the wait and not the job. The counts are not final: follow it with `job_status`, then read the timeline.
+- `unconfirmed`: nothing ties the status to this call, as when it read `Complete` before and after.
+- `not started`: the call did not answer True, no job showed and nothing changed.
+
+`counts` has the items per track `before` and `after`, and `added` the difference. A cut moves nothing, so each track must cover the frames it covered before, else the run fails; so does another timeline that changed. Exit status 1: failed, cancelled, not started, or one of those. Exit status 2: running or unconfirmed. Refused: a timeline with no video clip, a render under way, a status that cannot be read or shows a job under way, a track that cannot be read.
+
+The real run makes the timeline current, opens the Edit page and puts the UI back, also while a job still runs. A timeline not ending ` [auto]` gets a WARNING and is snapshotted first. It is in the full profile only.
+
+Not run live: the call, its status, how good the cuts are, whether linked sound is cut too, and whether switching the timeline back disturbs a job that still runs. The live harness runs it on a copy of a timeline it built from its own ingest.

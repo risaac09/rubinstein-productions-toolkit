@@ -13,7 +13,8 @@ hand with Resolve open on the sandbox; CI never runs it.
                    clip_transcription transcribes one, best a clip with "speech" in its name;
                    motion_deblur renders one to a new file, which stays>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
-        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
+        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it, and scene_cuts
+                cuts a copy of that timeline>] \\
         [--fcpxml <an FCPXML file for import_timeline>] \\
         [--stabilize] [--reframe-plan <framing plan from reframe_plan>] \\
         [--crops <reviewed crops.json; vertical_apply builds a 9:16 copy>] \\
@@ -72,6 +73,7 @@ since. Exit 0 when every check passes, 1 otherwise.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,6 +104,7 @@ EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "
              "magic_mask", "output_blanking", "copy_attributes", "clip_state",
              "item_effect_set", "export_frame",
              "export_thumbnails", "export_lut", "still_albums", "apply_effect", "settings_set",
+             "insert_generator",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -121,6 +124,7 @@ def cases(a):
             "motion_deblur": a.ingest,
             "timeline_from_clips": a.bin or a.ingest, "camera_bins": a.camera_bins or a.ingest,
             "camera_sound": a.silent_timeline or a.bin or a.ingest,
+            "scene_cuts": a.bin or a.ingest,
             "sync": a.sync, "retag_input_space": a.retag or a.sync,
             "import_timeline": a.fcpxml, "assemble_timeline": a.method_manifest,
             "reframe_apply": a.reframe_plan, "vertical_apply": a.crops,
@@ -334,6 +338,45 @@ def deblur_case(c, P, name, stamp):
           f"motion_deblur rendered an ingested clip to a new one in {r.get('seconds')} s "
           f"(answered {r.get('returned')}, new {r.get('new_clips')}, source {r.get('source')}, "
           f"problems {r.get('problems')}, look {r.get('review')})")
+
+
+def generator_case(c, P, dup_name, stamp):
+    """insert_generator on a copy of the run's own: a standard generator at its end, where nothing
+    can move, then in its middle, where T53 says other items are split and moved. An OFX and a
+    Fusion name are tried too: no call lists the names, so one Resolve does not know may insert
+    nothing, and then nothing else may have changed either."""
+    name = f"MCP live {stamp} insert [auto]"
+    err, r = c.both("duplicate_timeline_auto", **P, timeline=dup_name, new_name=name)
+    if not check(not err and r.get("mismatches") == [], "a copy for insert_generator was made"):
+        return
+    err, r = c.tool("insert_generator", **P, timeline=name, kind="standard", name="Solid Color",
+                    frame=10 ** 9)
+    check(err and "frame is from 0 to" in r.get("summary", ""),
+          "insert_generator refuses a frame past the end and names the length")
+    end = int((re.findall(r"frame is from 0 to (\d+)", r.get("summary", "")) or [0])[0])
+    for kind, generator, frame in (("standard", "Solid Color", end),
+                                   ("standard", "Solid Color", min(10, end)),
+                                   ("ofx", "Color Generator", 0), ("fusion", "Noise Gradient", 0)):
+        err, r = c.both("insert_generator", **P, timeline=name, kind=kind, name=generator,
+                        frame=frame)
+        known = kind == "standard"
+        check(not err and r.get("leaks") == [] and (
+            r.get("exit_status") in ((0,) if frame == end else (0, 2)) if known or r.get("inserted")
+            else r.get("changed") == []),
+            f"insert_generator {kind} '{generator}' at {frame} (answered {r.get('returned')}, "
+            f"inserted {r.get('inserted')}, changed {r.get('changed_counts')})")
+
+
+def scene_cuts_case(c, P, built, stamp):
+    """scene_cuts on a copy of the timeline timeline_from_clips built from the run's own bin."""
+    name = f"MCP live {stamp} scenes [auto]"
+    err, r = c.both("duplicate_timeline_auto", **P, timeline=built, new_name=name)
+    if not check(not err and r.get("mismatches") == [], "a copy for scene_cuts was made"):
+        return
+    err, r = c.both("scene_cuts", **P, timeline=name)
+    check(not err and r.get("outcome") == "complete" and r.get("exit_status") == 0,
+          f"scene_cuts ran to its end (outcome {r.get('outcome')}, answered {r.get('returned')}, "
+          f"job before {r.get('job_before')}, after {r.get('job')}, counts {r.get('counts')})")
 
 
 def stamp_pass(path, passed, skipped):
@@ -770,6 +813,7 @@ def main():
                         settings={"colorScienceMode": "davinciYRGB"})
         check(err and "set_color_management" in r.get("summary", ""),
               "settings_set refuses a colour setting and names set_color_management")
+        generator_case(c, P, dup_name, stamp)
         if "stabilize" in todo:
             err, r = c.both("stabilize", **P, timeline=dup_name, items=[1], max_items=1)
             check(not err and r["results"] and r["results"][0]["ok"], "stabilize returned True on item 1")
@@ -804,6 +848,8 @@ def main():
                      "timeline_from_clips built the bin in order and read every item back"):
                 ladder = tl_name
             check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
+        if "scene_cuts" in todo and ladder:
+            scene_cuts_case(c, P, ladder, stamp)
         if "camera_sound" in todo and (a.silent_timeline or ladder):
             tl_name = f"MCP live {stamp} sound [auto]"
             err, r = c.both("duplicate_timeline_auto", **P, timeline=a.silent_timeline or ladder,

@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, render, resolve21, settingsguard, syncbuild, workflows
+from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, render, resolve21, settingsguard, syncbuild, timelineedit, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, cliptranscript, retag
@@ -2026,6 +2026,77 @@ def smart_reframe(args, ctx):
         return _go("smart_reframe", args, run, ctx)
 
 
+def insert_generator(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = timelineedit.insert_generator(
+            ctx.session.get(), args["project"], args["timeline"], args["kind"], args["name"],
+            args["frame"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        what = (f"the {r['kind']} generator '{r['name']}' at frame {r['frame']} "
+                f"({r['timecode']}) of '{r['timeline']['name']}'")
+        if r["dry_run"]:
+            r["summary"] = (f"would insert {what}: " + (
+                f"{len(r['under'])} item(s) under the frame may be split and {r['later']} later "
+                "one(s) moved" if r["under"] or r["later"] else "nothing lies under or after it")
+                + _how(r))
+            return r
+        got = r["inserted"]
+        r["created"] = [got["name"]] if got else []
+        r["summary"] = (
+            (f"inserted {what}: '{got['name']}' on {got['track']}, {got['frames']} frames, read "
+             "back" if got else f"FAILED to insert {what}: no new item with no media pool clip "
+             f"starts there (the call answered {r['returned']}; a wrong name and a locked "
+             "destination track look the same)")
+            + ("; OTHER ITEMS CHANGED: " + ", ".join(
+                f"{n} {w}" for w, n in r["changed_counts"].items()) + ", see changed"
+               if r["changed"] else "; no other item of the timeline changed")
+            + (f"; {r['before_any_retry']}" if r.get("before_any_retry") else "")
+            + (f"; OTHER TIMELINES CHANGED: {', '.join(r['leaks'])}" if r["leaks"] else "")
+            + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("insert_generator", args, run, ctx)
+
+
+def scene_cuts(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = timelineedit.scene_cuts(
+            ctx.session.get(), args["project"], args["timeline"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        tl = f"'{r['timeline']['name']}'"
+        items = ", ".join(f"{t} {n}" for t, n in r["counts"]["before"].items())
+        if r["dry_run"]:
+            r["summary"] = f"would detect scene cuts and cut {tl} at each (items now: {items})" \
+                + _how(r)
+            return r
+        now = (r["job"]["status"] or {}).get("JobStatus") or r["job"]["reason"]
+        r["summary"] = {
+            "complete": f"scene cut detection on {tl} is complete",
+            "running": f"scene cut detection STILL RUNS on {tl} and the counts are not final: "
+                       "follow it with job_status, then read the timeline",
+            "unconfirmed": f"scene cut detection on {tl} is NOT CONFIRMED: the call answered "
+                           f"{r['returned']}, and its job reads {now}, which nothing ties to "
+                           "this run; look at the timeline",
+            "not started": f"NOTHING STARTED on {tl}: the call answered {r['returned']}",
+        }.get(r["outcome"]) or (f"scene cut detection on {tl} {r['outcome'].upper()} "
+                                f"({(r['job']['status'] or {}).get('Error') or 'no reason given'})")
+        if r["added"] is not None:
+            r["summary"] += (f"; {r['added']} item(s) more than before ({items}; after: "
+                             + ", ".join(f"{t} {n}" for t, n in r["counts"]["after"].items()) + ")")
+        r["summary"] += "".join(f"; PROBLEM: {p}" for p in r["problems"]) + (
+            f"; OTHER TIMELINES CHANGED: {', '.join(r['leaks'])}" if r["leaks"] else "") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("scene_cuts", args, run, ctx)
+
+
 def normalize_audio(args, ctx):
     _require_sha(args)
 
@@ -3526,6 +3597,50 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         smart_reframe, title="Smart Reframe timeline items", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "insert_generator",
+        "Insert ONE generator into a timeline by its name, at `frame` (0-based from the "
+        "timeline's start; its length is the end): kind ofx (InsertOFXGeneratorIntoTimeline), "
+        "fusion (InsertFusionGeneratorIntoTimeline) or standard (InsertGeneratorIntoTimeline). "
+        "IT CAN CUT AND MOVE OTHER ITEMS: a title inserted this way went onto the Edit page's "
+        "destination track, which no call reads or sets, split the item under the playhead and "
+        "moved every later item of every video track (T53). The dry run counts what lies under "
+        "and after the frame. Every track is read before and after: `inserted` is the new item "
+        "found at the frame and decides ok, `changed` lists every other item that moved, was "
+        "cut, is new or is gone (exit_status 2), and another timeline that changed is a leak. No "
+        "call lists the generators, so a wrong name shows only as nothing inserted, and the "
+        "length is Resolve's own (`frames` in the result). " + WARN + "Refused: a frame past the "
+        "end, a track that cannot be read, a playhead that does not read back. The real run "
+        "makes the timeline current, opens the Edit page, sets the playhead, and puts the UI "
+        "back. No tool takes the generator out again. Not run live yet. Dry run first; the real "
+        "run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field,
+            "kind": {"type": "string", "enum": list(timelineedit.GENERATORS)},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The generator's name as Resolve's Effects panel shows it."},
+            "frame": {"type": "integer", "minimum": 0},
+            **DRY_RUN},
+         "required": ["project", "timeline", "kind", "name", "frame"],
+         "additionalProperties": False},
+        insert_generator, title="Insert a generator", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "scene_cuts",
+        "Have Resolve find the scene changes of a whole timeline and CUT ITS ITEMS THERE "
+        "(Timeline.DetectSceneCuts). The call takes no track, range or threshold, and no tool "
+        "joins the items again, so run it on a copy (duplicate_timeline_auto). The job runs on "
+        "after the call: its status is followed for up to 5 minutes, holding the Resolve lock, "
+        "and `outcome` is complete, failed, cancelled, running (follow it with job_status; the "
+        "counts are not final), not started or unconfirmed (nothing ties the status to this "
+        "run). `counts` has the items per track before and after, and what each track covers "
+        "must be as before. " + WARN + "Refused: a timeline with no video clip, a render under "
+        "way, a job status that cannot be read or shows a job under way. Another timeline that "
+        "changed is a leak. The real run makes the timeline current, opens the Edit page and "
+        "puts the UI back. Not run live yet. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        scene_cuts, title="Cut a timeline at its scene changes", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "normalize_audio",
         "Run DaVinci Resolve 21.1+ Timeline.NormalizeAudioLevel() on audio items of a track "
