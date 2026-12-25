@@ -237,9 +237,7 @@ def build_clip(project, media_pool, item, clip, fps, prefix, check=None, cutaway
                                       "trackIndex": 1, "recordFrame": record}])
         record += b - a
     out["items"], out["frames"], problems = read_back_wide(tl, clip, fps, item if isinstance(item, dict) else None)
-    if cutaways and not problems:
-        if check:
-            check()
+    if cutaways and not problems:  # like the spans, no cancel point inside one timeline
         out["cutaways"] = place_cutaways(tl, media_pool, have, cutaways, fps, WIDE, problems)
     out["reason"] = "; ".join(problems)
     out["ok"] = not problems
