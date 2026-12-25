@@ -99,7 +99,7 @@ A template is a whole graph. A `.drx` replaces a clip's graph and does not appen
 |---|---|---|
 | 1 | `NR` | Noise reduction, off by default. Temporal before spatial, chroma heavy, luma light. |
 | 2 | `EXP` | Exposure. Offset or HDR Offset, not lift and gamma. |
-| 3 | `WB` | White balance and shot balance. The only corrective node a script may write, through `SetCDL`, which is unconfirmed (see Open spikes). By hand: desaturate a still, wipe to a white area, then temperature and tint to neutral. |
+| 3 | `WB` | White balance and shot balance. The only corrective node a script may write: `cdl_apply` sets its CDL and reads it back (confirmed 2026-12-11, see Open spikes). By hand: desaturate a still, wipe to a white area, then temperature and tint to neutral. |
 | 4 | `CON` | Contrast, composite mode Luminosity, so it moves brightness and leaves hue and saturation alone. Pivot at 18% grey in DaVinci Intermediate. Toggling it must not move 18% grey. |
 | 5 | `SAT` | Saturation and density. HSV saturation; Color Slice for density instead of louder colour. |
 | 6 | `SKIN` | Skin qualifier, off by default. Skin stays on the vectorscope line. |
@@ -113,11 +113,31 @@ Nodes 10 and 11 are for a project that grades to a display space itself. In a co
 
 Everything works in DaVinci Intermediate on every camera, which is what makes matching across cameras one job rather than three. Colour-space-aware grading tools are on. Input comes from the clip's tagged Input Color Space, so no template is per camera. A template is per look: a neutral one with `LOOK` empty, one with the house look, and optionally others.
 
+**Who fills each node.** The whole tree is built once on screen and saved with `save_powergrade`, which writes the `.drx` and this manifest beside it. `apply_grade` reads a `.drx` back against it (node count, labels, on or off state) and refuses a `.drx` without one:
+
+```json
+{"num_nodes": 11,
+ "labels": ["NR", "EXP", "WB", "CON", "SAT", "SKIN", "WIN", "LOOK", "TEX", "CST OUT", "LUT"],
+ "enabled": [false, true, true, true, true, false, false, true, true, true, true]}
+```
+
+The `enabled` values are an example with `NR`, `SKIN` and `WIN` saved off; keep the file `save_powergrade` wrote and do not edit it by hand.
+
+| Node | Filled by |
+|---|---|
+| `WB` (3) | `cdl_apply` on node 3, from a measured `export_frame`. |
+| `LOOK` (8) | `apply_grade` with `lut.node` 8 and `overwrite` true |
+| `NR` (1), `SKIN` (6), `WIN` (7) | Saved off. Switching one on for a clip that needs it is a screen step, since no tool switches a node. What each holds is set on screen, and a Magic Mask is drawn on every clip. |
+| `EXP`, `CON`, `SAT`, `TEX` | Built in the `.drx`, adjusted on screen |
+| `CST OUT`, `LUT` | Nothing in a colour-managed project |
+
+The flow, each tool's route and what is still not tested (noise reduction and effects through a `.drx`, a node toggle in a frame export) are in [color-page-tools.md](color-page-tools.md) ("A standard node tree", "Not tested yet").
+
 **Look strength.** Build the look once at full strength and keep one strength control, so a client's "less" is one move, not a rebuild. By hand, put the look's nodes in a compound node labelled `LOOK` and use its Key Output Gain. A script has no evidence of reaching that control, so the scripted form is baked variants of the same template at 100, 66 and 33 percent, and the script picks one.
 
-**What a script may write.** Two things only. `apply_grade` puts a LUT on one node you name; pass `lut.node` 8 for the look, because its default is node 1, which is `NR`, and it does not check the label. The clip needs the node before the apply, and the apply needs `overwrite` true: a clip that carries the template is never a default graph, so without it every item is refused. A match step may also write `WB` through `SetCDL`, but that write does not exist yet and waits on the first spike below. Never `CON`, the other corrective nodes or the tail.
+**What a script may write.** Two things only. `apply_grade` puts a LUT on one node you name; pass `lut.node` 8 for the look, because its default is node 1, which is `NR`, and it does not check the label. The clip needs the node before the apply, and the apply needs `overwrite` true: a clip that carries the template is never a default graph, so without it every item is refused. A match step may also write `WB` with `cdl_apply`; pass `node` 3 on this tree, because its default is node 1. Never `CON`, the other corrective nodes or the tail.
 
-**Open spikes.** None of these four is confirmed. Each needs a run against a sandbox project before a template relies on it, and until then the hand route above is the only one.
+**Open spikes.** The first of these four is confirmed and the other three are open. Each open one needs a run against a sandbox project before a template relies on it, and until then the hand route above is the only one for it.
 - **SetCDL: confirmed 2026-12-11, except duplication.** `cdl_apply` set node 5 (`WB`) on 45 items of a timeline graded by `.drx`, read each back exactly, and found no other item's grade changed. Whether a CDL survives `DuplicateTimeline` is still not known. `cdl_apply` treats a value within 0.001 of the node's current one as already set and skips it.
 - **A compound node in a .drx: unconfirmed.** A `.drx` read-back has covered node labels and LUTs, not compound structure, Key Output Gain or a node's composite mode (Luminosity, Screen, Hardlight). Until it passes, the strength control and the `CON` composite mode are hand-built only.
 - **Tetrahedral read-back: unconfirmed.** Tetrahedral 3D LUT interpolation is the intended project setting (less banding than trilinear). Whether the API can read it back, and so whether `resolve_status` could report it, is not known.
