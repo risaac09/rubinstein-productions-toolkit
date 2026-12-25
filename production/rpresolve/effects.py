@@ -27,7 +27,8 @@ lists as what is compared.
 """
 
 from rpresolve import api, snapshot
-from rpresolve.gradewrite import WAY_BACK, _open, _out, _sig as _grade_sig, _way_back, _write
+from rpresolve.gradewrite import (WAY_BACK, _open, _out, _recheck, _sig as _grade_sig, _way_back,
+                                  _write)
 from rpresolve.workflows import Refused, _media_id, plan_sha
 
 CATEGORIES = ("fusion", "ofx", "audio")
@@ -228,6 +229,11 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
     out["action"] = action
     if listed:
         out["effect"] = listed
+    if not dry_run:
+        _recheck(resolve, project, tl, out, lambda it, r: (
+            effect_id in [x["id"] for _, x in _readable(it, r["index"], category)]
+            if action == "add" else r["effects"] ==
+            [x for _, x in _select(it, r["index"], category, effect_id, index)]))
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:

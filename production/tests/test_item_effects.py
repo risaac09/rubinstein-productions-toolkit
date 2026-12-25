@@ -391,6 +391,33 @@ class TestItemEffectSet(FxBase):
         self.assertNotIn("AddEffect", self.names())
         self.assertIs(self.project.current, self.edit)
 
+    def test_an_item_left_out_of_the_plan_is_read_again_with_the_timeline_current(self):
+        listed = rf.Item.GetEffects
+        self.put(self.items[0], "ofx.blur", "ofx.glow")
+
+        self.resolve.effects_list["video"].append({**BLUR, "id": "ofx.new"})
+        ghost = rf.Item("ghost", 0, 1)  # what item 1 shows while another timeline is current
+
+        def by_timeline(it, category):
+            away = it is self.items[0] and self.project.current is not self.look
+            return listed(ghost if away else it, category)
+
+        for args, shown, enabled in (
+                (self.args("add", category="ofx", effect_id="ofx.new"), "ofx.new", True),
+                (self.args("disable", effect_id="ofx.blur"), "ofx.blur", False),
+                (self.args("move", effect_id="ofx.glow", to_index=1), "ofx.glow", True)):
+            ghost.effects = [rf.Effect(ghost, "ofx", shown, enabled=enabled)]
+            with self.subTest(args["action"]), \
+                    mock.patch.object(rf.Item, "GetEffects", by_timeline):
+                with self.assertRaisesRegex(workflows.Refused, "#1 A001 no longer reads"):
+                    self.run_tool("item_effect_set", {**args, "items": [1]})
+                self.assertIs(self.project.current, self.edit)
+        self.assertFalse({"AddEffect", "SetIsEnabled", "SetIndex"} & set(self.names()))
+        _, real = self.run_tool("item_effect_set",
+                                self.args("enable", effect_id="ofx.blur", items=[1]))
+        self.assertEqual((real["results"], real["ui_restore_problems"], real["exit_status"]),
+                         ([], [], 0))
+
     def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
         self.put(self.other, "ofx.glow")
         args = {"timeline": "Edit", "action": "disable", "items": [1], "effect_id": "ofx.glow"}

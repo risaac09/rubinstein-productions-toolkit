@@ -142,6 +142,28 @@ def _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy):
             "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
 
 
+def _recheck(resolve, project, tl, out, holds):
+    """Before a real run on a timeline that is not current: the items the plan left out as already
+    in the asked state are read again with it current, since a read elsewhere may be wrong (T69).
+    holds(item, row) says whether one still is; a row with no index is the timeline's own. Refused
+    when one is not."""
+    if not out["unchanged"] or \
+            api._timeline_key(project.GetCurrentTimeline())[0] == tl.GetUniqueId():
+        return
+    snap = api.UISnapshot(resolve, project)
+    with snap, api.timeline_current(resolve, project, tl):
+        items = tl.GetItemListInTrack("video", out["timeline"].get("track", 1)) or []
+        lost = [f"#{r['index']} {r['name']}" if "index" in r else f"'{r['name']}'"
+                for r in out["unchanged"]
+                if r.get("index", 0) > len(items)
+                or not holds(items[r["index"] - 1] if "index" in r else tl, r)]
+    out["ui_restore_problems"] = snap.problems
+    if lost:
+        raise Refused(f"with '{tl.GetName()}' current {', '.join(lost)} no longer reads as in the "
+                      "asked state, as the plan had it, so nothing was written; make the timeline "
+                      "current and run the dry run again")
+
+
 def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one,
            sig=_sig, regroup=False, current=False):
     """Snapshot when policy says so, then call one(item, target) -> (ok, detail) per target
@@ -182,7 +204,7 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
             out["results"].append({"index": t["index"], "name": t["name"], "ok": ok,
                                    "detail": detail})
     out["leaks"] = [label for (label, it), b in zip(watched, before) if sig(it) != b]
-    out["ui_restore_problems"] = snap.problems
+    out["ui_restore_problems"] = out.get("ui_restore_problems", []) + snap.problems
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
     out["exit_status"] = 1 if failed else 0
     return out

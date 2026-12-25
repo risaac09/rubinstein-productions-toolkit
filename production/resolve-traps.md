@@ -652,6 +652,8 @@ The read-back decides each result, and the call's own answer is `returned` in th
 
 `remove` deletes one effect of each named item with `TimelineItem.DeleteEffects`, named like the others; an `effect_id` that matches more than one is refused, so name that one by `category` and `index`. Its settings are gone with it and no call reads them, so the timeline is duplicated first, an ` [auto]` one too, and the item on the copy must list the same effects; when it does not, the project is exported as a `.drp` as well. `way_back` says which holds it. Read back: the category lists the others in their order, and the other categories and the item's grade read as before (`rest_unchanged`; `not_read` names a category that answered no list). When the item carries the same effect twice, a read cannot tell which of them went, and the dry run says so.
 
+An item the plan leaves out as already in the asked state was read while its timeline may not have been current. The real run then makes the timeline current and reads it again, and refuses, with nothing written, when it no longer reads so.
+
 An added effect has its default settings. The `Effect` class has no setter for an OFX or audio effect's parameters, so the settings are a screen step in the Inspector. This tool is separate from the frozen `apply_effect`, which builds Fusion macros with `AddFusionComp`.
 
 A timeline not ending ` [auto]` gets a WARNING in the dry run and is snapshotted before the real run writes. After the real run the effect lists (place, id, enabled) of every other item on the track and of every item on other timelines using the same media are compared with before; a change is a leak. The UI is put back and the run is journalled. It is in the full profile only.
