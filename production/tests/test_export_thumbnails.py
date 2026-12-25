@@ -4,7 +4,8 @@ against the shared Resolve fakes: one grid from a timeline, a timeline item or a
 clip, the frames checked against that source's length, export_frame's output rules, the file
 on disk deciding the result, and nothing in the project changed.
 
-ExportThumbnails is not run live: the fake answers what the 21.2 stub describes.
+ExportThumbnails ran on all three sources on Resolve Studio 21.2.2 on 2026-12-25. The fake's grid is
+its own: Resolve put three 16:9 frames in one column.
 
 Run: /usr/bin/python3 -m unittest tests.test_export_thumbnails
 """

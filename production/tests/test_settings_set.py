@@ -5,7 +5,8 @@ is read back; a partial write names what took and what did not; a colour setting
 name and a timeline that follows its project are refused; settings nobody asked for and other
 timelines are compared; the project is exported, or the timeline copied, first.
 
-SetSettings is the 21.2 stub's and is not run live.
+Timeline.SetSettings ran on Resolve Studio 21.2.2 on 2026-12-25: beside a bad value it answered False
+and kept the good one, as the fake does. Project.SetSettings is not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_settings_set
 """

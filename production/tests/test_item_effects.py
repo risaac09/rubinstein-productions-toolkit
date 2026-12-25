@@ -8,7 +8,8 @@ back decides each result whatever the call answered, and effects that cannot be 
 kept apart from none, so nothing is added to an item whose list is unknown.
 
 The fake refuses AddEffect on a timeline that is not current, as Resolve Studio 21.2.2 did
-on 2026-12-25 (resolve-traps.md T69); SetIsEnabled and SetIndex are the stub's, not run live.
+on 2026-12-25 (resolve-traps.md T69). SetIsEnabled(False) and DeleteEffects ran there too;
+SetIsEnabled(True) and SetIndex are the stub's, not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_item_effects
 """

@@ -7,7 +7,9 @@ snapshot and read back from every album; the current album and the UI are put ba
 import, a grab of another number of stills, a still lost and another album that changed are
 all said; an album that cannot be read is kept apart from an empty one.
 
-The calls are the 21.2 stub's and are not run live.
+The calls ran on Resolve Studio 21.2.2 on 2026-12-25: a whole import, a grab of every clip and a
+delete added and took what the fakes do, though Resolve labels an imported still without the file's
+extension. The partial ones are not seen live.
 
 Run: /usr/bin/python3 -m unittest tests.test_still_albums
 """

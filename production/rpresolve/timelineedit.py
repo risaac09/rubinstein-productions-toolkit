@@ -3,10 +3,12 @@ timelineedit: writes that change which items a timeline holds, behind the MCP to
 insert_generator (Timeline.InsertOFXGeneratorIntoTimeline, InsertFusionGeneratorIntoTimeline and
 InsertGeneratorIntoTimeline) and scene_cuts (Timeline.DetectSceneCuts).
 
-None of these calls is run live. What is known comes from a title inserted the same way (T53 and
-T54 in resolve-traps.md, measured): it went in at the playhead on the Edit page's destination
-track, split the item under the playhead there, moved every later item of every video track, and
-was 120 frames long; with the destination track locked the call answered None. No call reads or
+A title inserted the same way (T53 and T54 in resolve-traps.md, measured) went in at the playhead
+on the Edit page's destination track, split the item under the playhead there, moved every later
+item of every video track, and was 120 frames long; with the destination track locked the call
+answered None. On Resolve Studio 21.2.2 on 2026-12-25 a standard and a Fusion generator did the
+same on a timeline with one video track, and the one OFX name tried answered None and changed
+nothing. An OFX generator that goes in and DetectSceneCuts are not run live. No call reads or
 sets the destination track, and none lists the generators. So the plan says what lies at and after
 the frame, and the real run reads every track before and after and lists every item that moved,
 was cut, is new or is gone.

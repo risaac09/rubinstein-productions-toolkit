@@ -4,7 +4,8 @@ Tests for export_lut (rpresolve.framewrite.export_lut) and validate_dctl
 written under export_frame's output rules, a .cube is read back from disk and kept only when
 it is whole; a DCTL is valid only on an answer of None from a call that is there and works.
 
-ExportLUT and ValidateDCTL are the 21.2 stub's and are not run live.
+On Resolve Studio 21.2.2 on 2026-12-25 ExportLUT wrote all four kinds and ValidateDCTL answered an
+error text for two sources; its None for a good source is the stub's and not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_export_lut
 """

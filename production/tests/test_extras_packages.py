@@ -4,7 +4,8 @@ against the shared Resolve fakes: a list that cannot be read is an error and nev
 install names the package, its download size and that a person must agree; both calls only queue,
 so the list read afterwards says what happened and a queued install is never called installed.
 
-The calls are the 21.2 stub's and are not run live.
+GetExtrasPackages ran on Resolve Studio 21.2.2 on 2026-12-25 and gave the fields the fakes give, every
+package installed. The install and uninstall calls are the stub's and are not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_extras_packages
 """

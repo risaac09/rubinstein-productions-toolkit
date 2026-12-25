@@ -783,7 +783,8 @@ def register(registry):
         "CompletionPercentage, EstimatedTimeRemaining, Error and the rest when given). status "
         "is null with a reason where it was not read, and a job may be running then. Resolve "
         "names no clip or timeline, and Complete may be an earlier job's. Render queue jobs "
-        "are in render_queue_status. Read-only. Not run live yet as a tool.",
+        "are in render_queue_status. Read-only. Ran on 21.2.2 on 2026-12-25 with no job under "
+        "way: every kind read Inactive.",
         obj({"kinds": {"type": "array", "minItems": 1, "uniqueItems": True,
                        "items": {"type": "string", "enum": list(resolve21.JOB_CALLS)},
                        "description": "Default: every kind."}}),
@@ -813,7 +814,7 @@ def register(registry):
         "and the current album's name; with album, only the albums of that name, with their "
         "stills' labels in order. stills is null where an album was not read. PowerGrade "
         "albums are shared by every project. Read-only; still_albums changes still albums. "
-        "Not run live yet.",
+        "Ran on 21.2.2 on 2026-12-25.",
         obj({"album": {"type": "string", "minLength": 1,
                        "description": "An album's exact name: list its stills' labels."},
              **paging(100)}),
@@ -830,7 +831,7 @@ def register(registry):
         "(Resolve's word: installed, downloading, installing or notInstalled), progress from 0 to "
         "1 of the phase the status names, download_bytes, installed_bytes and description. Fails, "
         "and never says none, when the list cannot be read. They are the application's, so no "
-        "project is needed. Read-only. Not run live yet.",
+        "project is needed. Read-only. Ran on 21.2.2 on 2026-12-25.",
         {"type": "object", "properties": {}, "additionalProperties": False},
         list_extras_packages, title="List Extras packages", annotations=READ,
         output_schema={"type": "object", "properties": {

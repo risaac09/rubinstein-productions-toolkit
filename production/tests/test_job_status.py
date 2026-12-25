@@ -4,7 +4,8 @@ Resolve fakes: each kind's answer comes back as Resolve gave it, a call that is 
 fails or that names no JobStatus is null with a reason and never 'Inactive', and nothing in
 the project is touched.
 
-The status words are the 21.2 stub's; the tool is not run live.
+The tool ran on Resolve Studio 21.2.2 on 2026-12-25 with no job under way and read Inactive for all
+six kinds; the other status words are the stub's.
 
 Run: /usr/bin/python3 -m unittest tests.test_job_status
 """

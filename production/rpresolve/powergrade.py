@@ -37,9 +37,10 @@ a timeline into one (Timeline.GrabAllStills). Still albums belong to the project
 snapshot comes first. A still has no id the API can read, so what changed is read as the
 number of stills and their labels, in every album, before and after. delete_stills takes stills
 out of a still album (GalleryStillAlbum.DeleteStills), each named by its place and its label; a
-PowerGrade album is not touched, since every project shares it. None of these calls is run live
-as a tool. ImportStills and GrabAllStills are made with the Color page open; whether they need
-it, or the Gallery panel as ExportStills does, is not known.
+PowerGrade album is not touched, since every project shares it. All of these calls ran and read
+back on Resolve Studio 21.2.2 on 2026-12-25: the grabbed stills landed in the album
+SetCurrentStillAlbum named. ImportStills and GrabAllStills are made with the Color page open;
+whether they need it, or the Gallery panel as ExportStills does, is not known.
 """
 
 import contextlib

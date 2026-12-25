@@ -6,14 +6,15 @@ rpresolve.resolve21: guarded Resolve 21.1/21.2.1 write workflows:
 - create_project: ProjectManager.CreateProject() gated strictly to personal mode + explicit switch confirmation
 - settings_set: Project.SetSettings() and Timeline.SetSettings(), several settings in one call, each
   read back. By Blackmagic's README the settings are applied one by one, useCustomSettings first, and a
-  False answer keeps what was applied before it. Not run live. Writes of one key stay with
-  api.set_setting_checked, and colour management with set_color_management.
+  False answer keeps what was applied before it. Timeline.SetSettings did so on 21.2.2 on
+  2026-12-25: beside a bad value the good one was kept. Project.SetSettings is not run live. Writes
+  of one key stay with api.set_setting_checked, and colour management with set_color_management.
 - motion_deblur: MediaPoolItem.RemoveMotionBlur() on one pool clip, which renders a new file and
   adds a new pool clip. Not run live. The stub names no output folder, so the new clip is found by
   reading the pool before and after, and its file by that clip's File Path.
 - extras_package: Resolve.InstallExtrasPackage() and UninstallExtrasPackage(), one package of the
   Extras Download Manager. By the stub both only queue. The packages are the application's and no
-  project's. Not run live.
+  project's. GetExtrasPackages ran on 21.2.2 on 2026-12-25; the two writes are not run live.
 """
 
 import contextlib

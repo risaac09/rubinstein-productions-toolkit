@@ -82,7 +82,8 @@ class Fake:
 
 class Thumbnails:
     """ExportThumbnails, on Timeline, TimelineItem and MediaPoolItem (Resolve 21.2): writes the
-    file and answers the near-square grid the stub describes. Not seen live."""
+    file and answers a near-square grid. Resolve Studio 21.2.2 keeps the sheet near square, not
+    the grid: three 16:9 frames came as one column of three rows (2026-12-25)."""
 
     on_thumbnails = None  # on_thumbnails(frames, opts) -> an answer to give in its place
 
@@ -211,8 +212,8 @@ PASTED_PROPERTIES = {"position": ("Pan", "Tilt"), "opacity": ("Opacity",), "scal
 
 class Effect(Fake):
     """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). The index
-    is the stub's: the 1-based place among the item's effects of one category. What the two
-    setters do is not seen live."""
+    is the stub's: the 1-based place among the item's effects of one category. On 21.2.2 an
+    effect switched off read as off; switching one on and SetIndex are not seen live."""
 
     def __init__(self, item, category, id, name=None, enabled=True):
         self.item, self.category, self.id = item, category, id
@@ -286,18 +287,18 @@ class Item(Thumbnails, Fake):
 
     def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
-    def DeleteEffects(self, effects):  # the stub's, not seen live
+    def DeleteEffects(self, effects):  # seen on 21.2.2: True, and it is gone
         _log(self, "DeleteEffects", self.uid, [e.id for e in effects])
         self.effects = [e for e in self.effects if e not in effects]
         return True
 
-    # Auto colour (Resolve 21.2), as the stub describes it and not seen live: None for an item
-    # with none, else whether it is enabled.
+    # Auto colour (Resolve 21.2), as seen on 21.2.2: None for an item whose auto colour was
+    # cleared, else whether it is enabled. The False for an item with none is not seen live.
     auto_color = None
 
     def GetAutoColorEnabled(self): return self.auto_color
 
-    def ExportLUT(self, export_type, path):  # the stub's; what Resolve writes is not seen live
+    def ExportLUT(self, export_type, path):  # 21.2.2 wrote each .cube with all its rows
         _log(self, "ExportLUT", self.uid, export_type, path)
         n = {Resolve.EXPORT_LUT_17PTCUBE: 17, Resolve.EXPORT_LUT_33PTCUBE: 33,
              Resolve.EXPORT_LUT_65PTCUBE: 65}.get(export_type)
@@ -323,8 +324,9 @@ class Item(Thumbnails, Fake):
         self.auto_color = None
         return True
 
-    # CopyAttributes (Resolve 21.1.2) and what reads its attributes, as the stub describes them
-    # and not seen live. paste_adds: the effects join the target's instead of replacing them.
+    # CopyAttributes (Resolve 21.1.2) and what reads its attributes, as the stub describes them.
+    # Seen on 21.2.2: scale, a grade and an OFX effect, which pasted twice stayed one (T73); the
+    # rest is not seen live. paste_adds: the effects join the target's instead of replacing them.
     clip_color, flags, item_markers, speed, paste_adds = "", (), {}, 100.0, False
 
     def GetProperties(self): return dict(self.props)
@@ -414,7 +416,7 @@ class Item(Thumbnails, Fake):
         _log(self, "CreateMagicMask", self.uid, mode)
         return self.mask_drawn
 
-    def RegenerateMagicMask(self):  # what it answers is not seen live
+    def RegenerateMagicMask(self):  # False with no stroke, seen on 21.2.2; else not seen live
         _log(self, "RegenerateMagicMask", self.uid)
         return self.mask_drawn
 
@@ -440,7 +442,7 @@ class Item(Thumbnails, Fake):
     def GetClipEnabled(self): return self.clip_enabled
     def GetLinkedItems(self): return list(self.linked)
 
-    def SetClipEnabled(self, enabled):  # the stub's, not seen live: this item alone
+    def SetClipEnabled(self, enabled):  # seen on 21.2.2: this item alone
         _log(self, "SetClipEnabled", self.uid, enabled)
         self.clip_enabled = enabled
         return True
@@ -533,8 +535,9 @@ class Timeline(Thumbnails, Fake):
     set_also = {}  # settings a SetSettings call changes besides
 
     def SetSettings(self, settings):
-        # As README.md says and not seen live: useCustomSettings first, the others one by one
-        # and only while it is '1', what was applied before a failure kept.
+        # As README.md says: useCustomSettings first, the others one by one and only while it is
+        # '1', what was applied before a failure kept. Seen on 21.2.2: beside a bad value the
+        # good one is kept and the answer is False; the rest is not seen live.
         _log(self, "SetSettings", dict(settings))
         ok = True
         for key in sorted(settings, key=lambda k: k != "useCustomSettings"):
@@ -900,7 +903,7 @@ class Project(Fake):
         self.groups.append(ColorGroup(name))
         return self.groups[-1]
 
-    def DeleteColorGroup(self, group):  # the stub's, not seen live: its clips are ungrouped
+    def DeleteColorGroup(self, group):  # seen on 21.2.2: its clips are ungrouped
         _log(self, "DeleteColorGroup", group.name)
         self.groups = [g for g in self.groups if g is not group]
         for tl in self.timelines:

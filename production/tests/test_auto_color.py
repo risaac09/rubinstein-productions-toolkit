@@ -5,7 +5,8 @@ GetAutoColorEnabled, no auto colour is kept apart from a state that cannot be re
 replaced auto colour is said in the plan, the timeline is current for the write, and the
 result names the frame each item was analysed at.
 
-The four calls are the 21.2 stub's and are not run live.
+The four calls ran on Resolve Studio 21.2.2 on 2026-12-25 and answered as the fakes do; which frame
+an apply analysed was not checked, so that rule is the stub's.
 
 Run: /usr/bin/python3 -m unittest tests.test_auto_color
 """

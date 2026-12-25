@@ -16,12 +16,12 @@ files are removed.
 
 export_thumbnails writes several frames of one timeline, one timeline item or one media pool
 clip as one labelled grid with ExportThumbnails (21.2, on all three classes). It changes
-nothing in the project and keeps the rules of a plain export_frame. ExportThumbnails is not
-run live.
+nothing in the project and keeps the rules of a plain export_frame. ExportThumbnails wrote a
+.jpg of each source on 21.2.2 on 2026-12-25, with another timeline current.
 
 export_lut writes the grade of one timeline item as a LUT file with TimelineItem.ExportLUT,
-under the same output rules, and counts the points of a .cube it wrote. ExportLUT is not run
-live.
+under the same output rules, and counts the points of a .cube it wrote. ExportLUT wrote all four
+kinds on 21.2.2 on 2026-12-25, each .cube with every row.
 
 Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
 src/server.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5 (timeline_frame,

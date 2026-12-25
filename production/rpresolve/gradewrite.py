@@ -9,7 +9,7 @@ color_versions deletes two things, each by its exact name: a local grade version
 the item's current nor its last (TimelineItem.DeleteVersionByName) and a colour group
 (Project.DeleteColorGroup), which by the stub ungroups its clips, so its two shared grades are
 gone. A copy that holds the thing is made first: _way_back for a version, a .drp for a group.
-Neither delete is run live.
+Both deletes ran and read back on Resolve Studio 21.2.2 on 2026-12-25.
 
 Ported in part from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
 src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72b95c5:
@@ -25,9 +25,10 @@ The plan, guard, journal and read-back are this toolkit's, and so are color_vers
 create_group, remove_from_group and rename_version (Project.AddColorGroup,
 TimelineItem.RemoveFromColorGroup and RenameVersionByName; they ran and read back on Resolve
 Studio 21.2.2 on 2026-12-25). auto_color's calls (TimelineItem.ApplyAutoColor,
-SetAutoColorEnabled, GetAutoColorEnabled and ClearAutoColor, 21.2) follow the stub and are not
-run live. magic_mask's TimelineItem.CreateMagicMask has answered False on an item nobody had
-drawn on (T21); a track of a drawn mask and RegenerateMagicMask are not run live.
+SetAutoColorEnabled, GetAutoColorEnabled and ClearAutoColor, 21.2) ran and read back there too;
+which frame an apply analysed was not checked, so that rule is the stub's. magic_mask's
+TimelineItem.CreateMagicMask (T21) and RegenerateMagicMask answered False on an item nobody had
+drawn on; neither is run live on a drawn mask.
 """
 
 import contextlib

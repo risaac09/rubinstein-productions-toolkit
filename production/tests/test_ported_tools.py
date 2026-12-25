@@ -106,7 +106,7 @@ class GItem(rf.Item):
             self.version = {"versionName": new, "versionType": kind}
         return True
 
-    def DeleteVersionByName(self, name, kind):  # the stub's, not seen live
+    def DeleteVersionByName(self, name, kind):  # seen on 21.2.2: True, the others stay
         rf.CALLS.append(("Item", "DeleteVersionByName", (name, kind)))
         self.versions = [v for v in self.versions if v != name]
         return True

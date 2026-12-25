@@ -8,11 +8,12 @@ Measured on Resolve Studio 21.2.2 on 2026-12-25 (resolve-traps.md T69): AddEffec
 False and adds nothing on a timeline that is not current; with its timeline current it adds
 the effect, and GetEffects lists it at once. Ids are paths such as
 "Resolve FX/Resolve FX Color/Dehaze", and an effect applied by hand is listed too. So every
-write here makes the timeline current first and puts the UI back. SetIsEnabled, SetIndex and
-DeleteEffects are not run live, and neither is whether they need it. Every write is read back through a
-fresh GetEffects. That read decides whether a write took; what the call answered is only
-reported beside it. A list that cannot be read is kept apart from an empty one, and no write
-is planned on it.
+write here makes the timeline current first and puts the UI back. SetIsEnabled(False) and
+DeleteEffects ran and read back there on the same day, and GetEffects read an effect on a
+timeline that was not current. SetIsEnabled(True) and SetIndex are not run live, nor is whether
+the three need the timeline current. Every write is read back through a fresh GetEffects. That
+read decides whether a write took; what the call answered is only reported beside it. A list
+that cannot be read is kept apart from an empty one, and no write is planned on it.
 
 remove deletes one named effect per item with its settings, which no call reads. So the timeline is
 duplicated first, an [auto] one too, and the copy must list the same effects

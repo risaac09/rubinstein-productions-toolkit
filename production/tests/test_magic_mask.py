@@ -3,8 +3,8 @@ Tests for magic_mask (rpresolve.gradewrite.magic_mask), through the MCP server a
 shared Resolve fakes: it plans first, tracks or regenerates with the timeline current on the
 Color page, and reports the call's answer as the only evidence, never as read back.
 
-CreateMagicMask answered False live on an item nobody had drawn on (T21). A track of a drawn
-mask and RegenerateMagicMask are not run live.
+CreateMagicMask (T21) and RegenerateMagicMask answered False live on an item nobody had drawn on.
+Neither is run live on a drawn mask.
 
 Run: /usr/bin/python3 -m unittest tests.test_magic_mask
 """

@@ -5,8 +5,9 @@ is found by reading every track before and after, and every other change is list
 job is followed and called complete only when it was seen to run or to end after the call.
 
 The fake inserts as Resolve did for a title (resolve-traps.md T53, measured): on V1, splitting
-the item under the playhead and moving every later item of every video track by 120 frames. The
-generator calls and DetectSceneCuts themselves are not run live.
+the item under the playhead and moving every later item of every video track by 120 frames. A
+standard and a Fusion generator did so on 21.2.2 on 2026-12-25, on a timeline with one video
+track. An OFX generator that goes in and DetectSceneCuts are not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_timeline_edits
 """

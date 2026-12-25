@@ -2780,7 +2780,7 @@ def register(registry):
         "new, empty colour group `group`, takes no timeline and no items, snapshots nothing "
         "and is read back from the project's group list. Versions are local only, since a "
         "remote one is shared with every timeline using the clip. TWO ACTIONS DELETE, one named "
-        "thing each, and are not run live yet: delete_version (the local version `name` of each "
+        "thing each: delete_version (the local version `name` of each "
         "item, never its current or its only one; the real run makes the timeline current and "
         "duplicates it first, an [auto] one too, and `way_back` says what holds the version) and "
         "delete_group (the project's colour group `group`: it takes no timeline and no items, "
@@ -2836,8 +2836,8 @@ def register(registry):
         "effect lists of every other item on this track and of every item on other "
         "timelines using the same media are compared with before; a change is reported as "
         "a leak. The real run makes the timeline current, which AddEffect needs (T69), and "
-        "puts the UI back. enable, disable, move and remove are not run live yet. Dry run "
-        "first; the real run needs its plan_sha.",
+        "puts the UI back. add, disable and remove ran on 21.2.2; enable and move are not run "
+        "live yet. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(effects.ACTIONS)},
@@ -3007,8 +3007,8 @@ def register(registry):
         "the plan stale. " + WARN + "Refused: an item with no node graph, a remote grade "
         "version, a state that cannot be read (kept apart from an item with no auto "
         "colour), enable or disable on an item with none. " + LEAK + "The auto colour state "
-        "is compared too. Automatic colour is a starting point to judge by eye. Not run live "
-        "yet. Dry run first; the real run needs its plan_sha.",
+        "is compared too. Automatic colour is a starting point to judge by eye. Every "
+        "action ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(gradewrite.AUTO_COLOR)},
@@ -3025,7 +3025,7 @@ def register(registry):
         "Track, or regenerate, the Magic Mask a person has already drawn on named items of one "
         "video track: track (TimelineItem.CreateMagicMask with mode F forward, B backward or "
         "BI both ways) or regenerate (RegenerateMagicMask, no mode). It draws nothing: the "
-        "stroke is a screen step on the Color page, and CreateMagicMask answered False on an "
+        "stroke is a screen step on the Color page, and both calls answered False on an "
         "item nobody had drawn on (T21). NOTHING IS READ BACK: no scripting call reads a "
         "mask's track, so the call's answer is the only evidence, `verified` is always false "
         "and a person must look at the mask over the whole clip; a preview of a re-tracked "
@@ -3035,7 +3035,7 @@ def register(registry):
         "grade version. " + LEAK + "Another item's mask cannot be compared. The real run "
         "makes the timeline current, opens the Color page and puts the UI back. It holds the "
         "Resolve lock while it tracks, so give few items; a cancel stops before the next one. "
-        "A track of a drawn mask is not run live yet, nor is regenerate. Dry run first; the "
+        "Neither is run live yet on a drawn mask. Dry run first; the "
         "real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
@@ -3125,7 +3125,8 @@ def register(registry):
         "smaller cells. The path is absolute, .jpg, .png or .tif, must not exist, and is "
         "refused inside a git tree or iCloud. Nothing in the project changes; the current "
         "timeline, page and the timeline's playhead are put back. The file is checked on "
-        "disk, and width, height, columns and rows are reported. Not run live yet. Dry run "
+        "disk, and width, height, columns and rows are reported. All three sources ran on "
+        "21.2.2 on 2026-12-25. Dry run "
         "first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
@@ -3162,7 +3163,8 @@ def register(registry):
         "puts the UI back. A .cube is read back from disk: it must state the size asked for "
         "and hold every row, or it is removed and the run fails. The inside of a .vlt is not "
         "checked. The item's grade is part of the plan, so a change to it makes the plan "
-        "stale. Refused: an item with no node graph. Not run live yet. Dry run first; the "
+        "stale. Refused: an item with no node graph. All four kinds ran on 21.2.2 on "
+        "2026-12-25. Dry run first; the "
         "real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
@@ -3230,7 +3232,8 @@ def register(registry):
         "deletes no album, and a PowerGrade album is never written. The real run exports the "
         "project as a .drp first (the way back for a deleted still), makes the timeline "
         "current (grab_all), opens the Color page (all but create), and puts the "
-        "current album, page, timeline and playhead back. Not run live yet. Dry run first; "
+        "current album, page, timeline and playhead back. Every action ran on 21.2.2 on "
+        "2026-12-25. Dry run first; "
         "the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
@@ -3727,15 +3730,16 @@ def register(registry):
         "fusion (InsertFusionGeneratorIntoTimeline) or standard (InsertGeneratorIntoTimeline). "
         "IT CAN CUT AND MOVE OTHER ITEMS: a title inserted this way went onto the Edit page's "
         "destination track, which no call reads or sets, split the item under the playhead and "
-        "moved every later item of every video track (T53). The dry run counts what lies under "
-        "and after the frame. Every track is read before and after: `inserted` is the new item "
-        "found at the frame and decides ok, `changed` lists every other item that moved, was "
+        "moved every later item of every video track (T53), and a generator did the same on V1. The "
+        "dry run counts what lies under and after the frame. Every track is read before and "
+        "after: `inserted` is the new item found at the frame and decides ok, `changed` lists every other item that moved, was "
         "cut, is new or is gone (exit_status 2), and another timeline that changed is a leak. No "
         "call lists the generators, so a wrong name shows only as nothing inserted, and the "
         "length is Resolve's own (`frames` in the result). " + WARN + "Refused: a frame past the "
         "end, a track that cannot be read, a playhead that does not read back. The real run "
         "makes the timeline current, opens the Edit page, sets the playhead, and puts the UI "
-        "back. No tool takes the generator out again. Not run live yet. Dry run first; the real "
+        "back. No tool takes the generator out again. standard and fusion ran on 21.2.2 on "
+        "2026-12-25; the one ofx name tried inserted nothing. Dry run first; the real "
         "run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field,
@@ -3802,8 +3806,8 @@ def register(registry):
         "is never done. The change is to the application and not to the project, which is named "
         "for the pin and the journal, so no snapshot is taken. Refused: a name the list lacks, an "
         "install of a package that is installed or on its way, an uninstall of one that is not "
-        "installed or is being installed. Not run live yet. Dry run first; the real run needs its "
-        "plan_sha.",
+        "installed or is being installed. Neither call is run live yet. Dry run first; the real run "
+        "needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "action": {"type": "string", "enum": ["install", "uninstall"]},
@@ -3865,7 +3869,8 @@ def register(registry):
         "management. Also refused: a name GetSettings does not list, and a timeline setting "
         "while the timeline follows the project's, unless useCustomSettings '1' is given "
         "too. Scope project exports a .drp first; " + WARN + "The real run makes the "
-        "timeline current and puts the UI back. Not run live yet. Dry run first; the real "
+        "timeline current and puts the UI back. Scope timeline ran on 21.2.2 on 2026-12-25, "
+        "scope project is not run live yet. Dry run first; the real "
         "run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
