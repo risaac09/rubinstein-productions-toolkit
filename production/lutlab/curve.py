@@ -1,7 +1,7 @@
 """lutlab.curve: one guarded S-curve per shot, as control points and a .cube.
 
   ~/.venvs/rp-tools/bin/python -m lutlab curve SHOT [SHOT ...] --in SPACE [--work di] [--frames 5]
-        [--cap 1.6] [--mode rgb|luma] [--size 33|65] [--out DIR] [--name NAME] [--overwrite]
+        [--cap 1.6] [--mode luma|rgb] [--size 33|65] [--out DIR] [--name NAME] [--overwrite]
         -> DIR/curve.json, DIR/curve.md, DIR/<shot>.curve.cube for every shot that takes a curve
 
 The curve acts on the working space's code values (--work, DaVinci Intermediate by default), black and
@@ -143,7 +143,7 @@ def failed(m):
     return [name for name, passed in checks.items() if not passed]
 
 
-def solve(frames, src, work="di", cap=CAP, mode="rgb"):
+def solve(frames, src, work="di", cap=CAP, mode="luma"):
     """frames: float RGB code values in src. -> {pivot, k, stopped_by, points, metrics} for the shot.
     One curve for the whole shot: pivot from all frames together, k the largest every frame accepts."""
     lins = [f for f in (active(spaces.to_lin709(np.asarray(c, np.float64), src)) for c in frames) if f is not None]
@@ -218,7 +218,7 @@ def add_arguments(p):
     p.add_argument("--work", default="di", help="the space the curve acts in (default di)")
     p.add_argument("--frames", type=int, default=5)
     p.add_argument("--cap", type=float, default=CAP)
-    p.add_argument("--mode", choices=("rgb", "luma"), default="rgb")
+    p.add_argument("--mode", choices=("luma", "rgb"), default="luma")
     p.add_argument("--size", type=int, default=33, choices=SIZES)
     p.add_argument("--out")
     p.add_argument("--name", default="curve")

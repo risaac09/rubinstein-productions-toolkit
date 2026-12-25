@@ -39,7 +39,7 @@
         per-shot exposure and white balance for video (a clip or a folder of frames): the cheek's L* and a neutral's
         a*, b* onto the target, skin hue left alone; balance.json (rows and a set table), balance.md, and per shot
         NAME.cc (ASC CDL in the camera's code values) and NAME.cube
-  curve SHOT [SHOT ...] --in SPACE [--work di] [--frames 5] [--cap 1.6] [--mode rgb|luma] [--size 33|65] [--out DIR] [--name NAME]
+  curve SHOT [SHOT ...] --in SPACE [--work di] [--frames 5] [--cap 1.6] [--mode luma|rgb] [--size 33|65] [--out DIR] [--name NAME]
         one guarded S-curve per shot in the working space, pivot at the shot's median: curve.json, curve.md and,
         for each shot that takes a curve, NAME.curve.cube and five control points for a hand-drawn curve
   shot-match --ref REF --src SRC [--space srgb] [--min-corr 0.8] [--size 65|33] [--out DIR] [--name NAME] [--overwrite]

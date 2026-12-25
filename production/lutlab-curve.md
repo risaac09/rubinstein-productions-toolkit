@@ -7,7 +7,7 @@ One contrast S-curve per shot, chosen by measurement: the pivot sits at the shot
 ```bash
 cd production
 ~/.venvs/rp-tools/bin/python -m lutlab curve SHOT [SHOT ...] --in r709 [--work di] [--frames 5] \
-    [--cap 1.6] [--mode rgb|luma] [--size 33|65] --out DIR [--name NAME] [--overwrite]
+    [--cap 1.6] [--mode luma|rgb] [--size 33|65] --out DIR [--name NAME] [--overwrite]
 ```
 
 Output goes to `--out` or `$LUTLAB_OUT/<name>`: `curve.json`, `curve.md` (the table below, one row per shot) and `<shot>.curve.cube` for every shot that takes a curve. Like everything in lutlab, it refuses a git work tree and the iCloud folders, and never replaces a file without `--overwrite`.
@@ -27,7 +27,7 @@ Output goes to `--out` or `$LUTLAB_OUT/<name>`: `curve.json`, `curve.md` (the ta
 4. **Search the strength.** `k` is the slope at the pivot. The command tries 1.05, 1.10 and so on up to `--cap`, and keeps the largest `k` that every sampled frame accepts under the guardrails. One curve per shot, so the grade does not change between frames.
 5. **Leave it alone at k = 1.00.** No cube is written, and the row says which guardrail stopped the search.
 
-`--mode rgb` curves each channel, as a ganged curve in a grading tool does; it adds chroma (16% on average in the test set) and shifts hue slightly. `--mode luma` curves the luminance and keeps the RGB ratios; chroma and hue stay within 0.1. Both give the same contrast. Which looks right is a choice for the eye.
+`--mode luma`, the default, curves the luminance and keeps the RGB ratios; chroma and hue stay within 0.1. `--mode rgb` curves each channel, as a ganged curve in a grading tool does; it adds chroma (16% on average in the test set) and shifts hue slightly. Both give the same contrast. Which looks right is a choice for the eye; luma is the default because it changes one thing.
 
 ## The guardrails
 
@@ -47,7 +47,7 @@ The numbers are constants at the top of `lutlab/curve.py`. They were set by read
 ## Using the result in Resolve
 
 - **Cube:** put `<shot>.curve.cube` on a node of that clip. It is working space in, working space out, so it belongs in a colour managed project whose timeline space is `--work`.
-- **By hand:** the row lists five points as `input, output` in working code values: toe, pivot, shoulder, display white pinned, and one on the diagonal above white. In the Custom Curves graph, input is the horizontal axis as a fraction of its width. An editor's spline through the points is close to the curve, not equal to it; the cube is exact.
+- **By hand:** a ganged curve drawn through the points is the `rgb` result. For the `luma` result, draw them on the luminance curve alone. The row lists five points as `input, output` in working code values: toe, pivot, shoulder, display white pinned, and one on the diagonal above white. In the Custom Curves graph, input is the horizontal axis as a fraction of its width. An editor's spline through the points is close to the curve, not equal to it; the cube is exact.
 
 ## Why an S-curve, and why guarded
 
