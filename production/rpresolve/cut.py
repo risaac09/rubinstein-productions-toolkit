@@ -45,6 +45,9 @@ reads each new timeline's settings around those writes and names any key that
 reads differently in the result's settings_drift. It is reported, never
 corrected. With the guard off, nothing is read and settings_drift is None.
 
+A manifest's cutaways go on V2 of each 16:9, picture only, from files that are already in
+the media pool; a 9x16 or 1x1 copy keeps them, each filled to the frame and centre-cropped.
+
 A span covers source frames [round(in*fps), round(out*fps)). Resolve's
 AppendToTimeline endFrame is exclusive (measured on Ep 002: the old script's
 round(out*fps) - 1 lost one frame per span), so endFrame = round(out*fps).
@@ -55,6 +58,7 @@ import re
 
 from . import api
 from . import cutlist
+from .ingest import norm_path
 from . import reframe as rf
 from . import settingsguard
 
@@ -104,6 +108,64 @@ def find_source_item(root, sha256, size_hint=None):
     return None
 
 
+def find_path_item(root, path):
+    """The first media-pool clip whose file is path, or None. A cutaway's file has no sha256."""
+    want, stack = norm_path(path), [root]
+    while stack:
+        folder = stack.pop()
+        for clip in folder.GetClipList() or []:
+            if norm_path(clip.GetClipProperty("File Path") or "") == want:
+                return clip
+        stack.extend(folder.GetSubFolderList() or [])
+    return None
+
+
+def cutaway_rows(manifest):
+    """The manifest's cutaways as cut places them: [{index, path, in, frame, frames}], frames
+    at the manifest's rate, which is the rate cut builds at."""
+    return [{"index": k, "path": c["path"], "in": float(c["in"]), "frame": c["frame"],
+             "frames": cutlist.frames(c, manifest["fps"])}
+            for k, c in enumerate(manifest.get("cutaways") or [], 1)]
+
+
+def place_cutaways(tl, media_pool, have, cutaways, fps, size, problems):
+    """Cutaways on V2 of the current timeline, placed and read back as assemble_timeline does
+    it: picture only, the audio left as it was. have is path -> its media-pool clip."""
+    from . import cmd_assemble  # here, not at the top: cmd_assemble imports this module
+    plan = {"track": 1, "squeeze": [], "cutaways": cutaways}
+    return cmd_assemble._cutaways(tl, media_pool, have, plan, fps, size[0], size[1], problems)
+
+
+def cutaway_items(tl, have, cutaways, fps=None):
+    """([(cutaway, V2 item)], problems): each cutaway where the manifest puts it, on its file.
+    With fps (an existing timeline) the source start is checked too, and V2 may hold nothing
+    more: a cutaway since dropped from the manifest would be copied into a version."""
+    from . import cmd_assemble
+    first, items = tl.GetStartFrame(), tl.GetItemListInTrack("video", 2) or []
+    at = {it.GetStart() - first: it for it in items}
+    found, problems = [], []
+    if fps and len(items) > len(cutaways):
+        problems.append(f"V2 holds {len(items)} items for {len(cutaways)} cutaway(s)")
+    for c in cutaways:
+        it, who = at.get(c["frame"]), f"cutaway {c['index']}"
+        if it is None or it.GetDuration() != c["frames"]:
+            problems.append(f"{who} is not on V2 at frame {c['frame']} for {c['frames']} frames")
+            continue
+        clip_of = api._safe_call(it, "GetMediaPoolItem")
+        path = api._safe_call(clip_of, "GetClipProperty", "File Path") if clip_of else None
+        if path and norm_path(path) != norm_path(c["path"]):
+            problems.append(f"{who} on V2 is {it.GetName()}, not {os.path.basename(c['path'])}")
+            continue
+        if fps:
+            want = int(round(c["in"] * cmd_assemble._clip_fps(have[c["path"]], fps)))
+            got = api._safe_call(it, "GetSourceStartFrame")
+            if got not in (None, want):
+                problems.append(f"{who}: source starts at {got}, expected {want}")
+                continue
+        found.append((c, it))
+    return found, problems
+
+
 def timeline_names(project):
     return {project.GetTimelineByIndex(i).GetName(): project.GetTimelineByIndex(i)
             for i in range(1, (project.GetTimelineCount() or 0) + 1)}
@@ -121,9 +183,10 @@ def span_item(item, span):
     return item[span.get("source")] if isinstance(item, dict) else item
 
 
-def build_clip(project, media_pool, item, clip, fps, prefix, check=None):
+def build_clip(project, media_pool, item, clip, fps, prefix, check=None, cutaways=(), have=None):
     """Build one clip's 16:9 timeline and read it back. item is the source's
-    media-pool clip, or {span "source": clip} when the spans name several. Returns
+    media-pool clip, or {span "source": clip} when the spans name several. cutaways
+    (cutaway_rows) go on V2 once the spans read back clean, from have[path]. Returns
     {name, frames_expected, frames, items, ok, reason, left_behind, warnings,
     settings_drift}: a timeline created and then failing its read-back is
     named there. settings_drift is settingsguard's report on the timeline's
@@ -174,6 +237,10 @@ def build_clip(project, media_pool, item, clip, fps, prefix, check=None):
                                       "trackIndex": 1, "recordFrame": record}])
         record += b - a
     out["items"], out["frames"], problems = read_back_wide(tl, clip, fps, item if isinstance(item, dict) else None)
+    if cutaways and not problems:
+        if check:
+            check()
+        out["cutaways"] = place_cutaways(tl, media_pool, have, cutaways, fps, WIDE, problems)
     out["reason"] = "; ".join(problems)
     out["ok"] = not problems
     if problems:
@@ -343,7 +410,8 @@ def item_plans(clip, aspect, src, scaling=rf.SCALE_TO_FIT):
     return plans
 
 
-def build_aspect(project, wide_tl, clip, src, prefix, aspect="9x16", check=None, scaling=None):
+def build_aspect(project, wide_tl, clip, src, prefix, aspect="9x16", check=None, scaling=None,
+                 cutaways=(), have=None):
     """Duplicate a built 16:9 timeline as the clip's `aspect` version (9x16
     or 1x1): set its resolution, give each V1 item its span's transform and
     read every property back. Returns {name, kind, ok, reason, unreframed,
@@ -439,6 +507,18 @@ def build_aspect(project, wide_tl, clip, src, prefix, aspect="9x16", check=None,
                                  "fills": p["fills"], "bars": p["bars"]})
     except api.WriteNotApplied as e:
         return left(str(e))
+    cropped = []
+    if cutaways:
+        # The duplicate carries V2. A cutaway has no reframe: it fills the frame, centred.
+        found, problems = cutaway_items(tl, have, cutaways)
+        if not problems:
+            from . import cmd_assemble
+            for c, it in found:
+                if cmd_assemble._fill(it, have[c["path"]], {"squeeze": []}, c["path"],
+                                      *ASPECT_SIZES[aspect], problems, f"cutaway {c['index']}"):
+                    cropped.append(str(c["index"]))
+        if problems:
+            return left("; ".join(problems))
     distinct = {tuple(sorted(i["props"].items())) for i in out["items"]}
     out["props"] = out["items"][0]["props"] if len(distinct) == 1 else None
     out["bars"] = [f"span {p['span']}: {p['bars']}" for p in plans if p["bars"]]
@@ -447,6 +527,9 @@ def build_aspect(project, wide_tl, clip, src, prefix, aspect="9x16", check=None,
         warnings.append("reframed from the clip's hand-set face_x; nothing checked the face "
                         "inside this crop (reframe-plan does)")
     warnings += [f"span {p['span']}: {p['review']}" for p in plans if p["review"]]
+    if cropped:
+        warnings.append(f"cutaway(s) {', '.join(cropped)} are centre-cropped to fill {aspect}; "
+                        "nothing reframes them, so check each")
     if not rf.TILT_CONFIRMED and any(abs(p["props"].get("Tilt", 0.0)) > 1e-6 for p in plans):
         warnings.append("Tilt is set on at least one item; its sign (up is positive) is not yet "
                         "confirmed on a render, so check a still")

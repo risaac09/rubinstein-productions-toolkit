@@ -62,8 +62,8 @@ size and sound are assumed (DEFAULT_SIZE, DEFAULT_AUDIO, 00:00:00:00) and
 the summary says so.
 
 The output names client media, so it is refused inside any git working tree,
-and refused when --out is the manifest or the source. It is written to a
-temporary file that then replaces --out.
+and refused when --out is the manifest or a media file it names. It is written
+to a temporary file that then replaces --out.
 
 Reel fields (production/reel.md), FCPXML only; EDL and OTIO warn that they
 drop them: a span's "transition" ({type: dissolve, frames}: a Cross
@@ -71,9 +71,13 @@ Dissolve centred on the cut into it, refused without source handles),
 "scale" (a static zoom, written as an adjust-transform) and "layer"
 ({path}: a clip with alpha on the lane above the span); the manifest's
 "music" ({path, in}: a bed on the lane below, from record 0). Not handled:
-other transitions, speed changes, reframes, captions, markers, split edits
-across a change of source, and the manifest's `cutaways` (a warning names them). See
-production/interchange.md.
+other transitions, speed changes, reframes, captions, markers and split edits
+across a change of source. See production/interchange.md.
+
+Cutaways (production/manifest.md): B-roll over the spans, picture only, at its
+frame and from its in point. FCPXML writes a connected clip on lane 1 with
+srcEnable="video" (a span's layer then takes lane 2), OTIO a V2 track; an EDL
+has one video track, so it leaves them out and says so.
 """
 
 import argparse
@@ -343,10 +347,48 @@ def timeline(manifest, clip=None, fps=None, media=None, media_root=None, title=N
         src["frames"] = src["frames"] or max(max(e["v_out"], e["a_out"])
                                             for e in events if e["src"] == sid)
     extras = _extras(c, manifest, events, by_id, rec, rate, fr, media_root, warnings)
-    warnings += cutlist.unbuilt_lines(manifest, "interchange", ("cutaways",))
     return {"title": _one_line(title or c["name"]), "clip": c["name"], "rate": rate, "drop": drop,
             "record_start": record_start, "source": first, "sources": by_id, "events": events,
-            "frames": rec, "warnings": warnings, **extras}
+            "frames": rec, "warnings": warnings,
+            "cutaways": _cutaways(manifest, rec, rate, fr, media_root, warnings), **extras}
+
+
+def _cutaways(manifest, total, rate, fr, media_root, warnings):
+    """The manifest's cutaways: {path, name, url, rate, tc, start, src_in, frames, size, audio,
+    rec_in, rec_out}. start, src_in and frames count at the file's own rate, rec_in and rec_out
+    at the timeline's. A file not on this machine is taken to run at the timeline's rate from
+    00:00:00:00, and a warning says so."""
+    out, probes, end = [], {}, 0
+    for k, c in enumerate(manifest.get("cutaways") or [], 1):
+        path, name = c["path"], os.path.basename(c["path"])
+        if path not in probes:
+            probes[path] = probe(path) if os.path.isfile(path) else None
+            if probes[path] is None:
+                warnings.append(f"{name} is not on this machine, so it was not probed: its rate is "
+                                "taken as the timeline's and its timecode as 00:00:00:00")
+        m = probes[path] or {"rate": None, "tc": None, "frames": None, "size": None, "audio": None}
+        own, tc = m["rate"] or rate, m["tc"]
+        if tc and ";" in tc and own not in captions.DROP_FRAME:
+            raise InterchangeError(f"{name}: its timecode {tc} is drop-frame at {fmt_rate(own)} fps; "
+                                   "drop-frame is counted only at 29.97 and 59.94")
+        # a build at another rate than the manifest's keeps the frame at its time
+        rec_in = cutlist.frame(c["frame"] / float(manifest["fps"]), fr)
+        n = cutlist.frames(c, fr)
+        if n < 1 or rec_in < end or rec_in + n > total:
+            raise InterchangeError(f"cutaway {k} lands on frames {rec_in} to {rec_in + n - 1} at "
+                                   f"{fmt_rate(rate)} fps, which overlaps the cutaway before it or "
+                                   f"runs past the {total} frames")
+        src_in = cutlist.frame(c["in"], own)
+        src_out = src_in + math.ceil(n * own / rate)
+        if m["frames"] and src_out > m["frames"]:
+            raise InterchangeError(f"cutaway {k} runs past the end of {name} ({m['frames']} frames)")
+        url = posixpath.join(media_root, name) if media_root else os.path.abspath(path)
+        out.append({"path": path, "name": name, "url": "file://" + quote(url), "rate": own,
+                    "tc": tc, "start": tc_frames(tc, own) if tc else 0, "src_in": src_in,
+                    "frames": m["frames"] or src_out, "size": m["size"] or DEFAULT_SIZE,
+                    "audio": m["audio"], "rec_in": rec_in, "rec_out": rec_in + n})
+        end = rec_in + n
+    return out
 
 
 def _extras(c, manifest, events, by_id, total, rate, fr, media_root, warnings):
@@ -469,6 +511,9 @@ def _reel_fields_dropped(tl, fmt):
 def edl(tl):
     """CMX 3600 text."""
     _reel_fields_dropped(tl, "edl")
+    note = "edl has one video track, so the cutaways are left out; write fcpxml or otio to keep them"
+    if tl["cutaways"] and note not in tl["warnings"]:
+        tl["warnings"].append(note)
     rate, drop = tl["rate"], tl["drop"]
     r0 = tl["record_start"]
     rows = []
@@ -527,9 +572,33 @@ def fcpxml(tl):
             asset["format"] = "r1"
         ET.SubElement(ET.SubElement(res, "asset", asset), "media-rep", kind="original-media",
                       src=f["url"])
+    broll = {}  # cutaway path -> asset id
+    for c in tl["cutaways"]:
+        if c["path"] in broll:
+            continue
+        same = next((sid for sid, s in tl["sources"].items() if s["path"] == c["path"]), None)
+        if same is not None:  # B-roll from a file the spans play: one asset
+            broll[c["path"]] = ref[same]
+            continue
+        fmt = "r1"
+        if c["rate"] != rate or tuple(c["size"]) != (w, h):
+            fmt = f"r{len(res) + 1}"
+            ET.SubElement(res, "format", id=fmt, frameDuration=fcp_time(1, c["rate"]),
+                          width=str(c["size"][0]), height=str(c["size"][1]), colorSpace=COLOR_SPACE)
+        broll[c["path"]] = f"r{len(res) + 1}"
+        frames = max(x["frames"] for x in tl["cutaways"] if x["path"] == c["path"])
+        asset = {"id": broll[c["path"]], "name": c["name"], "start": fcp_time(c["start"], c["rate"]),
+                 "duration": fcp_time(frames, c["rate"]), "hasVideo": "1", "format": fmt,
+                 "hasAudio": "1" if c["audio"] else "0"}
+        if c["audio"]:
+            asset.update(audioSources=str(c["audio"]["streams"]),
+                         audioChannels=str(c["audio"]["channels"]),
+                         audioRate=str(c["audio"]["rate"]))
+        ET.SubElement(ET.SubElement(res, "asset", asset), "media-rep", kind="original-media",
+                      src=c["url"])
     dissolve = None
     if any(e.get("transition") for e in tl["events"]):
-        dissolve = f"r{len(ref) + len(lane_ref) + 2}"
+        dissolve = f"r{len(res) + 1}"
         ET.SubElement(res, "effect", id=dissolve, name=DISSOLVE, uid=DISSOLVE_UID)
     event = ET.SubElement(ET.SubElement(root, "library"), "event", name=tl["title"])
     seq = ET.SubElement(ET.SubElement(event, "project", name=tl["title"]), "sequence", format="r1",
@@ -550,6 +619,8 @@ def fcpxml(tl):
         if (e["a_in"], e["a_out"]) != (e["v_in"], e["v_out"]):
             clip.update(audioStart=t(s0 + e["a_in"]), audioDuration=t(e["a_out"] - e["a_in"]))
         el = ET.SubElement(spine, "asset-clip", clip)
+        if e.get("scale"):  # before the connected clips, as the DTD orders them
+            ET.SubElement(el, "adjust-transform", scale=f"{e['scale']:g} {e['scale']:g}")
         # a connected clip's offset counts from its parent's `start`
         local = s0 + e["v_in"]
         music = tl.get("music")
@@ -560,9 +631,14 @@ def fcpxml(tl):
         if e.get("layer"):
             f = tl["lanes"][e["layer"]["path"]]
             ET.SubElement(el, "asset-clip", ref=lane_ref[e["layer"]["path"]], name=f["name"],
-                          lane="1", offset=t(local), start="0s", duration=t(e["layer"]["frames"]))
-        if e.get("scale"):
-            ET.SubElement(el, "adjust-transform", scale=f"{e['scale']:g} {e['scale']:g}")
+                          lane="2" if tl["cutaways"] else "1", offset=t(local), start="0s",
+                          duration=t(e["layer"]["frames"]))
+        for c in tl["cutaways"]:  # anchored to the span it starts over, and may run past it
+            if e["rec_in"] <= c["rec_in"] < e["rec_out"]:
+                ET.SubElement(el, "asset-clip", ref=broll[c["path"]], name=c["name"], lane="1",
+                              offset=t(local + c["rec_in"] - e["rec_in"]),
+                              start=fcp_time(c["start"] + c["src_in"], c["rate"]),
+                              duration=t(c["rec_out"] - c["rec_in"]), srcEnable="video")
     ET.indent(root)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n\n'
             + ET.tostring(root, encoding="unicode") + "\n")
@@ -577,28 +653,46 @@ def otio(tl):
         raise InterchangeError("some sources have sound and some have none; OTIO's audio track "
                                "would not line up. Write fcpxml or edl")
 
-    def rt(f):
-        return {"OTIO_SCHEMA": "RationalTime.1", "rate": rate, "value": float(f)}
+    def rt(f, r=rate):
+        return {"OTIO_SCHEMA": "RationalTime.1", "rate": r, "value": float(f)}
 
-    def tr(a, d):
-        return {"OTIO_SCHEMA": "TimeRange.1", "duration": rt(d), "start_time": rt(a)}
+    def tr(a, d, r=rate):
+        return {"OTIO_SCHEMA": "TimeRange.1", "duration": rt(d, r), "start_time": rt(a, r)}
+
+    def media_clip(name, url, used, available):
+        ref = {"OTIO_SCHEMA": "ExternalReference.1", "metadata": {}, "name": name,
+               "available_range": available, "available_image_bounds": None, "target_url": url}
+        return {"OTIO_SCHEMA": "Clip.2", "metadata": {}, "name": name,
+                "source_range": used, "effects": [], "markers": [], "enabled": True,
+                "media_references": {"DEFAULT_MEDIA": ref},
+                "active_media_reference_key": "DEFAULT_MEDIA"}
 
     def clip(e, a, b):
         src = tl["sources"][e["src"]]
         s0 = src["start"]
-        ref = {"OTIO_SCHEMA": "ExternalReference.1", "metadata": {}, "name": src["name"],
-               "available_range": tr(s0, src["frames"]), "available_image_bounds": None,
-               "target_url": src["url"]}
-        return {"OTIO_SCHEMA": "Clip.2", "metadata": {}, "name": src["name"],
-                "source_range": tr(s0 + a, b - a), "effects": [], "markers": [], "enabled": True,
-                "media_references": {"DEFAULT_MEDIA": ref},
-                "active_media_reference_key": "DEFAULT_MEDIA"}
+        return media_clip(src["name"], src["url"], tr(s0 + a, b - a), tr(s0, src["frames"]))
+
+    def cutaway_track():
+        kids, at = [], 0
+        for c in tl["cutaways"]:
+            if c["rec_in"] > at:
+                kids.append({"OTIO_SCHEMA": "Gap.1", "metadata": {}, "name": "",
+                             "source_range": tr(0, c["rec_in"] - at), "effects": [],
+                             "markers": [], "enabled": True})
+            own = float(c["rate"])  # a cutaway's ranges count in its file's own frames
+            length = (c["rec_out"] - c["rec_in"]) * c["rate"] / tl["rate"]
+            kids.append(media_clip(c["name"], c["url"], tr(c["start"] + c["src_in"], length, own),
+                                   tr(c["start"], c["frames"], own)))
+            at = c["rec_out"]
+        return track("V2", "Video", kids)
 
     def track(name, kind, children):
         return {"OTIO_SCHEMA": "Track.1", "metadata": {}, "name": name, "source_range": None,
                 "effects": [], "markers": [], "enabled": True, "children": children, "kind": kind}
 
     tracks = [track("V1", "Video", [clip(e, e["v_in"], e["v_out"]) for e in tl["events"]])]
+    if tl["cutaways"]:
+        tracks.append(cutaway_track())
     if all(have):
         tracks.append(track("A1", "Audio", [clip(e, e["a_in"], e["a_out"]) for e in tl["events"]]))
     doc = {"OTIO_SCHEMA": "Timeline.1", "metadata": {}, "name": tl["title"],
@@ -642,6 +736,7 @@ def report(tl, fmt):
             "scaled": sum(1 for e in tl["events"] if e.get("scale")),
             "layers": sum(1 for e in tl["events"] if e.get("layer")),
             "music": os.path.basename(tl["music"]["path"]) if tl.get("music") else None,
+            "cutaways": 0 if fmt == "edl" else len(tl["cutaways"]),  # what the file holds
             "warnings": list(tl["warnings"])}
 
 
@@ -651,6 +746,7 @@ def summary(rep):
             f"({rep['seconds']} s) at {rep['fps']}{' DF' if rep['drop_frame'] else ''}, source TC "
             f"{rep['source_tc']}{'' if rep['probed'] else ' (assumed)'}, "
             f"{rep['split_edits']} split edit(s)" +
+            (f", {rep['cutaways']} cutaway(s)" if rep["cutaways"] else "") +
             (f", {rep['transitions']} dissolve(s), {rep['scaled']} scaled, {rep['layers']} "
              f"layer(s), music {rep['music'] or 'none'}"
              if rep["transitions"] or rep["scaled"] or rep["layers"] or rep["music"] else ""))
@@ -673,10 +769,15 @@ def run(args):
         if problem:
             raise paths.OutputRefused(problem)
         manifest = cutlist.load_manifest(args.manifest, allow_no_speech=True)
-        for label, p in [("manifest", args.manifest)] + [
-                ("source", s["path"]) for s in cutlist.sources(manifest)]:
-            if os.path.realpath(args.out) == os.path.realpath(p) or (
-                    os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p)):
+        named = ([("manifest", args.manifest)]
+                 + [("source", s["path"]) for s in cutlist.sources(manifest)]
+                 + [("cutaway file", c["path"]) for c in manifest.get("cutaways") or []]
+                 + [("music file", (manifest.get("music") or {}).get("path"))]
+                 + [("layer file", (s.get("layer") or {}).get("path"))
+                    for c in manifest["clips"] for s in c["spans"]])
+        for label, p in named:
+            if p and (os.path.realpath(args.out) == os.path.realpath(p) or (
+                    os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p))):
                 raise paths.OutputRefused(f"--out {args.out} is the {label}; write the "
                                           f"{args.format} elsewhere")
         text, rep = build(manifest, args.format, clip=args.clip, fps=args.fps,

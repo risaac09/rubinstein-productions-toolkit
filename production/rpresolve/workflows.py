@@ -540,12 +540,18 @@ def cut_gate(manifest_path, only=None, audio=True, force=False, exclude=None):
     from . import cut as rpcut, cutlist
     m = cutlist.load_manifest(manifest_path)
     clips = rpcut.plan_clips(m, only)
+    cuts = m.get("cutaways") or []
     ex = check_exclude(
         exclude,
         lambda takes: [f"{c['name']} span {i + 1} {os.path.basename(src)} ({take})"
                        for c in clips
-                       for i, src, take in cutlist.exclude_matches({**m, "clips": [c]}, takes)],
+                       for i, src, take in cutlist.exclude_matches({**m, "clips": [c]}, takes)]
+        + [f"cutaway {k} {os.path.basename(c['path'])} ({take})" for k, c in enumerate(cuts, 1)
+           for take in cutlist.named_by(c["path"], takes)],
         "the manifest")
+    gone = [f"cutaway {k} {c['path']}" for k, c in enumerate(cuts, 1) if not os.path.isfile(c["path"])]
+    if gone:
+        raise Refused(f"cutaway file(s) not found: {'; '.join(gone)}")
     for one in _clip_sources(m, clips):
         src = one["path"]
         if not os.path.isfile(src) or cutlist.sha256_file(src) != one["sha256"]:
@@ -563,7 +569,7 @@ def cut_gate(manifest_path, only=None, audio=True, force=False, exclude=None):
 
 # Manifest fields cut is given and never reads; its result names each one present.
 CUT_IGNORED_TOP = ("music", "music_gain_db", "camera_sound_lufs", "camera_sound_fade_s",
-                   "effects", "squeeze", "overlays", "sfx", "cutaways")
+                   "effects", "squeeze", "overlays", "sfx")
 CUT_IGNORED_SPAN = ("audio_lead", "audio_tail", "transition", "scale", "layer", "cutout")
 
 
@@ -592,8 +598,10 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
     and/or 1x1; default 9x16, none with make_9x16 false). Returns {project,
     gate, source_item, aspects, would_create, unreframed, refused,
     reframes, skipped_existing, results, left_behind, ui_restore_problems,
-    plan_sha, exit_status, settings_drift_rows, exclude, exclude_note, not_built,
-    policy_warnings (squeeze.open_lines of the sources)}. not_built
+    plan_sha, exit_status, settings_drift_rows, exclude, exclude_note, not_built, cutaways,
+    policy_warnings (squeeze.open_lines of the sources and cutaway files)}. A manifest's
+    cutaways go on V2 (picture only) from media-pool clips of their files, Refused when one is
+    not there; a version is made only from a 16:9 that holds them. not_built
     names each manifest field cut ignores (audio_lead, music, transition ...), one line each. `exclude` (absolute
     path) is the operator's exclude list, checked by cut_gate (a gate passed in
     carries its own): the result's `exclude` is its path, takes and hash, or None with
@@ -628,6 +636,12 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
         if found[one["id"]] is None:
             raise Refused(f"no media-pool clip in this project matches the manifest source "
                           f"{one['id']}'s sha256. Import the source first.")
+    cuts = rpcut.cutaway_rows(m)
+    have = {c["path"]: rpcut.find_path_item(root, c["path"]) for c in cuts}
+    lost = [f"cutaway {c['index']} {c['path']}" for c in cuts if have[c["path"]] is None]
+    if lost:
+        raise Refused(f"no media-pool clip in this project is the file of {'; '.join(lost)}. "
+                      "Import it first.")
     one = next(s for s in cutlist.sources(m) if s["id"] in found)
     item = found[one["id"]]
     # Spans name their source (or none, with one source): the clip each plays from.
@@ -662,9 +676,13 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
             e["base"] = {"id": existing[wide].GetUniqueId(),
                          "items": [[r["start"], r["duration"], r["source_start"]] for r in rows]}
             own, _ = rpcut.item_scaling(existing[wide].GetItemListInTrack("video", 1) or [])
+            uncut = rpcut.cutaway_items(existing[wide], have, cuts, m["fps"])[1] if cuts else []
             if problems:
                 e["mismatch"] = (f"'{wide}' exists and its V1 items differ from the manifest's "
                                  f"spans ({'; '.join(problems)}); build under a new prefix")
+            elif uncut:
+                e["mismatch"] = (f"'{wide}' exists and its V2 does not match the manifest's "
+                                 f"cutaways ({'; '.join(uncut)}); build under a new prefix")
             elif own:
                 e["mismatch"] = (f"'{wide}' exists and {'; '.join(own)}; the transform is "
                                  "computed for 0 (use project settings), so set it back in the "
@@ -702,7 +720,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                    scaling, gate["exclude"],
                    [{"name": e["clip"]["name"], "spans": e["clip"]["spans"],
                               "reframe": e["clip"].get("reframe"), "build_wide": e["build_wide"],
-                              "aspects": e["aspects"], "base": e["base"]} for e in todo])
+                              "aspects": e["aspects"], "base": e["base"]} for e in todo], cuts)
     out = {"project": {"name": pin.name, "id": pin.unique_id},
            "gate": {"blocked": gate["blocked"], "forced": gate["forced"]},
            "exclude": gate["exclude"], "exclude_note": gate["exclude_note"],
@@ -711,6 +729,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                            "resolution": list(src)},
            "aspects": list(aspects), "input_scaling": scaling, "would_create": would,
            "unreframed": unreframed, "refused": refused, "reframes": reframes,
+           "cutaways": cuts,
            "not_built": (cutlist.unbuilt_lines(m, "cut", CUT_IGNORED_TOP, CUT_IGNORED_SPAN, clips)
                          + cutlist.silent_sound_line(m, "cut")
                          + (["method.end: not built by cut"]
@@ -718,7 +737,8 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
            "skipped_existing": skipped, "results": [], "left_behind": [],
            "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0,
            "settings_drift_rows": [],
-           "policy_warnings": rpsqueeze.open_lines(s["path"] for s in found_sources)}
+           "policy_warnings": rpsqueeze.open_lines([s["path"] for s in found_sources]
+                                                   + [c["path"] for c in cuts])}
     if scaling_note:
         out["input_scaling_note"] = scaling_note
     if dry_run:
@@ -736,7 +756,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
             wide_drift = None  # the 16:9's report, when this run built it
             if e["build_wide"]:
                 r = rpcut.build_clip(project, media_pool, clip_item(clip), clip, m["fps"], prefix,
-                                     check=check)
+                                     check=check, cutaways=cuts, have=have)
                 r["kind"] = "16x9"
                 wide_drift = r.get("settings_drift")
                 out["results"].append(r)
@@ -756,7 +776,7 @@ def cut(resolve, project_name, manifest_path, prefix="SW", only=None, force=Fals
                     continue
                 wide = rpcut.timeline_names(project).get(e["wide"])
                 t = rpcut.build_aspect(project, wide, clip, srcs_of[clip["name"]], prefix, a, check=check,
-                                       scaling=scaling)
+                                       scaling=scaling, cutaways=cuts, have=have)
                 if t.get("refused") and wide_drift:
                     # The 'plan was made for X' refusal can be the custom-settings write's doing;
                     # explain() answers only for a refusal that names the input scaling.
