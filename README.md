@@ -39,11 +39,15 @@ Tools that work on anyone's footage, each with tests.
 - **[`lutlab/`](production/lutlab/README.md)**: turns a look into a few numbers you can shift on purpose, and back into a LUT (`.cube` for Resolve, Hald CLUT PNG for stills). Six reference looks ship in `production/lutlab-looks/`.
 - **[`rpstills/`](production/rpstills/README.md)**: index, cluster and cull a shoot's camera JPEGs, then build a review sheet. Faces come from macOS Vision when `swiftc` is present. Optional back half without Resolve: RAW develop with a per-frame skin solve, crops and opt-in retouch, a report-only audit, an A/B/C decision sheet and a byte-range file server for review on a phone or iPad.
 - **[Media lane](production/media-lane-quickstart.md)**: copy-paste checklists for each lane, then one page over colour, edit and sound: what each tool does, how a review with Claude Code runs, and what is still a hand step.
+- **[`footage_index/`](production/footage_index/README.md)**: finds footage on your own disks by description, and can serve that search to Claude Code as an MCP server. It takes its own virtual environment with PyTorch, plus Ollama for captions.
 
 ### `tools/`
 - **[`vertcut/`](tools/vertcut/README.md)**: turns a long recording into 9:16 captioned pull-clips with two commands, `transcribe` and `cut`; a third, `manifest`, writes the cuts manifest for the Resolve route.
 - **[`ipad-probe/`](tools/ipad-probe/README.md)**: a POSIX `sh` probe of what an iPad's a-Shell ffmpeg, ffprobe and python3 can do, printed as one Markdown table, plus four recipes: verified card copy, proxy, two-pass loudness and contact sheet. Runs under dash.
 - **[`ograf-render/`](tools/ograf-render/README.md)**: renders an OGraf template offline to a ProRes 4444 master with alpha, so `overlay-check` can verify it without Resolve open. Needs Node 22 or newer, Chrome and ffmpeg.
+
+### `clerkwork/`
+[Admin scripts for a solo practice](clerkwork/README.md) (draft), in bash and `jq`: JSON ledgers for contacts, projects and money, a validator, and a list of the decisions you owe. The scripts run on a made-up practice in `clerkwork/examples/`; the agent instructions and setup step are not written yet.
 
 ### `prompts/`
 - **[`skills/`](prompts/skills/)**: Claude Code skill files. Branded deck and document builds that match a template, a prompting pattern library, and agentic-development notes. The last two are October 2025 snapshots and say so at the top.
@@ -70,7 +74,7 @@ Each tool's interpreter, the pinned Python packages, and a table of every enviro
 
 - **Read the method:** start at the [Methodology Blueprint](methodology/methodology-blueprint.md), or let the [Field Guide](docs/field-guide/index.md) pick a reading order for your role.
 - **Use a skill:** copy a file from `prompts/skills/` into your `.claude/skills/<name>/SKILL.md`.
-- **Cut clips:** `tools/vertcut/vertcut transcribe <recording>`, pick spans, then `tools/vertcut/vertcut cut <recording> clips.tsv`, as its README shows.
+- **Cut clips:** set up the venv under Testing and add `mlx-whisper` (Apple silicon, see the [vertcut requirements](tools/vertcut/README.md#requirements)). Run `tools/vertcut/vertcut transcribe <recording>`, which writes `<name>.json` beside it. Put your spans in `clips.tsv` ([format](tools/vertcut/README.md#2-write-a-cuts-manifest)), then run `tools/vertcut/vertcut cut <recording> clips.tsv --words <name>.json --draft-names`. For house-named files, swap `--draft-names` for `--show`, `--episode` and `--guest`.
 
 ### Testing
 The production tests run on Homebrew Python 3.14 in a venv outside the repository. The Resolve MCP server stays on Xcode's Python 3.9 and has its own CI job. From the repository root:
@@ -100,7 +104,7 @@ export RPRESOLVE_FFMPEG="$(command -v ffmpeg)" RPRESOLVE_FFPROBE="$(command -v f
 
 ## License
 
-Code (`scripts/`, `production/`, `tools/`, `phase-zero/`, `public-kit/`) is MIT, in [`LICENSE`](LICENSE). Everything else, including the methodology, docs, templates and prompts, is CC BY-SA 4.0, in [`LICENSE-CONTENT`](LICENSE-CONTENT): adapt it, and keep your adaptation as open as the original. No data of consequence lives here; if some ever does, it is CC0.
+Code (`scripts/`, `production/`, `tools/`, `phase-zero/`, `public-kit/`, `clerkwork/`) is MIT, in [`LICENSE`](LICENSE). Everything else, including the methodology, docs, templates and prompts, is CC BY-SA 4.0, in [`LICENSE-CONTENT`](LICENSE-CONTENT): adapt it, and keep your adaptation as open as the original. No data of consequence lives here; if some ever does, it is CC0.
 
 ---
 

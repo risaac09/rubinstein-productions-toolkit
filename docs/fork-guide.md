@@ -1,6 +1,6 @@
 # Fork guide
 
-**Status:** draft. Two things this guide depends on are not done yet, and the parts that rest on them are marked **Pending** below.
+**Status:** draft. One thing this guide depends on is not settled yet, and the part that rests on it is marked **Pending** below.
 
 For someone who forks this repository to run their own practice on it. You are not the maintainer, and nothing here needs the maintainer's private repositories. The maintainer's own list of repos that receive the kits is private; this guide shows how to write yours.
 
@@ -15,10 +15,13 @@ Keep what you will use and delete the rest in your first commit. A smaller fork 
 | `methodology/`, `templates/`, `docs/field-guide/` | you facilitate or evaluate | Content under CC BY-SA 4.0. Your adaptation has to stay under the same licence. |
 | `production/`, `tools/` | you edit footage | The Resolve tools need DaVinci Resolve and, mostly, a Mac (see [below](#what-assumes-macos-or-resolve)). `tools/vertcut` and `lutlab` need neither Resolve nor a Mac for most commands. |
 | `prompts/` | you use Claude Code skills | Copy single skills into your own `.claude/skills/`. |
-| `phase-zero/`, `public-kit/` | you run AI agents across several repos | Optional. Skip them and delete both directories, plus the `README.md` section that describes them. |
+| `phase-zero/`, `public-kit/` | you run AI agents across several repos | Optional. Skip them and delete both directories, the `README.md` section that describes them, and the four steps in `ci.yml` that test them (`Phase-zero shell syntax`, `Phase-zero shellcheck`, `Phase-zero install and check, for real`, `Public-kit refuses without the registry`). |
+| `clerkwork/` | you want scripts for a solo practice's admin | A draft in bash and `jq`. |
 | `scripts/`, `.github/workflows/` | always | The doc-link checker, the status check and the site build are what keep the docs honest. Keep their tests. |
-| `CHANGELOG.md` | never as it stands | The maintainer's frozen history. Delete it; `git log` is the changelog. |
+| `CHANGELOG.md` | never as it stands | The maintainer's frozen history. Delete it and the links to it in `README.md` and `CONTRIBUTING.md`, or the link check fails. `git log` is the changelog. |
 | `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | never as they stand | They name the maintainer and the maintainer's contact routes. Rewrite them for you. |
+
+When you drop a directory, also delete its `README.md` section and any step in `.github/workflows/ci.yml` that tests it. CI fails otherwise.
 
 Every document under `methodology/` and `docs/` carries a `**Status:**` line, and `scripts/check-methodology-status.sh` fails CI when one is missing. The check does not cover `production/` or the other top-level folders, so a document you add there needs the line by habit. Keep that habit for your own documents. A forecast that reads like a fact is the expensive mistake.
 
@@ -26,7 +29,7 @@ Before you publish, search your fork for the maintainer's name, domain and e-mai
 
 ## Replacing the maintainer's deployment list
 
-`phase-zero/install.sh` installs the phase-zero kit into a repository's `.claude/`, and `public-kit/` into `.claude/public-kit/` with `--public`. The maintainer's script decides which repositories count as deployment targets at run time, from a private registry file, `data/repos.json`, in a private repository outside this one. That file is not here and you cannot see it. The script holds no roster to edit; what it does hold of the maintainer's is the `SD_ROOT` default and the two repo names under "Two places to edit by hand", both below. This is how it behaves, read from the script:
+`phase-zero/install.sh` installs the phase-zero kit into a repository's `.claude/`, and `public-kit/` into `.claude/public-kit/` with `--public`. The maintainer's script decides which repositories count as deployment targets at run time, from a private registry file, `data/repos.json`, in a private repository outside this one. That file is not here and you cannot see it. The script holds no roster to edit; what it does hold of the maintainer's is the `SD_ROOT` default and one repo name in the public kit's licence pick, both below. This is how it behaves, read from the script:
 
 - **One repo, no list needed.** `./phase-zero/install.sh <repo-dir>` and `./phase-zero/install.sh --check <repo-dir>` copy or verify the kit in that directory and never read a registry. `--public` works the same way. If you have a few repos, run it once per repo and stop here.
 - **Several repos need your own registry.** `--list`, `--all <parent-dir>` and `--check --all <parent-dir>` build the roster from `data/repos.json`. Without that file, or without `jq`, they exit with code 2 instead of running on an empty list.
@@ -44,16 +47,17 @@ Before you publish, search your fork for the maintainer's name, domain and e-mai
   ```
 
   Keep that file in a repository you control, private if your repo list is private, and point `SD_ROOT` at its clone.
-- **Two places to edit by hand, for the public kit.** Both hold the maintainer's repo names, so a repo of yours with the same name would be skipped (`--all` modes) or get the wrong licence template (any mode). `PUBLIC_KIT_EXCLUDE` names one public repo of the maintainer's that is left out; set it to your own exclusions or to an empty string. `public_consumer_license_type` picks a licence template by repo name and has one maintainer-specific case; change it to your methodology-shaped repos, or delete the case so every repo defaults to MIT.
+- **One place to edit by hand, for the public kit.** `public_consumer_license_type` picks a licence template by repo name and has one maintainer-specific case. Change it to your methodology-shaped repos, or delete the case so every repo defaults to MIT.
+- **Leaving a repo out.** `PUBLIC_KIT_EXCLUDE` is an environment variable, empty by default. Set it to the names of public repos that should not receive the public kit, separated by spaces.
 - **Source of truth.** The header of `phase-zero/` says never to edit the copy here, because the maintainer exports it from a private source. In your fork there is no export, so the copy is the source. Edit it directly, and expect your changes to be lost if you ever merge the maintainer's later export over them.
 
-**Pending: release mechanics.** A `KIT_VERSION` file and a stated way to tell which export your fork carries do not exist yet. Until they do, record the upstream commit you forked from (in your own README or changelog), and compare against it by hand when you want newer kit files. This section will change when the release mechanics land.
+**Kit version.** `phase-zero/KIT_VERSION` stamps each export. `install.sh --check` prints the stamp and reports a deployed copy that differs as drift. Record the upstream commit you forked from as well (in your own README or changelog), and compare against it by hand when you want newer kit files.
 
 ## Choosing the licence template
 
 The repository is split on purpose, and the split is the part to decide on:
 
-- `LICENSE` is MIT and covers code: `scripts/`, `production/`, `tools/`, `phase-zero/` and `public-kit/`.
+- `LICENSE` is MIT and covers code: `scripts/`, `production/`, `tools/`, `phase-zero/`, `public-kit/` and `clerkwork/`.
 - `LICENSE-CONTENT` is CC BY-SA 4.0 and covers everything else: methodology, docs, templates and prompts. Share-alike means an adaptation stays as open as the original.
 
 You may not remove the copyright and licence notice from material you received under either licence. Add your own copyright line beside the maintainer's; do not replace it.
