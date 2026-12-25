@@ -81,13 +81,35 @@ class Fake:
 
 
 class Graph(Fake):
-    def __init__(self, nodes):
+    def __init__(self, nodes, state=None):
         self.nodes = nodes  # [(label, lut, tools)]
+        # (what, node index) -> value, once SetNodeEnabled, SetNodeColor or SetNodeCacheMode
+        # wrote it (Resolve 21.2). Not seen live: a node never written reads enabled, no
+        # colour, cache mode -1 (auto).
+        self.state = dict(state or {})
 
     def GetNumNodes(self): return len(self.nodes)
     def GetNodeLabel(self, i): return self.nodes[i - 1][0]
     def GetLUT(self, i): return self.nodes[i - 1][1]
     def GetToolsInNode(self, i): return self.nodes[i - 1][2]
+    def GetNodeEnabled(self, i): return self.state.get(("Enabled", i), True)
+    def GetNodeColor(self, i): return self.state.get(("Color", i), "")
+    def GetNodeCacheMode(self, i): return self.state.get(("CacheMode", i), -1)
+
+    def _set(self, what, i, value):
+        _log(self, "SetNode" + what, i, value)
+        if not 1 <= i <= len(self.nodes):
+            return False
+        if what == "Label":
+            self.nodes[i - 1] = (value, *self.nodes[i - 1][1:])
+        else:
+            self.state[what, i] = value
+        return True
+
+    def SetNodeLabel(self, i, label): return self._set("Label", i, label)
+    def SetNodeEnabled(self, i, on): return self._set("Enabled", i, on)
+    def SetNodeColor(self, i, color): return self._set("Color", i, color)
+    def SetNodeCacheMode(self, i, mode): return self._set("CacheMode", i, mode)
 
     def SetLUT(self, i, path):
         _log(self, "SetLUT", i, path)
@@ -163,6 +185,39 @@ class Clip(Fake):
 _ITEM_IDS = itertools.count(1)
 
 
+class Effect(Fake):
+    """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). The index
+    is the stub's: the 1-based place among the item's effects of one category. What the two
+    setters do is not seen live."""
+
+    def __init__(self, item, category, id, name=None, enabled=True):
+        self.item, self.category, self.id = item, category, id
+        self.name, self.enabled = name or id, enabled
+
+    def _siblings(self): return [e for e in self.item.effects if e.category == self.category]
+    def GetInfo(self): return {"category": self.category, "id": self.id, "name": self.name}
+    def GetIsEnabled(self): return self.enabled
+
+    def SetIsEnabled(self, enabled):
+        _log(self, "SetIsEnabled", self.id, enabled)
+        self.enabled = enabled
+        return True
+
+    def GetIndex(self):
+        same = self._siblings()
+        return same.index(self) + 1 if self in same else None
+
+    def SetIndex(self, index):
+        _log(self, "SetIndex", self.id, index)
+        same = self._siblings()
+        if self not in same or not 1 <= index <= len(same):
+            return False
+        same.remove(self)
+        same.insert(index - 1, self)
+        self.item.effects = [e for e in self.item.effects if e.category != self.category] + same
+        return True
+
+
 class Item(Fake):
     def __init__(self, name, start, end, clip=None, nodes=(("", "", None),), props=None,
                  source=(0, None), version=None):
@@ -186,6 +241,26 @@ class Item(Fake):
         t = Item(opts.get("type", "Cross Dissolve"), self.end - n // 2, self.end - n // 2 + n, nodes=None)
         self.__dict__.setdefault("transitions", []).append(t)
         return t
+
+    effects = ()  # Effect objects, every category together
+    add_effect_returns = True  # False: AddEffect answers False and adds nothing
+
+    def AddEffect(self, category, id):
+        _log(self, "AddEffect", self.uid, category, id)
+        hook = self.__dict__.get("on_add_effect")
+        if hook:
+            hook()
+        # Live (Resolve Studio 21.2.2, 2026-12-25): False, and nothing added, on a timeline that
+        # is not current. The timeline is the one that handed this item out.
+        tl = self.__dict__.get("handed_out_by")
+        project = tl.__dict__.get("project") if tl else None
+        if not self.add_effect_returns or (project is not None and project.current is not tl):
+            return False
+        e = Effect(self, category, id)
+        self.effects = [*self.effects, e]  # a new list: a copy made earlier keeps its own
+        return e
+
+    def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
     def Stabilize(self):
         _log(self, "Stabilize", self.uid)
@@ -278,7 +353,11 @@ class Timeline(Fake):
 
     def GetItemListInTrack(self, kind, index):
         tracks = self.tracks.get(kind, [])
-        return list(tracks[index - 1]) if 1 <= index <= len(tracks) else None
+        if not 1 <= index <= len(tracks):
+            return None
+        for it in tracks[index - 1]:
+            it.handed_out_by = self  # Item.AddEffect asks whether this timeline is current
+        return list(tracks[index - 1])
 
     def holds_items(self):
         return any(track for tracks in self.tracks.values() for track in tracks)
@@ -392,9 +471,10 @@ class Timeline(Fake):
 
 def _copy_item(it):
     new = copy.copy(it)
-    new.graph = Graph([tuple(n) for n in it.graph.nodes]) if it.graph else None
+    new.graph = Graph([tuple(n) for n in it.graph.nodes], it.graph.state) if it.graph else None
     new.props = dict(it.props)  # a duplicate's transform is its own, as in Resolve
     new.uid = "item-%d" % next(_ITEM_IDS)  # and so is its unique id
+    new.effects = [Effect(new, e.category, e.id, e.name, e.enabled) for e in it.effects]
     return new
 
 
@@ -590,6 +670,8 @@ class Project(Fake):
         self.pool = Pool(root or Folder("Master"), self)
         self.jobs = [dict(j) for j in jobs]
         self.rendering = rendering
+        self.groups = []  # the colour groups
+        self.refuse_group = False  # AddColorGroup answers None and makes nothing
         self.refuse = set()  # SetRenderSettings keys this fake refuses
         self.render_mode = 1  # 0 Individual clips, 1 Single clip
         self.stuck_mode = False  # SetCurrentRenderMode says yes and changes nothing
@@ -611,6 +693,15 @@ class Project(Fake):
 
     def GetCurrentTimeline(self): return self.current
     def GetMediaPool(self): return self.pool
+    def GetColorGroupsList(self): return list(self.groups)
+
+    def AddColorGroup(self, name):
+        _log(self, "AddColorGroup", name)
+        if self.refuse_group:
+            return None
+        self.groups.append(ColorGroup(name))
+        return self.groups[-1]
+
     def GetSetting(self, key=None): return self.settings.get(key)
     def GetSettings(self): return dict(self.settings)
 
@@ -759,6 +850,12 @@ class Resolve(Fake):
         return Fake.__getattr__(self, name)
 
     def GetProjectManager(self): return self.pm
+
+    effects_list = {}  # media type -> [{category, id, name}]; a test sets its own on the instance
+
+    def GetEffectsList(self, media_type=None):
+        return [dict(e) for e in self.effects_list.get(media_type or "video", [])]
+
     def GetProductName(self): return "DaVinci Resolve Studio"
     def GetVersionString(self): return "21.0.4.5"
     def GetCurrentPage(self): return self.page

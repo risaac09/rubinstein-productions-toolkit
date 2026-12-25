@@ -4,11 +4,15 @@ copy_grade, color_versions (rpresolve.gradewrite) and export_frame (rpresolve.fr
 through the MCP server against the shared Resolve
 fakes: dry run then plan_sha, the write read back, the journal, the refusals, a leak onto
 another timeline, and on a timeline not ending [auto] the warning and the snapshot taken
-first (a failed snapshot writes nothing).
+first (a failed snapshot writes nothing). color_versions' create_group, remove_from_group
+and rename_version are this toolkit's own and are covered here too. export_frame's compare (an off and on pair) is
+covered too: the fake's picture changes with every node and effect switch. Resolve Studio
+21.2.2 showed a node switch at once on 2026-12-25; an effect switch is not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_ported_tools
 """
 
+import importlib.util
 import json
 import os
 import sys
@@ -23,16 +27,11 @@ sys.path.insert(0, str(HERE))
 
 import resolve_fakes as rf  # noqa: E402
 from test_reframe_apply import call  # noqa: E402
-from rpresolve import gradewrite, snapshot, workflows  # noqa: E402
+from rpresolve import framewrite, gradewrite, snapshot, workflows  # noqa: E402
 
 NEUTRAL = {"Slope": "1 1 1", "Offset": "0 0 0", "Power": "1 1 1", "Saturation": "1"}
 WARM = {"index": 1, "slope": [1.1, 1.0, 0.9], "offset": [0.01, 0.0, -0.01],
         "power": [1.0, 1.0, 1.0], "saturation": 0.9}
-
-
-class Group:
-    def __init__(self, name): self.name = name
-    def GetName(self): return self.name
 
 
 class TextTool:
@@ -60,7 +59,7 @@ class GItem(rf.Item):
         self.cdls, self.versions = {}, ["Version 1"]
         self.version = {"versionName": "Version 1", "versionType": 0}
         self.takes = self.take = 0
-        self.group, self.comps, self.on_set_cdl = None, [], None
+        self.group, self.comps, self.on_set_cdl, self.on_rename = None, [], None, None
 
     def SetCDL(self, c):
         rf.CALLS.append(("Item", "SetCDL", (dict(c),)))
@@ -95,6 +94,17 @@ class GItem(rf.Item):
         self.version = {"versionName": name, "versionType": kind}
         return True
 
+    def RenameVersionByName(self, old, new, kind):
+        rf.CALLS.append(("Item", "RenameVersionByName", (old, new, kind)))
+        if self.on_rename:
+            return self.on_rename(old, new)
+        if kind != 0 or old not in self.versions or new in self.versions:
+            return False
+        self.versions = [new if v == old else v for v in self.versions]
+        if self.version["versionName"] == old:
+            self.version = {"versionName": new, "versionType": kind}
+        return True
+
     def GetTakesCount(self): return self.takes
     def GetSelectedTakeIndex(self): return self.take
 
@@ -110,18 +120,35 @@ class GItem(rf.Item):
         self.group = g
         return True
 
+    def RemoveFromColorGroup(self):
+        rf.CALLS.append(("Item", "RemoveFromColorGroup", ()))
+        self.group = None
+        return True
+
     def GetFusionCompCount(self): return len(self.comps)
     def GetFusionCompByIndex(self, i): return self.comps[i - 1]
 
 
 class GTimeline(rf.Timeline):
-    """A timeline with ExportFrame (which moves the playhead, to test the put back)."""
+    """A timeline with ExportFrame (which moves the playhead, to test the put back). The
+    picture it writes changes with every node and effect switch on its video items, as
+    Resolve's did for a node (T70); for an effect that is not run live."""
+
+    on_export = None  # on_export(opts) -> an answer to give instead of writing; it may raise
+
+    def picture(self):
+        return repr([(sorted(it.graph.state.items()) if it.graph else None,
+                      [e.enabled for e in it.effects])
+                     for track in self.tracks["video"] for it in track]).encode()
 
     def ExportFrame(self, frame, opts):
         rf.CALLS.append(("Timeline", "ExportFrame", (frame, dict(opts))))
         self.playhead = "00:59:00:00"
+        answer = self.on_export(opts) if self.on_export else None
+        if answer:
+            return answer
         with open(opts["filePath"], "wb") as f:
-            f.write(b"\xff\xd8 frame")
+            f.write(b"\xff\xd8 frame" + self.picture())
         return {"success": True, "width": 1920, "height": 1080}
 
 
@@ -294,13 +321,126 @@ class TestColorVersions(Base):
     def test_assign_a_group_the_project_has(self):
         with self.assertRaisesRegex(workflows.Refused, "no colour group 'Day'"):
             call("color_versions", self.args("assign_group", group="Day"), self.resolve)
-        day = Group("Day")
-        self.project.GetColorGroupsList = lambda: [day]
+        day = rf.ColorGroup("Day", pre=[("Show LUT", "/l/show.cube", None)])
+        self.project.groups = [day]
         self.items[1].group = day
         dry, real = self.run_tool("color_versions", self.args("assign_group", group="Day"))
         self.assertEqual((len(dry["targets"]), len(dry["unchanged"])), (1, 1))
         self.assertIs(self.items[0].group, day)
-        self.assertEqual(real["exit_status"], 0)
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (True, 0))
+
+    def test_create_a_group_then_assign_and_remove(self):
+        with self.assertRaisesRegex(workflows.Refused, "make it with create_group first"):
+            call("color_versions", self.args("assign_group", group="Night"), self.resolve)
+        make = {"action": "create_group", "group": "Night"}
+        with self.assertRaisesRegex(workflows.Refused, "takes no items"):
+            call("color_versions", {**make, "items": [1]}, self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "needs group"):
+            call("color_versions", {"action": "create_group"}, self.resolve)
+        dry = call("color_versions", make, self.resolve)
+        self.assertEqual((self.project.groups, rf.mutating_calls()), ([], []))
+        self.assertIn("would create the colour group 'Night'", dry["summary"])
+        real = call("color_versions", {**make, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                    self.resolve)
+        self.assertEqual((real["groups"], real["exit_status"]), (["Night"], 0))
+        self.assertIn("read back", real["summary"])
+        self.assertEqual(self.journal(), ["started", "finished"])
+        self.assertNotIn("snapshot", real)  # it changes no timeline
+        with self.assertRaisesRegex(workflows.Refused, "already has a colour group 'Night'"):
+            call("color_versions", make, self.resolve)
+        self.assertEqual(len(self.project.groups), 1)
+
+        _, real = self.run_tool("color_versions", self.args("assign_group", group="Night"))
+        self.assertEqual([it.group.GetName() for it in self.items[:2]], ["Night", "Night"])
+        dry, real = self.run_tool("color_versions", {**self.args("remove_from_group"),
+                                                     "items": [1, 3]})
+        self.assertEqual(([t["current"] for t in dry["targets"]], len(dry["unchanged"])),
+                         (["Night"], 1))  # item 3 was in no group
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]),
+                         (True, {"read_back": None}))
+        self.assertEqual([it.group and it.group.GetName() for it in self.items],
+                         [None, "Night", None])
+        self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
+        self.assertIn("did remove from group on 1 of 1 item(s)", real["summary"])
+
+    def test_a_group_that_is_not_listed_or_not_left_fails_the_run(self):
+        make = {"action": "create_group", "group": "Night"}
+        self.project.refuse_group = True
+        dry = call("color_versions", make, self.resolve)
+        real = call("color_versions", {**make, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                    self.resolve)
+        self.assertEqual(real["exit_status"], 1)
+        self.assertIn("CREATE_GROUP FAILED", real["summary"])
+        self.assertIn("(AddColorGroup answered nothing)", real["summary"])
+        self.items[0].group = rf.ColorGroup("Day")
+        self.items[0].RemoveFromColorGroup = lambda: True  # says yes and stays in the group
+        _, real = self.run_tool("color_versions", {**self.args("remove_from_group"),
+                                                   "items": [1]})
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+    def test_the_group_list_decides_whatever_add_color_group_answered(self):
+        make = {"action": "create_group", "group": "Night"}
+        makes = rf.Project.AddColorGroup
+        with mock.patch.object(rf.Project, "AddColorGroup",
+                               lambda p, name: makes(p, name) and None):  # makes it, says nothing
+            _, real = self.run_tool("color_versions", make)
+        self.assertEqual((real["groups"], real["returned"], real["exit_status"]),
+                         (["Night"], False, 0))
+        self.assertIn("created the colour group 'Night'", real["summary"])
+        self.assertIn("(AddColorGroup answered nothing)", real["summary"])
+        make["group"] = "Dusk"
+        with mock.patch.object(rf.Project, "AddColorGroup",
+                               lambda p, name: rf.ColorGroup(name)):  # answers, lists nothing
+            _, real = self.run_tool("color_versions", make)
+        self.assertEqual((real["groups"], real["returned"], real["exit_status"]),
+                         (["Night"], True, 1))
+        self.assertIn("CREATE_GROUP FAILED: the project's group list does not show",
+                      real["summary"])
+        self.assertNotIn("answered nothing", real["summary"])
+
+    def test_rename_a_local_version(self):
+        args = self.args("rename_version", name="Version 1", new_name="Base")
+        with self.assertRaisesRegex(workflows.Refused, "needs new_name"):
+            call("color_versions", self.args("rename_version", name="Version 1"), self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "no local version 'Cool'"):
+            call("color_versions", {**args, "name": "Cool"}, self.resolve)
+        self.items[1].versions = ["Version 1", "Base"]
+        with self.assertRaisesRegex(workflows.Refused, "item 2 already has a local version"):
+            call("color_versions", args, self.resolve)
+        self.items[1].versions = ["Base"]  # renamed before: nothing to write there
+        dry, real = self.run_tool("color_versions", args)
+        self.assertEqual((len(dry["targets"]), len(dry["unchanged"])), (1, 1))
+        self.assertEqual([c[2] for c in rf.CALLS if c[1] == "RenameVersionByName"],
+                         [("Version 1", "Base", 0)])
+        self.assertEqual(self.items[0].versions, ["Base"])
+        self.assertEqual(real["results"][0]["detail"], {"read_back": ["Base"]})
+        self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
+        self.assertIn("did rename version 'Version 1' to 'Base' on 1 of 1", real["summary"])
+
+    def test_a_rename_that_does_not_read_back_or_leaks_fails_the_run(self):
+        args = {**self.args("rename_version", name="Version 1", new_name="Base"), "items": [1]}
+        self.items[0].on_rename = lambda old, new: True  # says yes and renames nothing
+        _, real = self.run_tool("color_versions", args)
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+        def leaky(old, new):  # the same media's item on the other timeline is renamed too
+            self.other.version = {"versionName": new, "versionType": 0}
+            self.items[0].on_rename = None
+            return self.items[0].RenameVersionByName(old, new, 0)
+        self.items[0].on_rename = leaky
+        _, real = self.run_tool("color_versions", args)
+        self.assertEqual((real["leaks"], real["exit_status"]), (["Edit V1 #1"], 1))
+
+    def test_a_timeline_a_person_made_is_snapshotted_before_a_group_change(self):
+        self.other.group = rf.ColorGroup("Day")
+        dry, real = self.run_tool("color_versions", {"timeline": "Edit", "items": [1],
+                                                     "action": "remove_from_group"})
+        self.assertTrue(dry["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        self.assertLess(self.names().index("DuplicateTimeline"),
+                        self.names().index("RemoveFromColorGroup"))
+        self.assertEqual((real["snapshot"][0]["kind"], real["exit_status"]), ("timeline", 0))
+        with self.assertRaisesRegex(workflows.Refused, "needs timeline"):
+            call("color_versions", {"action": "remove_from_group", "items": [1]}, self.resolve)
 
 
 class TestExportFrame(Base):
@@ -333,6 +473,250 @@ class TestExportFrame(Base):
             with self.assertRaisesRegex(workflows.Refused, why):
                 call("export_frame", args, self.resolve)
         self.assertNotIn("ExportFrame", self.names())
+
+    def test_without_compare_the_plan_and_the_export_are_as_they_were(self):
+        # On a timeline a person made: a plain export is still no project write, so it
+        # gets no warning and no snapshot, and its plan_sha is the one it always had.
+        path = os.path.join(self.dir, "frame.jpg")
+        dry, real = self.run_tool("export_frame", {"timeline": "Edit", "frame": 10,
+                                                   "path": path})
+        self.assertEqual(dry["plan_sha"], workflows.plan_sha(
+            "export_frame", dry["project"]["id"], "tl-edit", 10, path,
+            {"outputType": "file", "filePath": path}))
+        self.assertEqual(sorted(dry), sorted([
+            "project", "timeline", "frame", "path", "options", "written", "width", "height",
+            "ui_restore_problems", "plan_sha", "dry_run", "exit_status", "summary"]))
+        self.assertEqual(dry["timeline"], {"name": "Edit", "unique_id": "tl-edit"})
+        self.assertEqual(sorted(set(real) - set(dry)), ["journal"])
+        self.assertEqual([c[1] for c in rf.mutating_calls()
+                          if c[1] not in ("SetCurrentTimecode",)], ["ExportFrame"])
+        self.assertEqual((real["written"], real["exit_status"], os.listdir(self.dir).count(
+            "frame.jpg"), self.journal()), (True, 0, 1, ["started", "finished"]))
+
+
+class TestExportFramePair(Base):
+    """export_frame with compare: the frame as it is, then with a node or an effect off."""
+
+    def setUp(self):
+        super().setUp()
+        for it in (self.items[0], self.other):
+            it.graph = rf.Graph([("Base", "", None), ("Window", "", None)])
+        self.graph = self.items[0].graph
+
+    def args(self, compare=None, timeline="Look [auto]", **kw):
+        return {"timeline": timeline, "frame": 10, "path": os.path.join(self.dir, "pair.jpg"),
+                "compare": {"item": 1, **(compare or {"nodes": ["Window"]})}, **kw}
+
+    def trace(self):
+        """The exports, by file name, and the switches, in the order they were made."""
+        return [os.path.basename(a[1]["filePath"]) if name == "ExportFrame" else (name, *a)
+                for _, name, a in rf.CALLS
+                if name in ("ExportFrame", "SetNodeEnabled", "SetIsEnabled")]
+
+    def files(self):
+        return sorted(f for f in os.listdir(self.dir) if f.startswith("pair"))
+
+    def test_on_is_exported_first_then_off_and_each_node_is_put_back_as_it_was(self):
+        self.graph.SetNodeEnabled(1, False)  # off before the call: it is left alone
+        rf.CALLS.clear()
+        roi = {"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5}
+        dry, real = self.run_tool("export_frame", self.args({"nodes": [1, "Window", 2]},
+                                                            roi=roi, max_dimension=640))
+        self.assertEqual(self.trace(), ["pair.on.jpg", ("SetNodeEnabled", 2, False),
+                                        "pair.off.jpg", ("SetNodeEnabled", 2, True)])
+        self.assertEqual([self.graph.GetNodeEnabled(i) for i in (1, 2)], [False, True])
+        shots = [c[2] for c in rf.CALLS if c[1] == "ExportFrame"]
+        self.assertEqual([frame for frame, _ in shots], [10, 10])
+        same = [{k: v for k, v in opts.items() if k != "filePath"} for _, opts in shots]
+        self.assertEqual((same[0], same[0]["roiWidth"], same[0]["maxDimension"]),
+                         (same[1], 0.5, 640))
+        self.assertEqual(self.files(), ["pair.off.jpg", "pair.on.jpg"])
+        on, off = (Path(real["paths"][k]).read_bytes() for k in ("on", "off"))
+        self.assertNotEqual(on, off)
+        self.assertEqual((real["written"], real["results"][0]["ok"], real["leaks"],
+                          real["exit_status"]), (True, True, [], 0))
+        self.assertIn("node 1 of item 1 is already off", dry["warnings"][0])
+        self.assertIn("with node 2 of #1 A001 switched off", real["summary"])
+        self.assertEqual(self.journal(), ["started", "finished"])
+
+    def test_one_item_effect_is_switched_off_and_back_on(self):
+        fx = self.items[0].AddEffect("ofx", "blur")
+        rf.CALLS.clear()
+        current, takes = [], rf.Effect.SetIsEnabled
+
+        def noting(e, on):
+            current.append(self.project.current.name)
+            return takes(e, on)
+
+        with mock.patch.object(rf.Effect, "SetIsEnabled", noting):
+            _, real = self.run_tool("export_frame",
+                                    self.args({"effect": {"category": "ofx", "index": 1}}))
+        self.assertEqual((current, self.project.current), (["Look [auto]"] * 2, self.edit))
+        self.assertEqual(self.trace(), ["pair.on.jpg", ("SetIsEnabled", "blur", False),
+                                        "pair.off.jpg", ("SetIsEnabled", "blur", True)])
+        self.assertEqual((fx.enabled, real["written"], real["exit_status"]), (True, True, 0))
+        self.assertEqual(real["compare"]["switches"][0]["what"], "ofx effect 1")
+
+    def test_a_failed_second_export_still_puts_the_node_back_and_keeps_no_file(self):
+        def refuses(opts):
+            return {"success": False, "error": "no render"} if ".off." in opts["filePath"] else None
+
+        def raises(opts):
+            if ".off." in opts["filePath"]:
+                raise RuntimeError("the call died")
+
+        for hook, why in ((refuses, "no render"), (raises, "RuntimeError: the call died")):
+            with self.subTest(why):
+                rf.CALLS.clear()
+                self.look.on_export = hook
+                _, real = self.run_tool("export_frame", self.args())
+                self.assertEqual(self.trace(), ["pair.on.jpg", ("SetNodeEnabled", 2, False),
+                                                "pair.off.jpg", ("SetNodeEnabled", 2, True)])
+                self.assertTrue(self.graph.GetNodeEnabled(2))
+                self.assertEqual((real["written"], real["exit_status"], self.files()),
+                                 (False, 1, []))
+                self.assertIn(why, real["error"])
+                self.assertIn("FAILED the off and on pair", real["summary"])
+
+    def test_a_node_that_does_not_read_back_as_on_again_fails_the_run_loudly(self):
+        switch = self.graph.SetNodeEnabled
+        self.graph.SetNodeEnabled = lambda i, on: on is False and switch(i, on)  # never back on
+        _, real = self.run_tool("export_frame", self.args())
+        self.assertIn("COULD NOT SWITCH node 2 of item 1 BACK ON", real["summary"])
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+    def test_a_switch_is_judged_by_the_state_read_whatever_the_setter_answered(self):
+        takes = rf.Graph.SetNodeEnabled
+        with mock.patch.object(rf.Graph, "SetNodeEnabled",
+                               lambda g, i, on: takes(g, i, on) and None):  # lands, says nothing
+            _, real = self.run_tool("export_frame", self.args())
+        self.assertEqual(self.trace(), ["pair.on.jpg", ("SetNodeEnabled", 2, False),
+                                        "pair.off.jpg", ("SetNodeEnabled", 2, True)])
+        self.assertEqual((real["written"], real["exit_status"], self.graph.GetNodeEnabled(2)),
+                         (True, 0, True))
+        os.remove(real["paths"]["on"]), os.remove(real["paths"]["off"])
+
+        def dies(g, i, on):
+            raise RuntimeError("the call died")
+
+        # A setter that changes nothing fails the pair, and raises no alarm about a node
+        # that never went off.
+        for stuck in (lambda g, i, on: False, dies):
+            with mock.patch.object(rf.Graph, "SetNodeEnabled", stuck):
+                _, real = self.run_tool("export_frame", self.args())
+            self.assertIn("node 2 did not read back as off", real["error"])
+            self.assertNotIn("COULD NOT SWITCH", real["summary"])
+            self.assertEqual((self.graph.GetNodeEnabled(2), real["exit_status"], self.files()),
+                             (True, 1, []))
+
+    def test_an_effect_switch_is_judged_by_the_state_read_too(self):
+        fx = self.items[0].AddEffect("ofx", "blur")
+        pair = self.args({"effect": {"category": "ofx", "index": 1}})
+        takes = rf.Effect.SetIsEnabled
+        with mock.patch.object(rf.Effect, "SetIsEnabled", lambda e, on: takes(e, on) and None):
+            _, real = self.run_tool("export_frame", pair)
+        self.assertEqual((fx.enabled, real["written"], real["exit_status"]), (True, True, 0))
+        os.remove(real["paths"]["on"]), os.remove(real["paths"]["off"])
+        with mock.patch.object(rf.Effect, "SetIsEnabled", lambda e, on: False):  # changes nothing
+            _, real = self.run_tool("export_frame", pair)
+        self.assertIn("ofx effect 1 did not read back as off", real["error"])
+        self.assertNotIn("COULD NOT SWITCH", real["summary"])
+        self.assertEqual((fx.enabled, real["exit_status"]), (True, 1))
+        fx.SetIsEnabled = lambda on: on is False and takes(fx, on)  # goes off, never back on
+        _, real = self.run_tool("export_frame", pair)
+        self.assertIn("COULD NOT SWITCH ofx effect 1 of item 1 BACK ON", real["summary"])
+        self.assertEqual((fx.enabled, real["exit_status"]), (False, 1))
+
+    def test_an_identical_pair_is_refused_and_no_file_is_kept(self):
+        self.look.picture = lambda: b""  # a stale preview: the switch does not show
+        _, real = self.run_tool("export_frame", self.args())
+        self.assertEqual((real["identical"], real["written"], real["exit_status"],
+                          self.files()), (True, False, 1, []))
+        self.assertIn("identical: the preview was stale, or node 2 does nothing at frame 10",
+                      real["error"])
+        self.assertTrue(self.graph.GetNodeEnabled(2))
+        self.assertEqual(self.journal(), ["started", "finished"])
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow to decode the files")
+    def test_the_same_pixels_in_different_bytes_are_the_same_picture(self):
+        from PIL import Image, PngImagePlugin
+        a, b, c = (os.path.join(self.dir, f"{n}.png") for n in "abc")
+        note = PngImagePlugin.PngInfo()
+        note.add_text("Comment", "written a second later")
+        Image.new("RGB", (4, 4), (10, 20, 30)).save(a)
+        Image.new("RGB", (4, 4), (10, 20, 30)).save(b, pnginfo=note)
+        Image.new("RGB", (4, 4), (10, 20, 31)).save(c)
+        self.assertNotEqual(Path(a).read_bytes(), Path(b).read_bytes())
+        self.assertEqual(framewrite._same_picture(a, b), (True, True))
+        self.assertEqual(framewrite._same_picture(a, c), (False, True))
+        self.assertEqual(framewrite._same_picture(a, a), (True, False))
+
+    def test_the_dry_run_writes_and_switches_nothing(self):
+        dry = call("export_frame", self.args(), self.resolve)
+        self.assertEqual((rf.mutating_calls(), self.files(), self.journal()), ([], [], []))
+        self.assertEqual(dry["compare"], {
+            "track": 1, "item": {"index": 1, "name": "A001"},
+            "switches": [{"what": "node 2", "node": 2, "label": "Window", "enabled": True}]})
+        self.assertEqual(dry["paths"], {k: os.path.join(self.dir, f"pair.{k}.jpg")
+                                        for k in ("on", "off")})
+        self.assertFalse(dry["written"])
+        self.assertIn("would export frame 10 of 'Look [auto]'", dry["summary"])
+        self.assertNotEqual(dry["plan_sha"], call("export_frame", self.args({"nodes": [1]}),
+                                                  self.resolve)["plan_sha"])
+
+    def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
+        args = self.args(timeline="Edit")
+        dry, real = self.run_tool("export_frame", args)
+        self.assertTrue(dry["summary"].startswith("WARNING: 'Edit' is not an [auto] timeline"))
+        names = self.names()
+        self.assertLess(names.index("DuplicateTimeline"), names.index("ExportFrame"))
+        self.assertEqual((real["snapshot"][0]["kind"], real["written"], real["exit_status"]),
+                         ("timeline", True, 0))
+        self.assertEqual(self.project.current, self.edit)
+        self.assertEqual(self.journal(), ["started", "snapshot", "finished"])
+        rf.CALLS.clear()
+        os.remove(real["paths"]["on"]), os.remove(real["paths"]["off"])
+        dry = call("export_frame", args, self.resolve)
+        with mock.patch.object(rf.Timeline, "DuplicateTimeline", lambda tl, name=None: None):
+            with self.assertRaisesRegex(snapshot.SnapshotFailed, "nothing was written"):
+                call("export_frame", {**args, "dry_run": False, "plan_sha": dry["plan_sha"]},
+                     self.resolve)
+        self.assertEqual((self.trace(), self.files()), ([], []))
+
+    def test_a_switch_that_lands_on_another_item_is_reported_as_a_leak(self):
+        def leaky(g, i, on):  # switching off also switches off item 3, and that one stays off
+            if not on:
+                self.items[2].graph.state["Enabled", 1] = False
+            return g._set("Enabled", i, on)
+
+        with mock.patch.object(rf.Graph, "SetNodeEnabled", leaky):
+            _, real = self.run_tool("export_frame", self.args())
+        self.assertEqual((real["leaks"], real["exit_status"]), (["Look [auto] V1 #3"], 1))
+        self.assertIn("THE SWITCH LEAKED to 1 item(s)", real["summary"])
+
+    def test_refusals(self):
+        Path(self.dir, "taken.off.png").write_bytes(b"x")
+        cases = [(self.args({"nodes": [1], "effect": {"category": "ofx", "index": 1}}),
+                  "one of the two"),
+                 (self.args({"track": 1}), "one of the two"),
+                 (self.args({"item": 2, "nodes": [1]}), "frame 10 is outside item 2"),
+                 (self.args({"item": 9, "nodes": [1]}), r"no item\(s\) \[9\]"),
+                 (self.args({"nodes": ["Sky"]}), "labelled 'Sky'"),
+                 (self.args({"nodes": [3]}), "has 2 node"),
+                 (self.args({"effect": {"category": "ofx", "index": 1}}), "no ofx effect"),
+                 ({**self.args(), "path": os.path.join(self.dir, "taken.png")},
+                  "taken.off.png exists")]
+        for args, why in cases:
+            with self.assertRaisesRegex(workflows.Refused, why):
+                call("export_frame", args, self.resolve)
+        self.graph.SetNodeEnabled(2, False)
+        rf.CALLS.clear()
+        with self.assertRaisesRegex(workflows.Refused, "node 2 is already off"):
+            call("export_frame", self.args(), self.resolve)
+        self.items[0].version = {"versionName": "Shared", "versionType": 1}
+        with self.assertRaisesRegex(workflows.Refused, "remote"):
+            call("export_frame", self.args(), self.resolve)
+        self.assertEqual(self.trace(), [])
 
 
 if __name__ == "__main__":

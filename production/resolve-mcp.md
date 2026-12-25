@@ -59,17 +59,17 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 68 tools: 6 reads, 29 offline tools
+tool must name that project. There are 71 tools: 7 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 33
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 35
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
-`tools/list` exposes 25 core tools (all 6 live Resolve reads including
-`audio_state`, 5 high-frequency offline preflight tools `detect`,
+`tools/list` exposes 25 core tools (6 live Resolve reads including
+`audio_state`, with `item_effects` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 65
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 68
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -78,7 +78,8 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 |---|---|---|
 | `resolve_status` | read | Toolkit commit on disk and the commit the server loaded (`stale` when they differ: restart it), dirty flag, one line per mounted media volume, whether Resolve is reachable, the open project's name, unique id, Resolve Color Management settings (`colorScienceMode`, `colorSpaceTimeline`, `colorSpaceOutput`, `colorSpaceTimelineGamma`, `colorSpaceOutputGamma`, plus tone-mapping and 3D LUT interpolation keys when returned), timelines and render queue, and which helper tools are installed. More: [tool notes](resolve-traps.md#resolve_status). |
 | `list_timelines` | read | Every timeline: index, name, unique id, frame rate, start and end frames, track counts, which is current, which end in ` [auto]`. |
-| `timeline_items` | read | One timeline's items per track: timeline and source frames, media file, input colour space and data level, transform, and grade (version, colour group, nodes with labels, LUTs and tools). More: [tool notes](resolve-traps.md#timeline_items). |
+| `timeline_items` | read | One timeline's items per track: timeline and source frames, media file, input colour space and data level, transform, and grade (version, colour group, nodes with labels, LUTs, tools, enabled state, colour and cache mode). More: [tool notes](resolve-traps.md#timeline_items). |
+| `item_effects` | read | The effects on the items of one track of a timeline, per category (`fusion`, `ofx`, `audio`): id, name, enabled and 1-based index; with `catalog` true, the effects Resolve offers (`Resolve.GetEffectsList`), filtered by `name_contains` and `category`. Full profile only (T69). More: [tool notes](resolve-traps.md#item_effects). |
 | `media_pool` | read | The folder tree (capped at 300 folders) and one folder's clips with their properties. |
 | `render_queue_status` | read | Every render job with its status, whether a render is running, and the Deliver page's format and codec. |
 | `audio_state` | read | One timeline's audio state from Resolve (`rpresolve.audiostate`): audio tracks, items, `Audio*` properties, Voice Isolation, source audio mapping, Deliver format/codec, queued jobs' audio fields, loudness-meter settings, and what the API cannot read. |
@@ -136,8 +137,10 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `transform_apply` | write, changes an item | Set Rotation Angle, Zoom (X and Y together), Pan and Tilt on named video items of one track of an ` [auto]` timeline from an explicit list (`items`: `index`, the raw track position as `timeline_items` gives it, and any of `rotation`, `zoom`, `pan`, `tilt`), each read back with the timeline current (T27). More: [tool notes](resolve-traps.md#transform_apply). |
 | `cdl_apply` | write, changes an item | Set the ASC CDL of one node (`node`, from 1, default 1) on named items of one track from an explicit list (`items`: `index`, the raw track position, and any of `slope`, `offset`, `power` as three numbers and `saturation`), with `TimelineItem.SetCDL`, each read back with `GetCDL` (new in Resolve 21.2). More: [tool notes](resolve-traps.md#cdl_apply). |
 | `copy_grade` | write, changes an item | Copy one item's grade (`source`) onto other items of its track (`targets`) with `TimelineItem.CopyGrades`, which copies the current node stack layer and replaces each target's graph; each target is read back against the source (graph and every node's CDL). More: [tool notes](resolve-traps.md#copy_grade). |
-| `color_versions` | write, changes an item | One `action` on named items of one track, each read back: `add_version` (a local grade version `name`), `load_version` (make the local version `name` current), `select_take` (take `take`, from 1, of a take selector) or `assign_group` (the project's existing colour group `group`; make a group in Resolve). More: [tool notes](resolve-traps.md#color_versions). |
-| `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. More: [tool notes](resolve-traps.md#export_frame). |
+| `color_versions` | write, changes an item | One `action` on named items of one track, each read back: `add_version` (a local grade version `name`), `load_version` (make the local version `name` current), `rename_version` (the local version `name` becomes `new_name`), `select_take` (take `take`, from 1, of a take selector), `assign_group` (the project's existing colour group `group`) or `remove_from_group`. `create_group` makes a new, empty colour group `group` in the project and takes no timeline and no items. Nothing here deletes a group or a version. More: [tool notes](resolve-traps.md#color_versions). |
+| `node_set` | write, changes an item | One `action` on one existing colour node of named items of one video track, each read back from a fresh graph: `label` (`Graph.SetNodeLabel`), `enable` or `disable` (`SetNodeEnabled`), `color` (`SetNodeColor`; an empty string clears it) or `cache` (`SetNodeCacheMode`: `auto`, `off` or `on`). The node is named by `node` (from 1) or by `node_label`, its current label. It creates no node. Full profile only (T70). More: [tool notes](resolve-traps.md#node_set). |
+| `item_effect_set` | write, changes an item | One `action` on named items of one video track, each read back through `TimelineItem.GetEffects`: `add` (`category` and `effect_id`, an id `Resolve.GetEffectsList` lists), `enable` or `disable` (by `effect_id`, or by `category` and 1-based `index`) or `move` (to `to_index`). An added effect has its default settings; its settings are a screen step, and there is no remove. Separate from `apply_effect`. Makes the timeline current for the write and puts the UI back. Full profile only; `enable`, `disable` and `move` are not run live yet (T69). More: [tool notes](resolve-traps.md#item_effect_set). |
+| `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. With `compare` it writes an off and on pair in one call: the frame as it is, then with named colour nodes or one item effect switched off, then each switched back on. More: [tool notes](resolve-traps.md#export_frame). |
 | `save_powergrade` | write | The grade of one video item saved as a PowerGrade. More: [tool notes](resolve-traps.md#save_powergrade). |
 | `trim_review_markers` | write | The trim-review rows as markers (a colour per kind) on an ` [auto]` timeline (another gets a WARNING and is snapshotted first), mapped through the items that play the source, each read back; a frame that already holds a marker is refused. Adds markers only. |
 | `smart_reframe` | write, changes an item | Run Resolve 21.1+ `TimelineItem.SmartReframe()` on video items of a track (with `GetSmartReframeStatus` polling); warns and snapshots first on a non-` [auto]` timeline. |

@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -554,8 +554,9 @@ def transform_apply(args, ctx):
         return _go("transform_apply", args, run, ctx)
 
 
-def _items_summary(r, doing, done, tool):
-    """The summary of the per-item colour writes (cdl_apply, copy_grade, color_versions)."""
+def _items_summary(r, doing, done, tool, what="grade"):
+    """The summary of the per-item writes (cdl_apply, copy_grade, color_versions,
+    item_effect_set); what names the thing the leak check compares."""
     tl, n = r["timeline"]["name"], len(r["targets"])
     rest = (f"; {len(r['unchanged'])} unchanged" if r["unchanged"] else "") + \
            (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
@@ -567,7 +568,7 @@ def _items_summary(r, doing, done, tool):
     r["applied"] = ok
     return (f"{done} {ok} of {len(r['results'])} item(s) on '{tl}', read back{rest}" +
             (f"; {tool.upper()} LEAKED to {len(r['leaks'])} item(s) elsewhere"
-             if r["leaks"] else "; no other item's grade changed") + _ui(r))
+             if r["leaks"] else f"; no other item's {what} changed") + _ui(r))
 
 
 def cdl_apply(args, ctx):
@@ -610,21 +611,90 @@ def color_versions(args, ctx):
     _require_sha(args)
 
     def run():
+        action = args["action"]
         r = gradewrite.color_versions(
-            ctx.session.get(), args["project"], args["timeline"], args["action"],
-            args["items"], track=args["track"], name=args.get("name"), take=args.get("take"),
-            group=args.get("group"), dry_run=args["dry_run"],
-            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
-            expect_sha=args.get("plan_sha"))
+            ctx.session.get(), args["project"], args.get("timeline"), action,
+            args.get("items"), track=args["track"], name=args.get("name"),
+            take=args.get("take"), group=args.get("group"), new_name=args.get("new_name"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
         r.setdefault("ui_restore_problems", [])
-        what = args["action"].replace("_", " ") + " '" + str(
-            {"select_take": args.get("take"), "assign_group": args.get("group")}.get(
-                args["action"], args.get("name"))) + "'"
+        if action == "create_group":
+            where = f"colour group '{r['group']}' in '{r['project']['name']}'"
+            r["summary"] = (
+                f"would create the {where}" + _how(r) if r["dry_run"] else
+                (f"CREATE_GROUP FAILED: the project's group list does not show the {where}"
+                 if r["exit_status"] else f"created the {where}, read back from its group "
+                 "list") + ("" if r["returned"] else " (AddColorGroup answered nothing)")
+                + _ui(r))
+            return r
+        key = {"select_take": "take", "assign_group": "group",
+               "remove_from_group": None}.get(action, "name")
+        what = action.replace("_", " ") + (f" '{args.get(key)}'" if key else "") + (
+            f" to '{args['new_name']}'" if action == "rename_version" else "")
         r["summary"] = _items_summary(r, f"{what} on", f"did {what} on", "grade")
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("color_versions", args, run, ctx)
+
+
+def item_effect_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = effects.effect_set(
+            ctx.session.get(), args["project"], args["timeline"], args["action"],
+            args["items"], track=args["track"], category=args.get("category"),
+            effect_id=args.get("effect_id"), index=args.get("index"),
+            to_index=args.get("to_index"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        named = (f"'{args['effect_id']}'" if args.get("effect_id") else
+                 f"{args.get('category')} effect {args.get('index')}")
+        what = {"add": f"add the {args.get('category')} effect {named} to",
+                "move": f"move {named} to index {args.get('to_index')} on"}.get(
+                    args["action"], f"{args['action']} {named} on")
+        r["summary"] = _items_summary(r, what, f"did {what}", "effect", what="effects")
+        if args["action"] == "add" and r["targets"]:
+            r["summary"] += ("; an added effect has its default settings, and its settings "
+                             "are a screen step")
+        unsure = [x["index"] for x in r["results"] if isinstance(x["detail"], dict)
+                  and x["detail"].get("before_any_retry")]
+        if unsure:
+            r["summary"] += (f"; AN EFFECT WAS OR MAY HAVE BEEN ADDED TO ITEM(S) {unsure} AND "
+                             "DOES NOT READ BACK: look at each in Resolve before any retry, "
+                             "which adds another copy (there is no remove)")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("item_effect_set", args, run, ctx)
+
+
+def node_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = gradewrite.node_set(
+            ctx.session.get(), args["project"], args["timeline"], args["action"],
+            args["items"], track=args["track"], node=args.get("node"),
+            node_label=args.get("node_label"), label=args.get("label"),
+            color=args.get("color"), cache=args.get("cache"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        named = (f"node {args['node']}" if args.get("node") else
+                 f"the node labelled '{args.get('node_label')}'")
+        what = {"label": f"label {named} '{args.get('label')}'",
+                "color": f"set the colour of {named} to '{args.get('color')}'",
+                "cache": f"set the cache mode of {named} to {args.get('cache')}"}.get(
+                    args["action"], f"{args['action']} {named}") + " on"
+        r["summary"] = _items_summary(r, what, f"did {what}", "node change")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("node_set", args, run, ctx)
 
 
 def export_frame(args, ctx):
@@ -635,11 +705,30 @@ def export_frame(args, ctx):
         r = framewrite.export_frame(ctx.session.get(), args["project"], args["timeline"], path,
                                    frame=args["frame"], roi=args.get("roi"),
                                    max_dimension=args.get("max_dimension"),
-                                   quality=args.get("quality"), dry_run=args["dry_run"],
+                                   quality=args.get("quality"), compare=args.get("compare"),
+                                   dry_run=args["dry_run"],
                                    project_id=args.get("project_id"),
+                                   check_cancel=ctx.check_cancel,
                                    expect_sha=args.get("plan_sha"))
         where = f"frame {r['frame']} of '{r['timeline']['name']}'"
-        if r["dry_run"]:
+        if r.get("compare"):
+            c, (on, off) = r["compare"], (r["paths"]["on"], r["paths"]["off"])
+            what = (", ".join(x["what"] for x in c["switches"] if x["enabled"])
+                    + f" of #{c['item']['index']} {c['item']['name']}")
+            if r["dry_run"]:
+                r["summary"] = (f"would export {where} to {on} as it is and to {off} with "
+                                f"{what} switched off, then switch it back on" + _how(r))
+            elif r["results"][0]["ok"]:
+                r["summary"] = (
+                    f"exported {where} to {on} as it is and to {off} with {what} switched off "
+                    f"({r['width']}x{r['height']}); the two differ, and {what} is back on, "
+                    "read back" + (f"; THE SWITCH LEAKED to {len(r['leaks'])} item(s) elsewhere"
+                                   if r["leaks"] else "; no other item changed") + _ui(r))
+            else:
+                r["summary"] = (
+                    f"FAILED the off and on pair of {where}: {r['results'][0]['detail']}"
+                    + ("; the two files were written" if r["written"] else "") + _ui(r))
+        elif r["dry_run"]:
             r["summary"] = f"would export {where} to {r['path']}" + _how(r)
         elif r["written"]:
             r["summary"] = (f"exported {where} to {r['path']} ({r['width']}x{r['height']})"
@@ -2035,27 +2124,115 @@ def register(registry):
         "color_versions",
         "One change per call on named items of one video track, each read back: add_version "
         "(a new local grade version `name`), load_version (make the local version `name` "
-        "current), select_take (take `take`, from 1, of a take selector) or assign_group "
-        "(put the items in the project's existing colour group `group`). Versions are local "
-        "only, since a remote one is shared with every timeline using the clip. " + WARN +
-        "Refused: a missing name, take or group, a version the item does not have, an item "
-        "that is not a take selector or a take past its count, a group the project does not "
-        "have (make it in Resolve). An item already in that state writes nothing. " + LEAK +
+        "current), rename_version (the local version `name` becomes `new_name`), select_take "
+        "(take `take`, from 1, of a take selector), assign_group (put the items in the "
+        "project's existing colour group `group`) or remove_from_group (take the items out "
+        "of their colour group). create_group is the one action on the project: it makes a "
+        "new, empty colour group `group`, takes no timeline and no items, snapshots nothing "
+        "and is read back from the project's group list. Versions are local only, since a "
+        "remote one is shared with every timeline using the clip. Nothing here deletes: "
+        "DeleteColorGroup and DeleteVersionByName are left out on purpose, so a group or a "
+        "version is removed on screen. " + WARN +
+        "Refused: a missing name, new_name, take or group, a version the item does not have, "
+        "a new_name the item already has, an item that is not a take selector or a take past "
+        "its count, a group the project does not have (create_group makes it), a create_group "
+        "name the project already has. An item already in that state writes nothing. " + LEAK +
         "Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(gradewrite.ACTIONS)},
             "items": {"type": "array", "minItems": 1, "maxItems": 500,
                       "items": {"type": "integer", "minimum": 1},
-                      "description": "Raw track positions (timeline_items)."},
+                      "description": "Raw track positions (timeline_items). Every action but "
+                                     "create_group needs them, and timeline."},
             "name": {"type": "string", "minLength": 1,
-                     "description": "The version, for add_version and load_version."},
+                     "description": "The version, for add_version, load_version and "
+                                    "rename_version (the name it has now)."},
+            "new_name": {"type": "string", "minLength": 1,
+                         "description": "For rename_version: the version's new name."},
             "take": {"type": "integer", "minimum": 1, "description": "For select_take."},
-            "group": {"type": "string", "minLength": 1, "description": "For assign_group."},
+            "group": {"type": "string", "minLength": 1,
+                      "description": "For assign_group and create_group."},
+            **DRY_RUN},
+         "required": ["project", "action"],
+         "additionalProperties": False},
+        color_versions, title="Grade versions, takes and colour groups",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "item_effect_set",
+        "One change per call to the effects on named items of one video track (Resolve 21.2 "
+        "TimelineItem.AddEffect and the Effect class; this is separate from apply_effect, "
+        "which builds Fusion macros): add (category and effect_id, an id that "
+        "Resolve.GetEffectsList lists; item_effects with catalog true shows them), enable or "
+        "disable (the effects with effect_id, or the one at category and index), or move "
+        "(that one effect to to_index in its category). Indexes are 1-based. An added effect "
+        "has its default settings: the scripting API has no setter for an OFX effect's "
+        "parameters, so settings are a screen step. There is no remove action "
+        "(DeleteEffects is left out on purpose). Each write is read back through "
+        "GetEffects and that read decides ok (the call's answer is `returned` in the "
+        "detail); a move is checked against the category's whole id order. An add that "
+        "does not read back may still have landed: its detail carries before_any_retry, "
+        "so look at the item in Resolve first, since a retry adds another copy. " + WARN +
+        "Refused: an id GetEffectsList does not list, an effect the item does not carry, "
+        "effects that cannot be read (GetEffects answers no list, or an effect reads no id "
+        "or index), a move naming more than one effect, a to_index past the "
+        "count. An item already in that state writes nothing. After the real run the "
+        "effect lists of every other item on this track and of every item on other "
+        "timelines using the same media are compared with before; a change is reported as "
+        "a leak. The real run makes the timeline current, which AddEffect needs (T69), and "
+        "puts the UI back. enable, disable and move are not run live yet. Dry run first; the "
+        "real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(effects.ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "category": {"type": "string", "enum": list(effects.CATEGORIES)},
+            "effect_id": {"type": "string", "minLength": 1,
+                          "description": "The effect's id, as GetEffectsList gives it."},
+            "index": {"type": "integer", "minimum": 1,
+                      "description": "The effect's place in its category, from 1."},
+            "to_index": {"type": "integer", "minimum": 1, "description": "For move."},
             **DRY_RUN},
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
-        color_versions, title="Grade versions, takes and colour groups",
+        item_effect_set, title="Add, enable, disable or move item effects",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "node_set",
+        "One change per call to one existing colour node of named items of one video track "
+        "(Resolve 21.2 Graph calls), each read back from a fresh graph (that read decides "
+        "ok; the setter's answer is `returned` in the detail): label (the node's "
+        "label becomes `label`, SetNodeLabel), enable or disable (SetNodeEnabled), color "
+        "(SetNodeColor to `color`; an empty string clears it) or cache (SetNodeCacheMode to "
+        "`cache`). Name the node by `node` (from 1) or by `node_label`, its current label on "
+        "each item. The scripting API creates no node, window or qualifier: those are "
+        "screen steps. " + WARN + "Refused: both or neither of node and node_label, a value "
+        "the action does not take or lacks, an item with no node graph, a node past the "
+        "graph's count, a label that matches no node or more than one, a remote grade "
+        "version. An item whose node is already in that state writes nothing. " + LEAK +
+        "Node colour and cache mode are compared too. Dry run first; the real run needs its "
+        "plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(gradewrite.NODE_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "node": {"type": "integer", "minimum": 1,
+                     "description": "The node's index, from 1."},
+            "node_label": {"type": "string", "minLength": 1,
+                           "description": "The node's current label, instead of node."},
+            "label": {"type": "string", "description": "For label; an empty string clears."},
+            "color": {"type": "string", "enum": list(gradewrite.NODE_COLORS),
+                      "description": "For color; an empty string clears."},
+            "cache": {"type": "string", "enum": list(grade.CACHE_MODES.values()),
+                      "description": "For cache."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        node_set, title="Label, enable, disable, colour or cache a node",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",
@@ -2063,13 +2240,29 @@ def register(registry):
         "Timeline.ExportFrame (new in Resolve 21.2): the graded, composited picture, or only "
         "a region of it (roi as fractions of the frame, jpg and png only), optionally capped "
         "to max_dimension pixels on the long edge. The path is absolute, .jpg, .png or .tif, "
-        "must not exist, and is refused inside a git tree or iCloud. Nothing in the project "
-        "changes; the current timeline, page and the timeline's playhead are put back. The "
-        "file is checked on disk. Dry run first; the real run needs its plan_sha.",
+        "must not exist, and is refused inside a git tree or iCloud. Without compare nothing "
+        "in the project changes; the current timeline, page and the timeline's playhead are "
+        "put back. The file is checked on disk. With compare it writes an off and on pair "
+        "in one call, for a before and after sheet: the frame as it is to the path with .on "
+        "before the extension, then the same frame, region and size with the named colour "
+        "nodes (Graph.SetNodeEnabled) or the one item effect (Effect.SetIsEnabled) switched "
+        "off and read back, to the path with .off, and then each is switched back on and "
+        "read back, also when the second export fails. One that is already off is left "
+        "alone. That is a write to the project. " + WARN + "The other items of the track "
+        "and every item on other timelines using the same media are compared with before; "
+        "a change is reported as a leak. Refused before anything is written: a frame "
+        "outside the item, a node or effect the item does not have, a remote grade "
+        "version, nothing that is on. A pair whose two pictures are identical (the same "
+        "bytes, or the same pixels where Pillow is installed) is refused and no file is "
+        "kept: the preview was stale or the node does nothing at that frame. compare on an "
+        "effect makes the timeline current for the write and is not run live. Dry run first; "
+        "the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string", "minLength": 1,
-                         "description": "The timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (with compare, one "
+                                        "not ending ' [auto]' is warned and snapshotted "
+                                        "first)."},
             "frame": {"type": "integer", "minimum": 0, "default": 0},
             "path": {"type": "string", "minLength": 1},
             "roi": {"type": "object", "properties": {
@@ -2079,6 +2272,27 @@ def register(registry):
             "max_dimension": {"type": "integer", "minimum": 16, "maximum": 16384},
             "quality": {"type": "integer", "minimum": 1, "maximum": 100,
                         "description": "JPEG quality (default 100)."},
+            "compare": {
+                "type": "object",
+                "description": "Write an off and on pair: name the item and either nodes or "
+                               "effect.",
+                "properties": {
+                    "track": {"type": "integer", "minimum": 1,
+                              "description": "The video track (default V1)."},
+                    "item": {"type": "integer", "minimum": 1,
+                             "description": "The item's raw track position (timeline_items)."},
+                    "nodes": {"type": "array", "minItems": 1, "maxItems": 50,
+                              "items": {"type": ["integer", "string"], "minimum": 1,
+                                        "minLength": 1},
+                              "description": "Colour nodes of the item, each by index (from "
+                                             "1) or by its label."},
+                    "effect": {"type": "object", "properties": {
+                        "category": {"type": "string", "enum": list(effects.CATEGORIES)},
+                        "index": {"type": "integer", "minimum": 1}},
+                        "required": ["category", "index"], "additionalProperties": False,
+                        "description": "One effect of the item, by its category and 1-based "
+                                       "index (item_effects lists them)."}},
+                "required": ["item"], "additionalProperties": False},
             **DRY_RUN},
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))

@@ -92,7 +92,8 @@ SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grab
 FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
-             "cdl_apply", "copy_grade", "color_versions", "export_frame", "apply_effect",
+             "cdl_apply", "copy_grade", "color_versions", "node_set", "item_effect_set", "export_frame",
+             "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -442,12 +443,76 @@ def main():
             check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
         else:
             print("  skip  copy_grade: the timeline has one item on V1")
+        version, group = f"MCP live {stamp}", "MCP live harness"
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
-                        name=f"MCP live {stamp}")
+                        name=version)
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
+        # rename_version and the group actions. The colour group is made on the first run and
+        # stays (nothing here deletes one), so a later run is refused by name.
+        err, r = c.both("color_versions", **P, timeline=dup_name, action="rename_version",
+                        items=[1], name=version, new_name=version + " b")
+        check(items_ok(err, r), "color_versions renamed the version, read back, no leak")
+        err, r = c.both("color_versions", **P, action="create_group", group=group)
+        check(r.get("exit_status") == 0 if not err
+              else "already has a colour group" in r.get("summary", ""),
+              "color_versions created the harness colour group, or refused the one it has")
+        for action, more in (("assign_group", {"group": group}), ("remove_from_group", {})):
+            err, r = c.both("color_versions", **P, timeline=dup_name, action=action, items=[1],
+                            **more)
+            check(items_ok(err, r), f"color_versions {action} on item 1, read back, no leak")
+        # The node setters (T70), on node 1 of item 1 of the copy: a label, off, a colour and
+        # a cache mode, which timeline_items must then show; then on again, named by the label.
+        node_label = f"MCP live {stamp}"
+        for action, more in (("label", {"label": node_label}), ("disable", {}),
+                             ("color", {"color": "Teal"}), ("cache", {"cache": "on"})):
+            err, r = c.both("node_set", **P, timeline=dup_name, action=action, items=[1],
+                            node=1, **more)
+            check(items_ok(err, r), f"node_set {action} on node 1, read back, no leak")
+        err, r = c.tool("timeline_items", **P, timeline=dup_name, track=1, grades=True, limit=1)
+        n1 = (((r.get("rows") or [{}])[0].get("grade") or {}).get("nodes") or [{}])[0]
+        check(not err and [n1.get(k) for k in ("label", "enabled", "color", "cache")]
+              == [node_label, False, "Teal", "on"],
+              f"timeline_items reads the node's label, state, colour and cache mode ({n1})")
+        err, r = c.both("node_set", **P, timeline=dup_name, action="enable", items=[1],
+                        node_label=node_label)
+        check(items_ok(err, r), "node_set enabled the node named by its label, read back")
+        # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
+        # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
+        # the copy with its default settings, is disabled, and both are read with item_effects.
+        # The copy is not the current timeline here, which AddEffect needs: the tool sees to it.
+        fx, offset = None, 0
+        while not fx and offset is not None:  # name_contains sees names only, so page the ids
+            err, r = c.tool("item_effects", **P, catalog=True, category="ofx", offset=offset)
+            fx = next((e for e in r.get("rows") or []
+                       if str(e["id"]).startswith("Resolve FX/")), None)
+            offset = r.get("next_offset")
+        check(not err, "item_effects lists the OFX effects Resolve offers")
+        if fx:
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="add", items=[1],
+                            category="ofx", effect_id=fx["id"])
+            check(items_ok(err, r), f"item_effect_set added '{fx['name']}', read back, no leak")
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="disable",
+                            items=[1], effect_id=fx["id"])
+            check(items_ok(err, r), "item_effect_set disabled it, read back, no leak")
+            err, r = c.tool("item_effects", **P, timeline=dup_name, category="ofx", limit=1)
+            on_item = ((r.get("rows") or [{}])[0].get("effects") or {}).get("ofx") or []
+            check(not err and any(e["id"] == fx["id"] and e["enabled"] is False
+                                  and isinstance(e["index"], int) for e in on_item),
+                  f"item_effects reads it on item 1, disabled, with an index ({on_item})")
+        else:
+            print("  skip  item_effect_set: no 'Resolve FX/' id in the OFX catalog")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
+        # The off and on pair: node 1 of item 1 carries the saturation cdl_apply set, so the
+        # two frames should differ, as they did on Resolve Studio 21.2.2; an identical pair is
+        # refused by the tool and fails here.
+        err, r = c.both("export_frame", **P, timeline=dup_name, max_dimension=640,
+                        path=os.path.join(tmp, "pair.jpg"), compare={"item": 1, "nodes": [1]})
+        check(not err and r.get("written") and items_ok(err, r)
+              and all(os.path.exists(p) for p in r["paths"].values()),
+              "export_frame compare wrote an off and on pair that differ and put node 1 back "
+              f"({(r or {}).get('error')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         if "stabilize" in todo:

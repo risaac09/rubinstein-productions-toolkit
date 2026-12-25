@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, audiostate, grade, render, workflows
+from .. import api, audiostate, effects, grade, render, workflows
 from . import __version__, journal
 from .registry import READ, Tool
 
@@ -389,6 +389,53 @@ def timeline_items(args, ctx):
 
 
 # ---------------------------------------------------------------------------
+# item_effects
+# ---------------------------------------------------------------------------
+
+def item_effects(args, ctx):
+    kind = args["track_type"]
+    one = args.get("category")
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        resolve, project = _open_project(args, ctx)
+        result = {"project": _project_info(project), "catalog": args["catalog"]}
+        if args["catalog"]:
+            needle = (args.get("name_contains") or "").lower()
+            rows = [e for e in effects.catalog(resolve, kind)
+                    if one in (None, e["category"]) and needle in str(e["name"] or "").lower()]
+            result.update(_page(rows, args))
+            result["summary"] = (f"{result['total']} effect(s) Resolve offers for a {kind} item" +
+                                 (f" matching '{args['name_contains']}'" if needle else "") +
+                                 (f" in {one}" if one else ""))
+            return result
+        if not args.get("timeline"):
+            raise ValueError("pass timeline (its items' effects), or catalog true (the effects "
+                             "Resolve offers).")
+        index, tl = _find_timeline(project, args["timeline"])
+        tracks = int(_call(tl, "GetTrackCount", kind) or 0)
+        if args["track"] > tracks:
+            raise ValueError(f"'{tl.GetName()}' has {tracks} {kind} track(s).")
+        entries = list(enumerate(_call(tl, "GetItemListInTrack", kind, args["track"]) or [], 1))
+
+        def build(e):
+            ctx.check_cancel()
+            return {"index": e[0], "name": _call(e[1], "GetName"),
+                    "effects": effects.read_effects(e[1], [one] if one else effects.CATEGORIES)}
+        result.update(_page_lazy(entries, args, build))
+        result["timeline"] = {"index": index, "name": tl.GetName(),
+                              "unique_id": _call(tl, "GetUniqueId"), "track": args["track"],
+                              "auto": tl.GetName().endswith(AUTO_SUFFIX)}
+        result["track_type"] = kind
+    lists = [v for r in result["rows"] for v in r["effects"].values()]
+    unread = sum(v is None for v in lists)
+    result["summary"] = (f"{result['total']} {kind} item(s) on '{tl.GetName()}' "
+                         f"{kind[0].upper()}{args['track']}; {sum(len(v or []) for v in lists)} "
+                         f"effect(s) on the {result['returned']} returned" +
+                         (f"; {unread} LIST(S) NOT READ (null: GetEffects answered no list, so "
+                          "the item may carry effects)" if unread else ""))
+    return result
+
+
+# ---------------------------------------------------------------------------
 # media_pool
 # ---------------------------------------------------------------------------
 
@@ -557,6 +604,31 @@ def register(registry):
             "timeline": {"type": "object"}, "track_type": {"type": "string"},
             "tracks": {"type": "integer"}, "total": {"type": "integer"}, "rows": {"type": "array"}},
             "required": ["summary", "project", "timeline", "rows"]}))
+    registry.add(Tool(
+        "item_effects",
+        "List the effects on the items of one track of a timeline, per category (fusion, ofx, "
+        "audio): id, name, enabled and 1-based index (Resolve 21.2 TimelineItem.GetEffects "
+        "and the Effect class). A category is null where GetEffects answered no list (not "
+        "read), and [] where the item has none. With catalog true, list the effects Resolve "
+        "offers (Resolve.GetEffectsList for track_type) instead, filtered by name_contains and "
+        "category; an id is a path such as 'Resolve FX/Resolve FX Color/Dehaze'. Read-only; "
+        "item_effect_set changes them.",
+        obj({"timeline": {"type": "string",
+                          "description": "Timeline name or unique id (not needed with catalog)."},
+             "track_type": {"type": "string", "enum": ["video", "audio"], "default": "video"},
+             "track": {"type": "integer", "minimum": 1, "default": 1},
+             "catalog": {"type": "boolean", "default": False,
+                         "description": "List what Resolve offers in place of the items' effects."},
+             "name_contains": {"type": "string",
+                               "description": "Catalog only: substring of the name, any case."},
+             "category": {"type": "string", "enum": list(effects.CATEGORIES)},
+             **paging(100)}),
+        item_effects, title="Item effects", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "catalog": {"type": "boolean"}, "timeline": {"type": "object"},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "catalog", "total", "rows"]}))
     registry.add(Tool(
         "media_pool",
         "Read media pool folder tree and clips (path, type, input colour space, resolution, fps, "
