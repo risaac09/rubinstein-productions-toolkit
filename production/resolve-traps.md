@@ -451,6 +451,23 @@ The screen's limits are `vertcut`'s ([README](../tools/vertcut/README.md)): sing
 
 Not run live: all of it. That includes whether `TranscribeAudio` needs a page open, what `GetTranscription` answers for a clip with none, whether its timecodes start at the clip's `Start TC` (when they do not, the export refuses), whether `end` is the last frame or the one after, how the `Drop frame` property reads, and whether the `.drp` holds a clip's transcription. The live harness transcribes a clip its own ingest made, exports it, and does both again with speaker detection.
 
+### `motion_deblur`
+
+One media pool clip (`clip`, a unique id or an exact name) through Resolve's Motion Deblur, `MediaPoolItem.RemoveMotionBlur`. It renders a new file and adds it to the pool as a new clip. Nothing on a timeline changes.
+
+Every option goes to Resolve as the call gives it, so none falls back to a default nobody saw. `file_name`, `format`, `codec`, `extreme`, `use_marks` (only the clip's marked range) and `source_resolution` are required; `more_gpu_memory` is false unless given; `encoding_profile` is for H.264 and H.265 and `encoder` for H.265, by the stub, and refused elsewhere. By the stub Resolve's own defaults are extreme on, marks on and source resolution off. The plan shows the clip's marks. A codec that `Project.GetRenderCodecs` does not list for the format is warned, since whether Motion Deblur takes the same names is not known.
+
+**Where the file lands is not known before the run.** The call takes no folder and neither the stub nor `README.md` names one. Whether Resolve writes over a file that is there is not known either. So `file_name` is a plain name, may hold the stub's one token `%{Source Name}`, and is refused when a pool clip or a file beside the source has it. After the call the pool is read again: `new_clips` lists each clip that was not there, with its bin, path, bytes, frames, rate and size. The call's own answer is `returned` and decides nothing.
+
+It can take a long time. A cancel is honoured up to the call and not after, and the server holds the Resolve lock until the call returns. Whether the call returns before the render is done is not known: the changelog's list of non-blocking calls does not name it. The new file is looked at twice, two seconds apart.
+
+- `exit_status` 1: no new clip, a new clip whose file is missing, empty or one the pool played before, a source file that changed or could not be read again, or another pool clip that changed its bin, name or file (`leaks`).
+- `exit_status` 2, a person should look: a file still growing or a render still running, more than one new clip, another frame count than the source's when the whole clip was asked for, or source properties or marks that read differently.
+
+`source` says what was read of the original: `file_same` is its size and modification time, which is not a comparison of every byte, and null when it could not be read. **Each run renders another file.** A run that failed may have written one, so look before a retry. The project is exported as a `.drp` first; the file is not removed by going back to it. Refused: a clip that is offline or not a video clip with a file, a running render, a build without the call. It is in the full profile only.
+
+Not run live: all of it. That includes the folder, the bin of the new clip, what the call answers, how long it blocks, whether it needs a page open, and how the option names and values are taken. The live harness runs it on a clip its own ingest imported and prints the path. The file it makes stays, for a person to remove.
+
 ### `clip_keywords`
 
 Add theme keywords to pool clips and set their description where it is empty, from a TSV plan (`clip_id`, `keywords` separated by semicolons, `description`; check it offline with `resolve_workflow.py clip-keywords-check`). `clip_id` is a clip's unique id, or its exact name when one clip has it. Existing keywords are kept and not duplicated; another description is never overwritten. Each write is read back. Never run against a live Resolve yet; Resolve's scripting API has no call to make a smart bin, so the filter is the Media Pool's own keyword search.

@@ -52,16 +52,17 @@ either case, dry runs included. Unset, it does nothing.
 Whether the write tools sit on "ask" in Claude Code's permissions is the
 operator's call: each dry-runs first, needs its plan_sha, journals every
 run and never starts a delivery render (only `quick_export_review` in explicit
-`personal_mode` starts a local review export on an ` [auto]` timeline), so a
-dialog per write adds little. Their results name media files, people and
+`personal_mode` starts a local review export on an ` [auto]` timeline;
+`motion_deblur` renders one pool clip to a new file), so a dialog per write
+adds little. Their results name media files, people and
 transcript text, so treat anything they return as private.
 
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 84 tools: 10 reads, 29 offline tools
+tool must name that project. There are 85 tools: 10 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 45
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 46
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
@@ -69,7 +70,7 @@ writes.
 `audio_state`, with `item_effects`, `job_status`, `list_still_albums` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 81
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 82
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -133,6 +134,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `link_proxies` | write, changes a clip's proxy link | Link each BRAW clip to its ProRes LT proxy in `~/Movies/RPProxies/<project>` and set the project to prefer proxies, each read back. More: [tool notes](resolve-traps.md#link_proxies). |
 | `relink` | write, changes an offline clip | Point the open project's offline clips (File Path missing on disk) at files under `search_roots` that verify as the same take: start timecode, frame count (one frame of slack), resolution and frame rate must all be known and agree. More: [tool notes](resolve-traps.md#relink). |
 | `clip_transcription` | write, changes a clip | Resolve's own transcription of one pool clip. `action` `transcribe` starts it with `MediaPoolItem.TranscribeAudio` and returns while it runs (`job_status` follows it); `export` writes a screened copy to `path`, Whisper-shaped with seconds and `Speaker 1`, `Speaker 2`, and returns ranges, kinds and counts, never text. No screen, no file. `transcribe` exports a `.drp` first. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#clip_transcription). |
+| `motion_deblur` | write, renders a file | Resolve's Motion Deblur on one pool clip (`MediaPoolItem.RemoveMotionBlur`), which renders a new file and adds a new pool clip. Every option is named in the call. The call takes no folder, so where the file lands is known only from the new clip, found by the pool before and after and checked on disk. The source file, its marks and properties and the other clips are read again. Exports a `.drp` first. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#motion_deblur). |
 | `clip_keywords` | write, changes a clip's metadata | Add theme keywords to pool clips and set their description where it is empty, from a TSV plan (`clip_id`, `keywords` separated by semicolons, `description`; check it offline with `resolve_workflow.py clip-keywords-check`). More: [tool notes](resolve-traps.md#clip_keywords). |
 | `camera_bins` | write, moves pool clips | Sort the clips of one pool bin (`folder`, default the root) into a bin per camera, `<parent>/<camera>` (`parent` default `Source`, as `ingest` makes them). More: [tool notes](resolve-traps.md#camera_bins). |
 | `retag_input_space` | write, changes a clip's input tags | Set the Input Color Space and Data Level of clips already in the pool to what `detect` reads from each clip's file, the tags `ingest` writes at import, for a pool imported before it or tagged wrong ([T30](resolve-traps.md)). More: [tool notes](resolve-traps.md#retag_input_space). |
@@ -208,7 +210,7 @@ tree and never overwrites an `.srt`.
     copy's items per track are counted against the original's. The write then
     goes to the original.
   - A write that changes a pool clip or a project setting (`set_color_management`, `settings_set` with `scope` `project`,
-    `relink`, `link_proxies`, `clip_keywords`, `clip_transcription` with `action` `transcribe`, `camera_bins`, `retag_input_space`, `still_albums`, and `assemble_timeline` setting the
+    `relink`, `link_proxies`, `clip_keywords`, `clip_transcription` with `action` `transcribe`, `motion_deblur`, `camera_bins`, `retag_input_space`, `still_albums`, and `assemble_timeline` setting the
     Pixel Aspect Ratio of a clip already in the pool) first saves the open
     project and exports it with `ProjectManager.ExportProject` to
     `<project> YYYY-MM-DD HHMMSS.drp` (mode 0600) in `$RPRESOLVE_MCP_SNAPSHOTS`,

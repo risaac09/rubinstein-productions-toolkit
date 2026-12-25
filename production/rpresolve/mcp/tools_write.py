@@ -1914,6 +1914,38 @@ def clip_transcription(args, ctx):
         return _go("clip_transcription", args, run, ctx)
 
 
+def motion_deblur(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.motion_deblur(
+            ctx.session.get(), args["project"], args["clip"], args["file_name"], args["format"],
+            args["codec"], args["extreme"], args["use_marks"], args["source_resolution"],
+            more_gpu_memory=args["more_gpu_memory"], encoding_profile=args.get("encoding_profile"),
+            encoder=args.get("encoder"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        name = r["clip"]["name"]
+        if r["dry_run"]:
+            r["summary"] = (f"would render '{name}' through Motion Deblur to a NEW file named "
+                            f"'{args['file_name']}' ({args['format']}, {args['codec']}) and a new "
+                            "pool clip; the folder is not known and it can take a long time"
+                            + _how(r))
+            return r
+        source = {True: "the source file's size and modification time read the same",
+                  False: "THE SOURCE FILE CHANGED", None: "THE SOURCE FILE WAS NOT READ AGAIN"}[
+                      r["source"] and r["source"]["file_same"]]
+        r["summary"] = (
+            ("CHECKS FAILED: " if r["exit_status"] == 1 else "") + f"Motion Deblur of '{name}' took "
+            f"{r['seconds']} s; new in the pool: {', '.join(r['created']) or 'nothing'}; {source}"
+            + "".join(f"; {p}" for p in r["problems"]) + "".join(f"; LOOK: {p}" for p in r["review"])
+            + (f"; {len(r['leaks'])} OTHER POOL CLIP(S) CHANGED" if r["leaks"] else "") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("motion_deblur", args, run, ctx)
+
+
 def camera_bins(args, ctx):
     _require_sha(args)
     wid_box = []
@@ -3339,6 +3371,45 @@ def register(registry):
             **PAGING, "limit": _limit(100, 500), **DRY_RUN},
          "required": ["project", "action", "clip"], "additionalProperties": False},
         clip_transcription, title="Clip transcription", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "motion_deblur",
+        "Render one media pool clip through Resolve's Motion Deblur to a NEW file, which Resolve "
+        "adds to the pool as a new clip (MediaPoolItem.RemoveMotionBlur). The call takes no "
+        "folder and the stub names none, so where the file lands is only known afterwards: the "
+        "new clip is found by reading the pool before and after, and its file is checked on "
+        "disk. It can take a long time, holds the Resolve lock, and a cancel does not stop it "
+        "once begun; whether it returns before the render is done is not known, so a file that "
+        "still grows is reported. The source's file (size and modification time), marks and "
+        "properties and every other pool clip are compared with before. Each run renders another "
+        "file: look at the result before any retry. A real run exports a .drp first. Refused: a "
+        "clip that is offline or no video, a file_name with a folder or one a pool clip or a "
+        "file beside the source has, a render that is running. Not run live yet. Dry run first; "
+        "the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "The pool clip's unique id or exact name."},
+            "file_name": {"type": "string", "minLength": 1,
+                          "description": "The new file's name, no folder; %{Source Name} stands "
+                                         "for the source's name."},
+            "format": {"type": "string", "pattern": "^[A-Za-z0-9]+$",
+                       "description": "Such as mov or mp4."},
+            "codec": {"type": "string", "minLength": 1,
+                      "description": "Such as ProRes422, H264 or H265."},
+            "extreme": {"type": "boolean", "description": "Extreme mode."},
+            "use_marks": {"type": "boolean",
+                          "description": "Only the clip's marked in to out range."},
+            "source_resolution": {"type": "boolean",
+                                  "description": "Render at the source's resolution."},
+            "more_gpu_memory": {"type": "boolean", "default": False},
+            "encoding_profile": {"type": "string", "minLength": 1,
+                                 "description": "H.264 and H.265 only, such as Main10."},
+            "encoder": {"type": "string", "enum": ["Native", "MainConcept"],
+                        "description": "H.265 only."},
+            **DRY_RUN},
+         "required": ["project", "clip", "file_name", "format", "codec", "extreme", "use_marks",
+                      "source_resolution"], "additionalProperties": False},
+        motion_deblur, title="Motion Deblur to a new clip", annotations=WRITE))
     registry.add(Tool(
         "camera_bins",
         "Sort the clips of one media pool bin (default the root) into a bin per camera, "

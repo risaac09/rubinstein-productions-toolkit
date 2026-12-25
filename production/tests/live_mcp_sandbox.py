@@ -10,7 +10,8 @@ hand with Resolve open on the sandbox; CI never runs it.
         [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
         [--render-dir <existing folder outside any git repo; client_master jobs are queued for it>] \\
         [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one and
-                   clip_transcription transcribes one, best a clip with "speech" in its name>] \\
+                   clip_transcription transcribes one, best a clip with "speech" in its name;
+                   motion_deblur renders one to a new file, which stays>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
         [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
         [--fcpxml <an FCPXML file for import_timeline>] \\
@@ -35,7 +36,8 @@ the camera file --sync imported (ingest already tagged its own clips). With
 assemble_timeline builds (vertical_apply copies it first, before
 reframe_apply moves its items); without it, for the copy of --timeline.
 The tools in NEVER get dry runs only. The harness keeps the current project
-open and avoids rendering or analyzing its contents for a new mix or crop.
+open and avoids rendering or analyzing its contents for a new mix or crop. The one
+file it has Resolve render is motion_deblur's, from a clip of its own ingest.
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -114,6 +116,7 @@ def cases(a):
     alone: what every run calls, and each tool whose material is given or comes from the run's
     own imports (see the module docstring)."""
     have = {"ingest": a.ingest, "clip_keywords": a.ingest, "clip_transcription": a.ingest,
+            "motion_deblur": a.ingest,
             "timeline_from_clips": a.bin or a.ingest, "camera_bins": a.camera_bins or a.ingest,
             "camera_sound": a.silent_timeline or a.bin or a.ingest,
             "sync": a.sync, "retag_input_space": a.retag or a.sync,
@@ -317,6 +320,18 @@ def transcription_case(c, P, names, tmp):
               (err and "no transcription" in r.get("summary", "")),
               f"clip_transcription exported the screened transcript (counts {r.get('counts')}, "
               f"speakers {r.get('speakers')}, clock {r.get('clock')})")
+
+
+def deblur_case(c, P, name, stamp):
+    """Motion Deblur of a clip this run imported, whole and without extreme mode. It renders a
+    file wherever Resolve puts it, which the printed path shows; nothing here removes it."""
+    err, r = c.both("motion_deblur", **P, clip=name, file_name=f"mcplive-{stamp}-deblur",
+                    format="mov", codec="H264", extreme=False, use_marks=False,
+                    source_resolution=True)
+    check(not err and r.get("exit_status") == 0 and len(r.get("new_clips") or []) == 1,
+          f"motion_deblur rendered an ingested clip to a new one in {r.get('seconds')} s "
+          f"(answered {r.get('returned')}, new {r.get('new_clips')}, source {r.get('source')}, "
+          f"problems {r.get('problems')}, look {r.get('review')})")
 
 
 def stamp_pass(path, passed, skipped):
@@ -755,7 +770,7 @@ def main():
                 check(not err and r["problems"] == [], "clip_keywords tagged an ingested clip and read it back")
                 transcription_case(c, P, [os.path.basename(x["path"]) for x in ingested], tmp)
             else:
-                print("  skip  clip_keywords, clip_transcription and what uses ingest's clips: ingest imported nothing "
+                print("  skip  clip_keywords, clip_transcription, motion_deblur and what uses ingest's clips: ingest imported nothing "
                       "(already in the pool? build a fresh kit)")
         own_bin = ingested[0]["bin"] if ingested else None
         ladder = None  # the picture-only timeline timeline_from_clips builds
@@ -779,6 +794,8 @@ def main():
             err, r = c.both("camera_bins", **P, folder=a.camera_bins or own_bin,
                             parent=f"MCP live {stamp} cameras")
             check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
+        if ingested:  # after the cases above, which take every clip of the ingest's bin
+            deblur_case(c, P, os.path.basename(ingested[0]["path"]), stamp)
         if "queue_render" in todo:
             deliver = {**P, "timeline": dup_name, "destination": "client_master",
                        "target_dir": a.render_dir}

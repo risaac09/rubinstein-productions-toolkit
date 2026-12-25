@@ -8,6 +8,9 @@ rpresolve.resolve21: guarded Resolve 21.1/21.2.1 write workflows:
   read back. By Blackmagic's README the settings are applied one by one, useCustomSettings first, and a
   False answer keeps what was applied before it. Not run live. Writes of one key stay with
   api.set_setting_checked, and colour management with set_color_management.
+- motion_deblur: MediaPoolItem.RemoveMotionBlur() on one pool clip, which renders a new file and
+  adds a new pool clip. Not run live. The stub names no output folder, so the new clip is found by
+  reading the pool before and after, and its file by that clip's File Path.
 """
 
 import contextlib
@@ -17,6 +20,8 @@ import re
 import time
 
 from . import api, colormgmt as cm, paths as rppaths, settingsguard, snapshot, workflows
+from .relink import nfc
+from .retag import _pick
 
 # Resolve lists online destinations alongside the local Quick Export presets.
 LOCAL_REVIEW_PRESETS = ("H.264 Master", "H.265 Master", "ProRes 422 HQ")
@@ -653,4 +658,191 @@ def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=
     bad = any(COLOUR_SETTING.match(r["key"]) for r in out["also_changed"])
     out["exit_status"] = (1 if out["not_taken"] or out["leaks"] or bad else
                           2 if out["also_changed"] else 0)
+    return out
+
+
+SOURCE_TOKEN = "%{Source Name}"  # the one token the stub shows in DeblurOptions.FileName
+DEBLUR_SETTLE_S = 2.0  # between two looks at the size of the new file
+DEBLUR_PROPS = ("Resolution", "FPS", "Frames", "Video Codec")
+
+
+def _pool_clips(project):
+    """{unique id: (clip, [bin, name, file path])} of every clip in the media pool."""
+    return {c.GetUniqueId(): (c, [b, c.GetName(), str(c.GetClipProperty("File Path") or "")])
+            for b, c in workflows._walk_bins(api.media_pool_root(project)[1])}
+
+
+def _file_state(path):
+    """[size, modification time in ns], None when the file cannot be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _deblur_name(file_name, about, clips):
+    """Refused unless `file_name` is a plain name that no pool clip and no file beside the source
+    has: where Resolve writes, and whether it writes over a file there, is not known."""
+    if re.search(r"[/\\:]", file_name) or file_name.startswith(".") or not file_name.strip():
+        raise workflows.Refused("file_name is a name without a folder: the call takes no folder")
+    source = os.path.basename(about["path"])
+    names = {file_name.replace(SOURCE_TOKEN, x) for n in (about["name"], source)
+             for x in (n, os.path.splitext(n)[0])}
+    if any("%" in n for n in names):
+        raise workflows.Refused(f"file_name may hold {SOURCE_TOKEN} and no other %: the stub "
+                                "shows no other token")
+    try:
+        beside = os.listdir(os.path.dirname(about["path"]))
+    except OSError as e:
+        raise workflows.Refused(f"the folder of '{about['name']}' cannot be listed ({e})")
+    taken = {nfc(x).lower() for n in [*beside, *(row[1] for _, row in clips.values())]
+             for x in (n, os.path.splitext(n)[0])}
+    hit = sorted(n for n in names if nfc(n).lower() in taken)
+    if hit:
+        raise workflows.Refused(f"'{hit[0]}' is the name of a pool clip or of a file beside the "
+                                "source; whether Resolve would write over a file is not known, so "
+                                "give a new file_name")
+
+
+def _new_clip_row(uid, clip, row, before):
+    """(the new clip as a dict, what is wrong with it, what a person should look at)."""
+    where, name, path = row
+    out = {"name": name, "unique_id": uid, "bin": where, "path": path, "bytes": None,
+           **{k: clip.GetClipProperty(k) for k in DEBLUR_PROPS}}
+    if path and path in [r[2] for _, r in before.values()]:
+        return out, [f"'{name}' plays {path}, which a clip of the pool played before"], []
+    first = _file_state(path) if path else None
+    if not first or not first[0]:
+        return out, [f"'{name}' has no file on disk with anything in it (File Path '{path}')"], []
+    time.sleep(DEBLUR_SETTLE_S)
+    out["bytes"] = (_file_state(path) or [0])[0]
+    return out, [], ([] if out["bytes"] == first[0] else
+                     [f"the file of '{name}' is still changing size, so its render is not done"])
+
+
+def motion_deblur(resolve, project_name, clip, file_name, format, codec, extreme, use_marks,
+                  source_resolution, more_gpu_memory=False, encoding_profile=None, encoder=None,
+                  dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """Render one media pool clip through Resolve's Motion Deblur to a new file, which Resolve
+    adds to the pool as a new clip (MediaPoolItem.RemoveMotionBlur). Every option is sent, so
+    none is left to a default. A real run exports the project as a .drp first.
+
+    The pool read before and after decides: `new_clips` are the clips that were not there, each
+    with its file on disk. The source's size, modification time, marks and properties are read
+    before and after too, and so are every other clip's bin, name and file (`leaks`).
+    exit_status: 1 when no new clip shows, its file is missing or empty, the source file changed
+    or could not be read again, or another clip changed; 2 when a person should look (more than
+    one new clip, a file still growing, another frame count than asked, a changed source
+    property). A run is not idempotent: each renders another file."""
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    before = _pool_clips(project)
+    picked, missed = _pick([(row[0], c) for c, row in before.values()], [clip])
+    if missed:
+        raise workflows.Refused(f"media pool clip '{clip}': {missed[0]['reason']}")
+    item = picked[0][1]
+    where, name, path = before[item.GetUniqueId()][1]
+    about = {"name": name, "unique_id": item.GetUniqueId(), "bin": where, "path": path,
+             "type": str(item.GetClipProperty("Type") or ""),
+             **{k: item.GetClipProperty(k) for k in DEBLUR_PROPS}}
+    if not callable(getattr(item, "RemoveMotionBlur", None)):
+        raise workflows.Refused("this build has no MediaPoolItem.RemoveMotionBlur")
+    if not path or "video" not in about["type"].lower():
+        raise workflows.Refused(f"'{name}' is not a video clip with a file (type "
+                                f"'{about['type']}')")
+    file_now = _file_state(path)
+    if not file_now:
+        raise workflows.Refused(f"'{name}' is offline: {path} cannot be read")
+    family = re.sub(r"[^a-z0-9]", "", codec.lower())
+    if encoding_profile and family not in ("h264", "h265"):
+        raise workflows.Refused("encoding_profile is for H.264 and H.265 only, by the stub")
+    if encoder and family != "h265":
+        raise workflows.Refused("encoder is for H.265 only, by the stub")
+    _deblur_name(file_name, about, before)
+    if api._safe_call(project, "IsRenderingInProgress"):
+        raise workflows.Refused("a render is running in Resolve")
+    options = {"FileName": file_name, "Format": format, "Codec": codec,
+               "UseExtremeMode": extreme, "UseMarkInMarkOut": use_marks,
+               "RenderAtSourceRes": source_resolution, "UseMoreGpuMemory": more_gpu_memory,
+               **({"EncodingProfile": encoding_profile} if encoding_profile else {}),
+               **({"Encoder": encoder} if encoder else {})}
+    marks = api._safe_call(item, "GetMarkInOut")
+    warnings = ["where Resolve writes the new file is not known: the call takes no folder and the "
+                "stub names none. The run reports the path it finds",
+                "it can take a long time, and once the call has begun a cancel does not stop it. "
+                "Whether the call returns before the render is done is not known"]
+    listed = api._safe_call(project, "GetRenderCodecs", format)
+    if isinstance(listed, dict) and codec not in listed.values():
+        warnings.append(f"Resolve's render codecs for '{format}' do not name '{codec}' (they are "
+                        f"{', '.join(sorted(map(str, listed.values()))) or 'none'}); whether Motion "
+                        "Deblur takes the same names is not known")
+    sha = workflows.plan_sha("motion_deblur", pin.unique_id, about, file_now, marks, options)
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "clip": about, "options": options,
+           "marks": marks, "new_clips": [], "created": [], "source": None, "leaks": [],
+           "problems": [], "review": [], "returned": None, "seconds": None, "warnings": warnings,
+           "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise workflows.Refused("the plan changed since the dry run; run the dry run again")
+    if check_cancel:
+        check_cancel()
+    pin.check(pm)
+    snapshot.project(pm, project)
+    props = dict(item.GetClipProperty() or {})
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        if check_cancel:
+            check_cancel()
+        pin.check(pm)
+        start = time.monotonic()
+        try:
+            got = item.RemoveMotionBlur(dict(options))
+            uid = api._safe_call(got, "GetUniqueId")
+            out["returned"] = ({"name": api._safe_call(got, "GetName"), "unique_id": uid} if uid
+                               else got if isinstance(got, (bool, str)) else got and repr(got))
+        except Exception as e:
+            out["returned"] = f"{type(e).__name__}: {e}"
+        out["seconds"] = round(time.monotonic() - start, 1)
+    out["ui_restore_problems"] = snap.problems
+    retry = (f"a file named after '{file_name}' may have been written all the same: look for it, "
+             "and at the pool, before any retry, since each run renders another")
+    problems, review = out["problems"], out["review"]
+    try:
+        after = _pool_clips(pin.check(pm))
+    except Exception as e:
+        problems.append(f"the media pool could not be read after the call ({type(e).__name__}: "
+                        f"{e}); {retry}")
+        out["exit_status"] = 1
+        return out
+    new = [u for u in after if u not in before]
+    for u in new:
+        row, wrong, look = _new_clip_row(u, *after[u], before)
+        out["new_clips"].append(row)
+        out["created"].append(f"{row['name']} ({row['path']})")
+        problems += wrong
+        review += look
+        if not use_marks and str(row["Frames"]) != str(about["Frames"]):
+            review.append(f"'{row['name']}' has {row['Frames'] or 'no'} frames and the source "
+                          f"{about['Frames'] or 'none'}, though the whole clip was asked for")
+    if not new:
+        problems.append(f"no new clip is in the media pool; {retry}")
+    if len(new) > 1:
+        review.append(f"{len(new)} clips are new in the pool; one call should add one")
+    if new and api._safe_call(project, "IsRenderingInProgress"):
+        review.append("Resolve still renders, so the new file may not be done")
+    file_after, now = _file_state(path), dict(api._safe_call(item, "GetClipProperty") or {})
+    out["source"] = {
+        "file_same": file_after and file_after == file_now,  # null: not read
+        "properties_changed": sorted(k for k in {**props, **now} if props.get(k) != now.get(k)),
+        "marks_same": api._safe_call(item, "GetMarkInOut") == marks}
+    if not out["source"]["file_same"]:
+        problems.append(f"the source file {path} " + (
+            "CHANGED (its size or modification time)" if file_after else
+            "could not be read again, so whether it changed is unknown"))
+    if out["source"]["properties_changed"] or not out["source"]["marks_same"]:
+        review.append("the source clip's properties or marks read differently now")
+    out["leaks"] = [f"{row[0]}/{row[1]}" for u, (_, row) in before.items()
+                    if (after.get(u) or (None, None))[1] != row]
+    out["exit_status"] = 1 if problems or out["leaks"] else 2 if review else 0
     return out

@@ -50,7 +50,7 @@ Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `balance`, `notes`, `shotlist`, `watch`, `music`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `settings_set`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `clip_transcription`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `node_set`, `auto_color`, `magic_mask`, `output_blanking`, `copy_attributes`, `clip_state`, `item_effect_set`, `export_frame`, `export_thumbnails`, `export_lut`, `save_powergrade`, `still_albums`, `smart_reframe`, `normalize_audio`, `create_project`, `quick_export_review`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `settings_set`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `clip_transcription`, `motion_deblur`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `node_set`, `auto_color`, `magic_mask`, `output_blanking`, `copy_attributes`, `clip_state`, `item_effect_set`, `export_frame`, `export_thumbnails`, `export_lut`, `save_powergrade`, `still_albums`, `smart_reframe`, `normalize_audio`, `create_project`, `quick_export_review`.
 
 Which to reach for:
 
@@ -62,6 +62,7 @@ Which to reach for:
 - Step 0 before `queue_render`: if the server runs with `RPRESOLVE_OVERLAY_CHECK`, a stale overlay refuses the queue; rebuild the overlay with the tool that wrote it, then retry.
 - Captions and delivery: `create_captions`, `queue_render` (`destinations` queues one job each for several; `flat_pass` and `disable_sizing` are for a reference render without the grade or the framing), then after a person renders, `deliver_captions`, `deliver_fix_loudness` and `deliver_check` (its `ear_check` row stays owed until the reviewer logs it).
 - Resolve's transcription of a pool clip: `clip_transcription` `transcribe`, wait with `job_status`, then `export`. Read the exported file through the tools that take a transcript; the result itself never shows text.
+- A blurred clip: `motion_deblur` renders it to a new file and a new pool clip; the plan names every option, the result says where the file landed. A failed run may have rendered anyway, so look before a retry.
 - Trim review: `trim_review`, then `trim_review_markers`.
 - Offline clips: `relink`.
 
