@@ -419,6 +419,7 @@ def luma_pass(path, fps=1.5, check_cancel=None):
 
 CHROMA_LEGAL = (16, 240)  # 8-bit Cb and Cr codes of the legal range
 FLAT_CODES = 2.0          # a tile is flat when its quadrant means lie within this many 8-bit codes ...
+FLAT_NOISE_SHARE = 0.5    # ... or this share of its own noise, about what noise alone puts between them ...
 FLAT_MIN_TILES = 50       # ... and a frame with fewer flat tiles has no flat area to read
 
 
@@ -451,11 +452,12 @@ def flat_noise(y, bits=8):
     mean (the residual shadow_classes uses; a ramp leaves none), over sqrt(1.25)
     because that residual of white noise carries 1.25 times its variance. A
     tile is flat when its four quadrant means lie within FLAT_CODES, or within
-    its own noise when that is larger (so heavy noise does not unflatten a
-    wall), and its mean is inside legal black and white, where noise is not
-    clipped away. The frame's figure is the median over its flat tiles.
-    Spatial only: fine texture on a flat tone reads as noise, and a clean
-    graphic reads as none."""
+    FLAT_NOISE_SHARE of its own noise when that is larger (so heavy noise does
+    not unflatten a wall; a gate as wide as the noise itself let clean fine
+    detail over shading through), and its mean is inside legal black and
+    white, where noise is not clipped away. The frame's figure is the median
+    over its flat tiles. Spatial only: fine texture on a flat tone reads as
+    noise, and a clean graphic reads as none."""
     y = y.astype(np.float32) / (1 << (bits - 8))
     core = y[1:-1, 1:-1]
     res = core - (y[:-2, 1:-1] + y[2:, 1:-1] + y[1:-1, :-2] + y[1:-1, 2:]) / 4
@@ -467,7 +469,7 @@ def flat_noise(y, bits=8):
     sigma = np.sqrt((tiles(res) ** 2).mean(axis=(1, 2, 4, 5)) / 1.25)
     quad = tiles(core).mean(axis=(2, 5))
     mean = quad.mean(axis=(1, 3))
-    flat = ((quad.max(axis=(1, 3)) - quad.min(axis=(1, 3)) <= np.maximum(FLAT_CODES, sigma))
+    flat = ((quad.max(axis=(1, 3)) - quad.min(axis=(1, 3)) <= np.maximum(FLAT_CODES, FLAT_NOISE_SHARE * sigma))
             & (mean > LEGAL_BLACK_Y) & (mean < LEGAL_WHITE_Y))
     return float(np.median(sigma[flat])) if int(flat.sum()) >= FLAT_MIN_TILES else None
 

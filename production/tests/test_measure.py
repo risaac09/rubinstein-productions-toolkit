@@ -563,6 +563,13 @@ class TestPictureMeasures(unittest.TestCase):
         self.assertIsNone(measure.flat_noise(np.full((240, 320), 16, np.uint8)))  # at the floor: noise is clipped away
         self.assertIsNone(measure.flat_noise(np.full((20, 20), 120, np.uint8)))   # too small to judge
 
+    def test_noise_does_not_take_clean_fine_detail_over_shading_for_a_flat_area(self):
+        # a clean weave: a one-pixel checker 5 codes either way on a slope of 1.75 codes a pixel. Every
+        # tile's quadrant means lie 7 codes apart; a gate as wide as the tile's residual read it as 8.9 of noise
+        yy, xx = np.mgrid[:240, :320]
+        weave = np.rint(90 + 1.75 * np.abs(xx % 64 - 32) + 5 * (1 - 2 * ((xx + yy) % 2))).astype(np.uint8)
+        self.assertIsNone(measure.flat_noise(weave))
+
     def test_noise_reads_the_flat_half_of_a_textured_frame(self):
         rng = np.random.default_rng(5)
         frame = self.noisy(np.full((240, 320), 120.0), 3)
