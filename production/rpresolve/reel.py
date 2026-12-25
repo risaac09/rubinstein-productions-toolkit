@@ -552,11 +552,9 @@ class ReelAbError(ValueError):
 
 
 def ab_order(n, seed):
-    """rpstills.absheet.order: a permutation of range(n), never the identity for n >= 2."""
+    """rpstills.absheet.order: a permutation of range(n) from the seed, every one equally likely."""
     perm = list(range(n))
     random.Random(seed).shuffle(perm)
-    if n >= 2 and perm == sorted(perm):
-        perm = perm[1:] + perm[:1]
     return perm
 
 

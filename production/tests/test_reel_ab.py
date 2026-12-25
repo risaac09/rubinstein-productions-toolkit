@@ -95,10 +95,14 @@ class ReelAbTests(unittest.TestCase):
         self.assertFalse(any("key" in n for n in os.listdir(self.out)))
         self.assertFalse(os.path.exists(os.path.join(self.out, "sealed")))
 
-    def test_order_is_not_the_identity_across_seeds(self):
-        for seed in range(50):
-            self.assertNotEqual(reel.ab_order(3, seed), [0, 1, 2])
-            self.assertNotEqual(reel.ab_order(2, seed), [0, 1])
+    def test_order_favours_no_input_across_seeds(self):
+        perms = [reel.ab_order(3, seed) for seed in range(1800)]
+        for letter in range(3):
+            for src in range(3):  # a third each: with the order given ruled out, A held the second input half the time
+                held = sum(p[letter] == src for p in perms)
+                self.assertTrue(abs(held - 600) <= 80, (letter, src, held))
+        self.assertIn([0, 1, 2], perms)
+        self.assertEqual({tuple(reel.ab_order(2, seed)) for seed in range(50)}, {(0, 1), (1, 0)})
 
     def test_order_equals_absheet_order(self):
         try:
