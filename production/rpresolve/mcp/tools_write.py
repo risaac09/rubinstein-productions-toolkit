@@ -741,6 +741,38 @@ def export_frame(args, ctx):
         return _go("export_frame", args, run, ctx)
 
 
+def export_thumbnails(args, ctx):
+    _require_sha(args)
+    path = _abs(args["path"], "path")
+
+    def run():
+        r = framewrite.export_thumbnails(
+            ctx.session.get(), args["project"], path, args["frames"],
+            timeline=args.get("timeline"), item=args.get("item"), track=args.get("track"),
+            clip=args.get("clip"), labels=args.get("labels"),
+            max_dimension=args["max_dimension"], quality=args.get("quality"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            expect_sha=args.get("plan_sha"))
+        s = r["source"]
+        where = {"timeline": f"timeline '{s['name']}'",
+                 "item": f"#{s.get('index')} {s['name']} on '{s.get('timeline')}' "
+                         f"V{s.get('track')}",
+                 "clip": f"media pool clip '{s['name']}' (source frames, no timeline grade)"
+                 }[s["kind"]]
+        what = f"a grid of {len(r['frames'])} frame(s) of {where}"
+        if r["dry_run"]:
+            r["summary"] = f"would export {what} to {r['path']}" + _how(r)
+        elif r.get("error"):
+            r["summary"] = f"FAILED to export {what}: {r['error']}" + _ui(r)
+        else:
+            r["summary"] = (f"exported {what} to {r['path']} ({r['width']}x{r['height']}, "
+                            f"{r['columns']} columns, {r['rows']} rows)" + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("export_thumbnails", args, run, ctx)
+
+
 def save_powergrade(args, ctx):
     _require_sha(args)
     out_dir = _abs(args["out_dir"], "out_dir")
@@ -2296,6 +2328,45 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))
+    registry.add(Tool(
+        "export_thumbnails",
+        "Write several frames of one source as one labelled grid image with ExportThumbnails "
+        "(Resolve 21.2), for looking over a grade or a cut in one picture. One source per "
+        "call: timeline alone, timeline with item (and track), or clip, a media pool clip "
+        "by unique id or exact name. A clip's cells are its source frames: no timeline grade "
+        "is claimed to show there. frames are 0-based offsets from the source's start, each "
+        f"checked against its length, at most {framewrite.MAX_THUMBNAILS}, drawn left to "
+        "right in the order given; labels (one per frame) replace the offsets drawn over the "
+        "cells. max_dimension caps the long edge of the whole sheet, so more frames make "
+        "smaller cells. The path is absolute, .jpg, .png or .tif, must not exist, and is "
+        "refused inside a git tree or iCloud. Nothing in the project changes; the current "
+        "timeline, page and the timeline's playhead are put back. The file is checked on "
+        "disk, and width, height, columns and rows are reported. Not run live yet. Dry run "
+        "first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1,
+                      "description": "With item: its video track (default V1)."},
+            "item": {"type": "integer", "minimum": 1,
+                     "description": "With timeline: one item by its raw track position "
+                                    "(timeline_items)."},
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "A media pool clip's unique id or exact name, in place of "
+                                    "timeline."},
+            "frames": {"type": "array", "minItems": 1, "maxItems": framewrite.MAX_THUMBNAILS,
+                       "items": {"type": "integer", "minimum": 0}},
+            "labels": {"type": "array", "minItems": 1, "maxItems": framewrite.MAX_THUMBNAILS,
+                       "items": {"type": "string", "minLength": 1}},
+            "path": {"type": "string", "minLength": 1},
+            "max_dimension": {"type": "integer", "minimum": 16, "maximum": 16384,
+                              "default": framewrite.SHEET_DIMENSION},
+            "quality": {"type": "integer", "minimum": 1, "maximum": 100,
+                        "description": "JPEG quality (default 100)."},
+            **DRY_RUN},
+         "required": ["project", "frames", "path"], "additionalProperties": False},
+        export_thumbnails, title="Export a grid of frames", annotations=WRITE))
     registry.add(Tool(
         "save_powergrade",
         "Save the grade of one video item as a PowerGrade: make the timeline current, open "

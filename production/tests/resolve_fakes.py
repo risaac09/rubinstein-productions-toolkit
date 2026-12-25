@@ -80,6 +80,24 @@ class Fake:
         return unknown
 
 
+class Thumbnails:
+    """ExportThumbnails, on Timeline, TimelineItem and MediaPoolItem (Resolve 21.2): writes the
+    file and answers the near-square grid the stub describes. Not seen live."""
+
+    on_thumbnails = None  # on_thumbnails(frames, opts) -> an answer to give in its place
+
+    def ExportThumbnails(self, frames, opts=None):
+        _log(self, "ExportThumbnails", list(frames), dict(opts or {}))
+        if self.on_thumbnails:
+            return self.on_thumbnails(frames, opts)
+        with open(opts["filePath"], "wb") as f:
+            f.write(b"\xff\xd8 sheet" + repr((self.name, frames)).encode())
+        columns = next(n for n in itertools.count(1) if n * n >= len(frames))
+        rows = -(-len(frames) // columns)
+        return {"success": True, "width": 320 * columns, "height": 180 * rows,
+                "columns": columns, "rows": rows, "cellWidth": 320, "cellHeight": 180}
+
+
 class Graph(Fake):
     def __init__(self, nodes, state=None):
         self.nodes = nodes  # [(label, lut, tools)]
@@ -139,7 +157,7 @@ class ColorGroup(Fake):
     def GetPostClipNodeGraph(self): return self.post
 
 
-class Clip(Fake):
+class Clip(Thumbnails, Fake):
     mapping = None  # the track_mapping SetAudioMapping stored
     refuse_mapping = False  # SetAudioMapping answers False and changes nothing
     drift_mapping = False  # the mapping reads back muted, not as it was set
@@ -218,7 +236,7 @@ class Effect(Fake):
         return True
 
 
-class Item(Fake):
+class Item(Thumbnails, Fake):
     def __init__(self, name, start, end, clip=None, nodes=(("", "", None),), props=None,
                  source=(0, None), version=None):
         self.name, self.start, self.end, self.clip = name, start, end, clip
@@ -302,7 +320,7 @@ class Item(Fake):
     def GetCurrentVersion(self): return self.version
 
 
-class Timeline(Fake):
+class Timeline(Thumbnails, Fake):
     def __init__(self, name, uid, fps=25.0, start=86400, end=86400, tracks=None, settings=None):
         self.name, self.uid, self.fps, self.start, self.end = name, uid, fps, start, end
         self.tracks = tracks or {"video": [[]], "audio": [[]]}  # kind -> [track items]

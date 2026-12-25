@@ -93,7 +93,7 @@ FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "item_effect_set", "export_frame",
-             "apply_effect",
+             "export_thumbnails", "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -380,6 +380,7 @@ def main():
         err, r = c.tool("timeline_items", **P, timeline=a.timeline, track=1, grades=False)
         check(not err and r["total"] > 0, "timeline_items reads the origin")
         v1_items = r.get("total", 0)
+        v1_media = ((r.get("rows") or [{}])[0].get("media") or {}).get("unique_id")
         check(not c.tool("media_pool", **P, depth=1)[0], "media_pool")
         check(not c.tool("render_queue_status", **P)[0], "render_queue_status")
 
@@ -513,6 +514,23 @@ def main():
               and all(os.path.exists(p) for p in r["paths"].values()),
               "export_frame compare wrote an off and on pair that differ and put node 1 back "
               f"({(r or {}).get('error')})")
+        # ExportThumbnails on each of its three classes, into the temp folder. It is called
+        # with another timeline current, as ExportFrame is above.
+        sources = [("timeline", {"timeline": dup_name, "frames": [0, 1, 2]}),
+                   ("item", {"timeline": dup_name, "item": 1, "frames": [0],
+                             "labels": ["MCP live"]})]
+        if v1_media:
+            sources.append(("clip", {"clip": v1_media, "frames": [0]}))
+        else:
+            print("  skip  export_thumbnails of a pool clip: item 1 of V1 plays none")
+        for kind, source in sources:
+            sheet = os.path.join(tmp, f"sheet-{kind}.jpg")
+            err, r = c.both("export_thumbnails", **P, path=sheet, max_dimension=960, **source)
+            check(not err and r.get("exit_status") == 0 and os.path.exists(sheet)
+                  and (r["columns"] or 0) * (r["rows"] or 0) >= len(source["frames"])
+                  and 0 < max(r["width"] or 0, r["height"] or 0) <= 960,
+                  f"export_thumbnails wrote a grid from a {kind}, within the size asked "
+                  f"({(r or {}).get('error')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         if "stabilize" in todo:

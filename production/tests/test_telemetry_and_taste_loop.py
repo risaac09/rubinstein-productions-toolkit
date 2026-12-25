@@ -86,7 +86,7 @@ class TestMCPCoreSlimmingAndProfiles(unittest.TestCase):
         reg = server.build_registry()
         with mock.patch.dict(os.environ, {"RPRESOLVE_MCP_PROFILE": "full", "RPRESOLVE_MCP_FROZEN": "0"}):
             full_names = {t.name for t in reg.list_visible()}
-        self.assertEqual(len(full_names), 68)
+        self.assertEqual(len(full_names), 69)
         for frozen in server.FROZEN_TOOLS:
             self.assertNotIn(frozen, full_names)
         self.assertIn("selects", full_names)
@@ -94,7 +94,7 @@ class TestMCPCoreSlimmingAndProfiles(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"RPRESOLVE_MCP_PROFILE": "full", "RPRESOLVE_MCP_FROZEN": "1"}):
             all_names = {t.name for t in reg.list_visible()}
-        self.assertEqual(len(all_names), 71)
+        self.assertEqual(len(all_names), 72)
         for frozen in server.FROZEN_TOOLS:
             self.assertIn(frozen, all_names)
 
