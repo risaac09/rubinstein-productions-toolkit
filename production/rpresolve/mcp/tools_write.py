@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -653,6 +653,31 @@ def item_effect_set(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("item_effect_set", args, run, ctx)
+
+
+def node_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = gradewrite.node_set(
+            ctx.session.get(), args["project"], args["timeline"], args["action"],
+            args["items"], track=args["track"], node=args.get("node"),
+            node_label=args.get("node_label"), label=args.get("label"),
+            color=args.get("color"), cache=args.get("cache"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        named = (f"node {args['node']}" if args.get("node") else
+                 f"the node labelled '{args.get('node_label')}'")
+        what = {"label": f"label {named} '{args.get('label')}'",
+                "color": f"set the colour of {named} to '{args.get('color')}'",
+                "cache": f"set the cache mode of {named} to {args.get('cache')}"}.get(
+                    args["action"], f"{args['action']} {named}") + " on"
+        r["summary"] = _items_summary(r, what, f"did {what}", "node change")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("node_set", args, run, ctx)
 
 
 def export_frame(args, ctx):
@@ -2118,6 +2143,40 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         item_effect_set, title="Add, enable, disable or move item effects",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "node_set",
+        "One change per call to one existing colour node of named items of one video track "
+        "(Resolve 21.2 Graph calls), each read back from a fresh graph: label (the node's "
+        "label becomes `label`, SetNodeLabel), enable or disable (SetNodeEnabled), color "
+        "(SetNodeColor to `color`; an empty string clears it) or cache (SetNodeCacheMode to "
+        "`cache`). Name the node by `node` (from 1) or by `node_label`, its current label on "
+        "each item. The scripting API creates no node, window or qualifier: those are "
+        "screen steps. " + WARN + "Refused: both or neither of node and node_label, a value "
+        "the action does not take or lacks, an item with no node graph, a node past the "
+        "graph's count, a label that matches no node or more than one, a remote grade "
+        "version. An item whose node is already in that state writes nothing. " + LEAK +
+        "Node colour and cache mode are compared too. The four setters are not run live "
+        "yet (T70). Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(gradewrite.NODE_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "node": {"type": "integer", "minimum": 1,
+                     "description": "The node's index, from 1."},
+            "node_label": {"type": "string", "minLength": 1,
+                           "description": "The node's current label, instead of node."},
+            "label": {"type": "string", "description": "For label; an empty string clears."},
+            "color": {"type": "string", "enum": list(gradewrite.NODE_COLORS),
+                      "description": "For color; an empty string clears."},
+            "cache": {"type": "string", "enum": list(grade.CACHE_MODES.values()),
+                      "description": "For cache."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        node_set, title="Label, enable, disable, colour or cache a node",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",

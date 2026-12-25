@@ -162,17 +162,36 @@ def apply_drx_to_items(items, drx_path, grade_mode):
     return [(item.GetName(), *apply_drx_to_item(item, drx_path, grade_mode)) for item in items]
 
 
+CACHE_MODES = {-1: "auto", 0: "off", 1: "on"}  # resolve.CACHE_AUTO_ENABLED, _DISABLED, _ENABLED
+
+
+def node_state(graph, i):
+    """(color, cache) of node i: the colour name from Graph.GetNodeColor ('' for none) and
+    'auto', 'off' or 'on' from GetNodeCacheMode (another value is given as read). Each is
+    None where the build lacks the call or it fails. Neither is in the fingerprint."""
+    out = []
+    for call in ("GetNodeColor", "GetNodeCacheMode"):
+        get = getattr(graph, call, None)
+        try:
+            out.append(get(i) if get else None)
+        except Exception:
+            out.append(None)
+    return out[0], CACHE_MODES.get(out[1], out[1])
+
+
 def read_grade(item):
     """What the API can read of an item's grade: {version, color_group,
-    num_nodes, nodes: [{index, label, lut, tools, enabled}], fingerprint}.
-    tools is None where the build returns None (a node still at default);
-    enabled is None where the build has no GetNodeEnabled."""
+    num_nodes, nodes: [{index, label, lut, tools, enabled, color, cache}],
+    fingerprint}. tools is None where the build returns None (a node still at
+    default); enabled is None where the build has no GetNodeEnabled; color and
+    cache are as node_state reads them."""
     graph = item.GetNodeGraph()
     if not graph:
         return None
     fp = graph_fingerprint(graph)
     nodes = [{"index": i, "label": label, "lut": lut,
-              "tools": list(tools) if isinstance(tools, tuple) else tools, "enabled": on}
+              "tools": list(tools) if isinstance(tools, tuple) else tools, "enabled": on,
+              **dict(zip(("color", "cache"), node_state(graph, i)))}
              for i, (label, lut, tools, on) in enumerate(fp, 1)]
     group = getattr(item, "GetColorGroup", None)
     group = group() if group else None

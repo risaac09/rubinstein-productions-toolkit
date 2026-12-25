@@ -1,6 +1,6 @@
 """
-gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade and color_versions,
-on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
+gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade, color_versions and
+node_set, on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
 write back and compares the grades of every other item using the same media, on other
 timelines and on this track, before and after (a change there is a leak). A timeline whose
 name does not end ' [auto]' is warned and snapshotted first (rpresolve.snapshot).
@@ -26,6 +26,13 @@ IDENTITY = {"slope": [1.0, 1.0, 1.0], "offset": [0.0, 0.0, 0.0], "power": [1.0, 
             "saturation": 1.0}
 TOLERANCE = 1e-3
 ACTIONS = ("add_version", "load_version", "select_take", "assign_group")
+# node_set: action -> (the Graph setter, the read_grade node key it changes)
+NODE_ACTIONS = {"label": ("SetNodeLabel", "label"), "enable": ("SetNodeEnabled", "enabled"),
+                "disable": ("SetNodeEnabled", "enabled"), "color": ("SetNodeColor", "color"),
+                "cache": ("SetNodeCacheMode", "cache")}
+# NodeColor in the 21.2 stub; an empty string clears the colour.
+NODE_COLORS = ("Orange", "Apricot", "Yellow", "Lime", "Olive", "Green", "Teal", "Navy", "Blue",
+               "Purple", "Violet", "Pink", "Tan", "Beige", "Brown", "Chocolate", "")
 
 
 def _floats(v, n):
@@ -362,3 +369,92 @@ def color_versions(resolve, project_name, timeline, action, items, track=1, name
 
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
                   one)
+
+
+def _node_sig(item):
+    """_sig plus each node's colour and cache mode, which the fingerprint leaves out."""
+    graph = item.GetNodeGraph()
+    return _sig(item), graph and [grade.node_state(graph, i)
+                                  for i in range(1, int(graph.GetNumNodes() or 0) + 1)]
+
+
+def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
+             node_label=None, label=None, color=None, cache=None, dry_run=False,
+             project_id=None, check_cancel=None, expect_sha=None):
+    """One of, on one existing node of each named item of one video track: label (the node's
+    label becomes `label`, Graph.SetNodeLabel), enable or disable (SetNodeEnabled), color
+    (SetNodeColor to `color`, a NODE_COLORS name, '' for none), cache (SetNodeCacheMode to
+    `cache`: auto, off or on). The node is `node` (from 1) or the one node labelled
+    `node_label` on each item. Each write is read back from a fresh graph. Refused: both or
+    neither of node and node_label, a value the action does not take or lacks, an item with
+    no node graph, a node past the graph's count (the API creates no node), a label that
+    matches no node or more than one, a remote grade version. An item whose node is already
+    in the asked state writes nothing."""
+    if action not in NODE_ACTIONS:
+        raise Refused(f"action must be one of {', '.join(NODE_ACTIONS)}")
+    setter, key = NODE_ACTIONS[action]
+    if (node is None) == (node_label is None):
+        raise Refused("name the node by node (from 1) or by node_label, one of the two")
+    values = {"label": label, "color": color, "cache": cache}
+    takes = action if action in values else None
+    if (takes and values[takes] is None) or any(v is not None for k, v in values.items()
+                                                if k != takes):
+        raise Refused(f"{action} takes " + (f"{takes} and no other value" if takes
+                                            else "no label, color or cache"))
+    want = values[takes] if takes else action == "enable"
+    if action == "color" and want not in NODE_COLORS:
+        raise Refused(f"color must be one of {', '.join(NODE_COLORS[:-1])}, or '' for none")
+    modes = {v: k for k, v in grade.CACHE_MODES.items()}
+    if action == "cache" and want not in modes:
+        raise Refused(f"cache must be one of {', '.join(modes)}")
+    value = modes[want] if action == "cache" else want
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            list(items), f"node {action}")
+    policy = snapshot.not_auto(tl.GetName(), "the node change")
+    targets, unchanged = [], []
+    for n in sorted(items):
+        it = all_items[n - 1]
+        g = grade.read_grade(it)
+        if not g:
+            raise Refused(f"item {n}: it has no node graph")
+        if (g.get("version") or {}).get("type") == "remote":
+            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                          "using the clip")
+        if node_label is None:
+            if not 1 <= node <= g["num_nodes"]:
+                raise Refused(f"item {n} has {g['num_nodes']} node(s); the API cannot add node "
+                              f"{node} (node is from 1)")
+            i = node
+        else:
+            hits = [x["index"] for x in g["nodes"] if x["label"] == node_label]
+            if len(hits) != 1:
+                raise Refused(f"item {n}: {len(hits)} of its {g['num_nodes']} node(s) are "
+                              f"labelled '{node_label}'; " + ("name one by node" if hits else
+                                                              "timeline_items lists the labels"))
+            i = hits[0]
+        now = g["nodes"][i - 1]
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "node": i,
+               "node_label": now["label"], "current": now[key]}
+        if now[key] == want:
+            unchanged.append({**row, "why": f"node {i} is already in this state"})
+        else:
+            targets.append(row)
+    sha = plan_sha("node_set", pin.unique_id, tl.GetUniqueId(), track, action, want,
+                   [(t["index"], t["name"], t["node"], t["current"]) for t in targets])
+    out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+    out["action"] = action
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        graph = it.GetNodeGraph()
+        if not graph or not getattr(graph, setter)(t["node"], value):
+            return False, f"{setter} did not return True"
+        back = grade.read_grade(it) or {"nodes": []}
+        got = [x[key] for x in back["nodes"] if x["index"] == t["node"]]
+        return got == [want], {"read_back": got[0] if got else None}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
+                  one, sig=_node_sig)

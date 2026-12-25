@@ -92,7 +92,7 @@ SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grab
 FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
-             "cdl_apply", "copy_grade", "color_versions", "item_effect_set", "export_frame",
+             "cdl_apply", "copy_grade", "color_versions", "node_set", "item_effect_set", "export_frame",
              "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
@@ -446,6 +446,22 @@ def main():
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
                         name=f"MCP live {stamp}")
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
+        # The node setters (T70), on node 1 of item 1 of the copy: a label, off, a colour and
+        # a cache mode, which timeline_items must then show; then on again, named by the label.
+        node_label = f"MCP live {stamp}"
+        for action, more in (("label", {"label": node_label}), ("disable", {}),
+                             ("color", {"color": "Teal"}), ("cache", {"cache": "on"})):
+            err, r = c.both("node_set", **P, timeline=dup_name, action=action, items=[1],
+                            node=1, **more)
+            check(items_ok(err, r), f"node_set {action} on node 1, read back, no leak")
+        err, r = c.tool("timeline_items", **P, timeline=dup_name, track=1, grades=True, limit=1)
+        n1 = (((r.get("rows") or [{}])[0].get("grade") or {}).get("nodes") or [{}])[0]
+        check(not err and [n1.get(k) for k in ("label", "enabled", "color", "cache")]
+              == [node_label, False, "Teal", "on"],
+              f"timeline_items reads the node's label, state, colour and cache mode ({n1})")
+        err, r = c.both("node_set", **P, timeline=dup_name, action="enable", items=[1],
+                        node_label=node_label)
+        check(items_ok(err, r), "node_set enabled the node named by its label, read back")
         # The effects calls (T69): the first OFX effect Resolve offers goes on item 1 of the
         # copy with its default settings, is disabled, and both are read with item_effects.
         err, r = c.tool("item_effects", **P, catalog=True, category="ofx", limit=1)

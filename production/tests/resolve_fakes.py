@@ -81,13 +81,35 @@ class Fake:
 
 
 class Graph(Fake):
-    def __init__(self, nodes):
+    def __init__(self, nodes, state=None):
         self.nodes = nodes  # [(label, lut, tools)]
+        # (what, node index) -> value, once SetNodeEnabled, SetNodeColor or SetNodeCacheMode
+        # wrote it (Resolve 21.2). Not seen live: a node never written reads enabled, no
+        # colour, cache mode -1 (auto).
+        self.state = dict(state or {})
 
     def GetNumNodes(self): return len(self.nodes)
     def GetNodeLabel(self, i): return self.nodes[i - 1][0]
     def GetLUT(self, i): return self.nodes[i - 1][1]
     def GetToolsInNode(self, i): return self.nodes[i - 1][2]
+    def GetNodeEnabled(self, i): return self.state.get(("Enabled", i), True)
+    def GetNodeColor(self, i): return self.state.get(("Color", i), "")
+    def GetNodeCacheMode(self, i): return self.state.get(("CacheMode", i), -1)
+
+    def _set(self, what, i, value):
+        _log(self, "SetNode" + what, i, value)
+        if not 1 <= i <= len(self.nodes):
+            return False
+        if what == "Label":
+            self.nodes[i - 1] = (value, *self.nodes[i - 1][1:])
+        else:
+            self.state[what, i] = value
+        return True
+
+    def SetNodeLabel(self, i, label): return self._set("Label", i, label)
+    def SetNodeEnabled(self, i, on): return self._set("Enabled", i, on)
+    def SetNodeColor(self, i, color): return self._set("Color", i, color)
+    def SetNodeCacheMode(self, i, mode): return self._set("CacheMode", i, mode)
 
     def SetLUT(self, i, path):
         _log(self, "SetLUT", i, path)
@@ -440,7 +462,7 @@ class Timeline(Fake):
 
 def _copy_item(it):
     new = copy.copy(it)
-    new.graph = Graph([tuple(n) for n in it.graph.nodes]) if it.graph else None
+    new.graph = Graph([tuple(n) for n in it.graph.nodes], it.graph.state) if it.graph else None
     new.props = dict(it.props)  # a duplicate's transform is its own, as in Resolve
     new.uid = "item-%d" % next(_ITEM_IDS)  # and so is its unique id
     new.effects = [Effect(new, e.category, e.id, e.name, e.enabled) for e in it.effects]

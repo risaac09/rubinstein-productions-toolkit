@@ -764,7 +764,7 @@ class TestQueueRenderIsDestinationOnly(Base):
         self.h.send({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in self.h.recv()["result"]["tools"]}
         self.assertEqual(set(tools), set(server.CORE_TOOLS))
-        self.assertEqual(len(REG.list()), 70)
+        self.assertEqual(len(REG.list()), 71)
         tool = tools["queue_render"]
         props = tool["inputSchema"]["properties"]
         self.assertEqual(sorted(props), ["destination", "destinations", "dry_run", "name",
