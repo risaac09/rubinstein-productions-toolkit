@@ -817,9 +817,16 @@ def clip_state(args, ctx):
             project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
             expect_sha=args.get("plan_sha"))
         r.setdefault("ui_restore_problems", [])
-        output = {"color_cache": "colour", "fusion_cache": "Fusion"}[args["action"]]
-        what = f"set the render cache of the {output} output to {r['wanted']} on"
+        output = {"color_cache": "colour", "fusion_cache": "Fusion"}.get(args["action"])
+        what = (f"set the render cache of the {output} output to {r['wanted']} on" if output else
+                args["action"])
         r["summary"] = _items_summary(r, what, f"did {what}", "clip state", what="state")
+        if args["action"] == "disable" and r["targets"]:
+            r["summary"] += ("; a disabled clip is out of the picture and of every render until "
+                             "it is enabled")
+        if r.get("linked_changed"):
+            r["summary"] += ("; LINKED ITEMS SWITCHED ALONG: "
+                             + ", ".join(r["linked_changed"][:10]))
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
@@ -2693,13 +2700,16 @@ def register(registry):
         "One change per call to named items of one video track, each read back (that read "
         "decides ok): color_cache (Resolve's render cache of the item's colour output, `cache` "
         "enabled or disabled, SetColorOutputCache) or fusion_cache (that of its Fusion output, "
-        "auto as well, SetFusionOutputCache). This only sets the choice; Resolve renders the "
-        "cache itself. The stub names the three Fusion words without saying how they are "
+        "auto as well, SetFusionOutputCache), which only set the choice, since Resolve renders "
+        "the cache itself; or enable or disable (SetClipEnabled on the item). A DISABLED CLIP IS "
+        "OUT OF THE PICTURE AND OF EVERY RENDER, and the plan names each. Linked sound is not "
+        "switched by the call: every item on every track is compared, and one that switched "
+        "along is a leak, named in `linked_changed`. The stub names the three Fusion words without saying how they are "
         "spelled, so the detail gives what was `sent`, Resolve's own `answer` and what the call "
         "`returned`. " + WARN + "Refused: a word the action does not take, a state that reads as "
         "none of the words. An item already in that state writes nothing. " + LEAK + "The cache "
-        "states are compared too. The real run makes the timeline current and puts the UI back. "
-        "Not run live yet. Dry run first; the real run needs its plan_sha.",
+        "states and whether an item is enabled are compared too. The real run makes the timeline "
+        "current and puts the UI back. Not run live yet. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(attributes.STATE_ACTIONS)},
@@ -2711,7 +2721,7 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
-        clip_state, title="Render cache of items", annotations=DESTRUCTIVE))
+        clip_state, title="Render cache of items, items on or off", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "node_set",
         "One change per call to one existing colour node of named items of one video track "

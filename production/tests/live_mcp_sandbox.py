@@ -693,6 +693,14 @@ def main():
             check(items_ok(err, r) or not err and bool(r.get("unchanged")),
                   f"clip_state {action} {word} on item 1, read back, no leak "
                   f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+        # Item 1 of the copy off, then on again. Its linked sound must not follow: when it does,
+        # the run fails here and linked_changed says so.
+        for action in ("disable", "enable"):
+            err, r = c.both("clip_state", **P, timeline=dup_name, action=action, items=[1])
+            check(items_ok(err, r) and r.get("linked_changed") == [],
+                  f"clip_state {action} on item 1, read back, no other item of the copy switched "
+                  f"(leaks {r.get('leaks')}, linked {r.get('linked_changed')}, "
+                  f"{[x['detail'] for x in (r or {}).get('results') or []]})")
         # Settings on a second copy, so the framing cases below keep the size and scaling their
         # plans were made for. The scaling goes to each of two values, so one of the two runs is
         # a change; the last run gives one good and one bad value, and must keep the good one

@@ -423,7 +423,17 @@ class Item(Thumbnails, Fake):
     def GetLeftOffset(self): return 0
     def GetSourceStartFrame(self): return self.source[0]
     def GetSourceEndFrame(self): return self.source[1]
-    def GetClipEnabled(self): return True
+    clip_enabled = True
+    linked = ()  # the items linked to this one
+
+    def GetClipEnabled(self): return self.clip_enabled
+    def GetLinkedItems(self): return list(self.linked)
+
+    def SetClipEnabled(self, enabled):  # the stub's, not seen live: this item alone
+        _log(self, "SetClipEnabled", self.uid, enabled)
+        self.clip_enabled = enabled
+        return True
+
     def GetMediaPoolItem(self): return self.clip
     def GetProperty(self, key=None): return dict(self.props) if key is None else self.props.get(key)
 

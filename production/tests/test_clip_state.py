@@ -2,7 +2,8 @@
 Tests for clip_state (rpresolve.attributes.clip_state), through the MCP server against the shared
 Resolve fakes: the render cache of an item's colour and Fusion output is set with the timeline
 current and read back, whatever way a build spells its answer; an answer that is none of the
-known words is not read, and refuses.
+known words is not read, and refuses. An item is switched on or off; the plan of a disable says
+that it leaves the picture and the render, and sound that switches along is a leak.
 
 The calls are the 21.2 stub's and are not run live.
 
@@ -23,7 +24,7 @@ from test_ported_tools import Base  # noqa: E402
 from test_reframe_apply import call  # noqa: E402
 from rpresolve import attributes, snapshot, workflows  # noqa: E402
 
-SETTERS = ("SetColorOutputCache", "SetFusionOutputCache")
+SETTERS = ("SetColorOutputCache", "SetFusionOutputCache", "SetClipEnabled")
 
 
 class StateBase(Base):
@@ -166,6 +167,93 @@ class TestCaches(StateBase):
         names = self.names()
         self.assertLess(names.index("DuplicateTimeline"), names.index("SetColorOutputCache"))
         self.assertEqual((real["snapshot"][0]["kind"], real["exit_status"]), ("timeline", 0))
+
+
+class TestEnabled(StateBase):
+    def setUp(self):
+        super().setUp()
+        self.sound = [rf.Item("A001", 86400, 86500, self.a, nodes=None),
+                      rf.Item("B001", 86500, 86600, self.b, nodes=None)]
+        self.look.tracks["audio"] = [self.sound]
+        self.items[0].linked = [self.sound[0]]
+        self.project.current = self.look
+
+    def test_a_disable_says_what_goes_and_an_enable_brings_it_back(self):
+        dry, real = self.run_state("disable", 1, 3)
+        self.assertEqual([t["linked"] for t in dry["targets"]], [["Look [auto] A1 #1"], []])
+        self.assertIn("2 item(s) go out of the picture and out of every render", dry["warnings"][0])
+        self.assertIn("#1 A001, #3 A001", dry["warnings"][0])
+        self.assertIn("out of the picture and of every render", dry["summary"])
+        self.assertIn("linked items are not switched by this call: Look [auto] A1 #1",
+                      dry["warnings"][1])
+        self.assertEqual(([i.clip_enabled for i in self.items], real["leaks"],
+                          real["linked_changed"], real["exit_status"]),
+                         ([False, True, False], [], [], 0))
+        self.assertEqual(real["results"][0]["detail"], {
+            "read_back": "disabled", "answer": False, "sent": False, "returned": True,
+            "also_changed": {}})
+        dry, real = self.run_state("enable", 1, 2, 3)
+        self.assertEqual(([t["index"] for t in dry["targets"]],
+                          [t["index"] for t in dry["unchanged"]]), ([1, 3], [2]))
+        self.assertFalse([w for w in dry["warnings"] if "out of the picture" in w])
+        self.assertNotIn("render", dry["summary"])
+        self.assertEqual(([i.clip_enabled for i in self.items], real["exit_status"]),
+                         ([True] * 3, 0))
+
+    def test_sound_that_switches_along_is_a_leak_and_is_named(self):
+        takes = rf.Item.SetClipEnabled
+
+        def along(it, on):
+            for x in [*it.linked, self.sound[1]]:
+                x.clip_enabled = on
+            return takes(it, on)
+        with mock.patch.object(rf.Item, "SetClipEnabled", along):
+            _, real = self.run_state("disable", 1, 2)
+        self.assertEqual((real["leaks"], real["linked_changed"], real["exit_status"]),
+                         (["Look [auto] A1 #1", "Look [auto] A1 #2"], ["Look [auto] A1 #1"], 1))
+        self.assertIn("LINKED ITEMS SWITCHED ALONG: Look [auto] A1 #1", real["summary"])
+        self.assertTrue(all(x["ok"] for x in real["results"]))
+
+    def test_a_leak_on_the_track_is_seen_once_and_one_elsewhere_too(self):
+        takes = rf.Item.SetClipEnabled
+
+        def leaky(it, on):
+            self.items[1].clip_enabled = self.other.clip_enabled = on
+            return takes(it, on)
+        with mock.patch.object(rf.Item, "SetClipEnabled", leaky):
+            _, real = self.run_state("disable", 1)
+        self.assertEqual((sorted(real["leaks"]), real["exit_status"]),
+                         (["Edit V1 #1", "Look [auto] V1 #2"], 1))
+
+    def test_a_leak_is_seen_where_only_the_current_timeline_reads_right(self):
+        self.project.current = self.edit
+        takes = rf.Item.SetClipEnabled
+
+        def along(it, on):
+            self.sound[0].clip_enabled = on
+            return takes(it, on)
+        with mock.patch.object(rf.Item, "GetClipEnabled", lambda it: it.clip_enabled
+                               if self.project.current is self.look else True), \
+                mock.patch.object(rf.Item, "SetClipEnabled", along):
+            dry, real = self.run_state("disable", 1)
+        self.assertIn("is not the current timeline", dry["warnings"][0])
+        self.assertEqual((real["results"][0]["ok"], real["leaks"], real["exit_status"]),
+                         (True, ["Look [auto] A1 #1"], 1))
+
+    def test_what_could_not_be_read_is_said_or_refuses(self):
+        with mock.patch.object(rf.Item, "GetLinkedItems", lambda it: None):
+            dry = call("clip_state", self.args("disable", 1), self.resolve)
+        self.assertIsNone(dry["targets"][0]["linked"])
+        self.assertIn("could not be read (GetLinkedItems)", dry["warnings"][-1])
+        self.sound[1].clip_enabled = None
+        dry = call("clip_state", self.args("disable", 1), self.resolve)
+        self.assertIn("1 item(s) of the timeline do not read", dry["warnings"][-1])
+        self.items[0].clip_enabled = None
+        with self.assertRaisesRegex(workflows.Refused, "GetClipEnabled answered None"):
+            call("clip_state", self.args("disable", 1), self.resolve)
+        with self.assertRaisesRegex(workflows.Refused, "disable takes no cache"):
+            call("clip_state", self.args("disable", 2, cache="enabled"), self.resolve)
+        self.assertEqual(self.sets(), [])
 
 
 if __name__ == "__main__":

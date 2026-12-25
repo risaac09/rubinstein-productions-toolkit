@@ -29,9 +29,9 @@ workflows.transform_apply and its one SetProperty call per value. SetProperties 
 
 clip_state sets an item's render cache for its colour output (SetColorOutputCache, a bool by the
 stub) and its Fusion output (SetFusionOutputCache, a string by the stub, which names auto,
-enabled and disabled and not how they are spelled). These calls are not run live. The words are
-sent as the stub writes them, and an answer is read by STATE_WORDS; one it does not hold counts
-as not read, and is shown.
+enabled and disabled and not how they are spelled), and switches an item on or off
+(SetClipEnabled). None of these setters is run live. The words are sent as the stub writes them,
+and an answer is read by STATE_WORDS; one it does not hold counts as not read, and is shown.
 
 The writes keep gradewrite's plan, snapshot, UI restore and leak check, with the blanking or
 the attributes compared as well as the grade.
@@ -104,10 +104,12 @@ STATES = {
     "color_cache": ("GetIsColorOutputCacheEnabled", "SetColorOutputCache",
                     {"enabled": True, "disabled": False}),
     "fusion_cache": ("GetIsFusionOutputCacheEnabled", "SetFusionOutputCache",
-                     {w: w for w in ("auto", "enabled", "disabled")})}
+                     {w: w for w in ("auto", "enabled", "disabled")}),
+    "clip_enabled": ("GetClipEnabled", "SetClipEnabled", {"enabled": True, "disabled": False})}
 CACHE_WORDS = ("auto", "enabled", "disabled")
 # clip_state's actions -> (the state each writes, the word it writes, None for `cache`'s)
-STATE_ACTIONS = {"color_cache": ("color_cache", None), "fusion_cache": ("fusion_cache", None)}
+STATE_ACTIONS = {"color_cache": ("color_cache", None), "fusion_cache": ("fusion_cache", None),
+                 "enable": ("clip_enabled", "enabled"), "disable": ("clip_enabled", "disabled")}
 # What a getter may answer, in any case and with a number as text: the stub gives a bool or a
 # string and README.txt a cache_value, whose constants are -1, 0 and 1 (grade.CACHE_MODES).
 STATE_WORDS = {"auto": "auto", "-1": "auto",
@@ -645,11 +647,60 @@ def _states(item):
     return {s: read_state(item, s)[0] for s in STATES}
 
 
+def _switched(tl):
+    """{unique id: (place, whether it is enabled as read_state's word)} of every item on every
+    track of the timeline, sound and subtitles too."""
+    return {it.GetUniqueId(): (f"{tl.GetName()} {letter}{t} #{n}", read_state(it, "clip_enabled")[0])
+            for kind, letter in (("video", "V"), ("audio", "A"), ("subtitle", "S"))
+            for t in range(1, int(tl.GetTrackCount(kind) or 0) + 1)
+            for n, it in enumerate(tl.GetItemListInTrack(kind, t) or [], 1)}
+
+
+def _linked(item, places):
+    """The places of the items linked to `item` (GetLinkedItems), None when that was not read."""
+    got = api._safe_call(item, "GetLinkedItems")
+    if not isinstance(got, (list, tuple)):
+        return None
+    ids = [api._safe_call(x, "GetUniqueId") for x in got]
+    return [places.get(i, ("an item that is not on this timeline",))[0] for i in ids
+            if i != item.GetUniqueId()]
+
+
+def _switch_warnings(project, tl, action, targets, places):
+    """What a person should know before items are switched on or off."""
+    out = []
+    if api._timeline_key(api._safe_call(project, "GetCurrentTimeline"))[0] != tl.GetUniqueId():
+        out.append(f"'{tl.GetName()}' is not the current timeline. A track reads as disabled "
+                   "there whatever it is; whether an item reads right there is not known. The "
+                   "real run reads each again with the timeline current")
+    if action == "disable" and targets:
+        out.append(f"{len(targets)} item(s) go out of the picture and out of every render for "
+                   "their whole length; what lies under them, or black, shows instead: "
+                   + ", ".join(f"#{t['index']} {t['name']}" for t in targets[:10])
+                   + (f" and {len(targets) - 10} more" if len(targets) > 10 else ""))
+    linked = sorted({p for t in targets for p in t["linked"] or []})
+    if linked:
+        out.append(f"linked items are not switched by this call: {', '.join(linked[:10])}"
+                   + (f" and {len(linked) - 10} more" if len(linked) > 10 else "")
+                   + "; whether Resolve switches them along is not known, and one that changes "
+                   "is reported as a leak")
+    if any(t["linked"] is None for t in targets):
+        out.append("the items linked to a named one could not be read (GetLinkedItems)")
+    unread = sum(1 for _, word in places.values() if word is None)
+    if unread:
+        out.append(f"{unread} item(s) of the timeline do not read as enabled or disabled, so a "
+                   "change there would not be seen")
+    return out
+
+
 def clip_state(resolve, project_name, timeline, action, items, cache=None, track=1,
                dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
     """One of, on named items of one video track: color_cache (the render cache of the item's
-    colour output becomes `cache`, enabled or disabled) or fusion_cache (that of its Fusion
-    output, auto as well). Each write is made with the timeline current and read back with the
+    colour output becomes `cache`, enabled or disabled), fusion_cache (that of its Fusion
+    output, auto as well), enable or disable (the item itself; a disabled one is out of the
+    picture and of a render, which the plan says). For the last two every item on every track
+    of the timeline is compared as well, so linked sound that switches along is seen: it is a
+    leak, and `linked_changed` names it. Each write is made with the timeline current and read back with the
     getter: that read decides ok, with every other state of the item reading as before. The
     detail has the word read, Resolve's own `answer`, what was `sent` and what the setter
     `returned`. Refused: a word the action does not take, a state that reads as none of the
@@ -660,11 +711,15 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
     getter, setter, sends = STATES[state]
     if want is None and cache not in sends:
         raise Refused(f"{action} takes cache: {', '.join(sends)}")
+    if want and cache is not None:
+        raise Refused(f"{action} takes no cache")
     want = want or cache
+    switching = state == "clip_enabled"
     pm, project, pin, tl, all_items = gradewrite._open(
         resolve, project_name, project_id, timeline, track, list(items), action)
     policy = snapshot.not_auto(tl.GetName(), "the clip state")
     targets, unchanged = [], []
+    places = _switched(tl) if switching else {}
     for n in sorted(items):
         it = all_items[n - 1]
         now, answer = read_state(it, state)
@@ -672,20 +727,34 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
             raise Refused(f"item {n}: its state cannot be read ({getter} answered {answer!r}), "
                           "so no change to it can be planned or read back")
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "current": now}
+        if switching:
+            row["linked"] = _linked(it, places)
         if now == want:
             unchanged.append({**row, "why": f"it already reads {want}"})
         else:
             targets.append(row)
     sha = plan_sha("clip_state", pin.unique_id, tl.GetUniqueId(), track, action, want,
-                   [(t["index"], t["name"], t["current"]) for t in targets])
-    out = gradewrite._out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+                   [(t["index"], t["name"], t["current"], t.get("linked")) for t in targets])
+    warnings = _switch_warnings(project, tl, action, targets, places) if switching else []
+    out = gradewrite._out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
     out.update(action=action, wanted=want)
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again")
+    seen, moved = {}, []
 
     def one(it, t):
+        if switching and not seen:  # read here, with the timeline current
+            seen.update(_switched(tl))
+        ok, detail = write(it, t)
+        if switching and t is targets[-1]:
+            now, asked = _switched(tl), {all_items[x["index"] - 1].GetUniqueId() for x in targets}
+            moved.extend(place for uid, (place, word) in seen.items() if uid not in asked
+                         and now.get(uid, (None, None))[1] != word)
+        return ok, detail
+
+    def write(it, t):
         before = _states(it)
         if before[state] != t["current"]:
             return False, {"read_back": before[state], "returned": None, "not_written":
@@ -703,6 +772,12 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
             "read_back": back, "answer": answer, "sent": sends[want], "returned": said,
             "also_changed": changed}
 
-    return gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
-                             check_cancel, policy, one, current=True,
-                             sig=lambda it: (gradewrite._sig(it), _states(it)))
+    out = gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
+                            check_cancel, policy, one, current=True,
+                            sig=lambda it: (gradewrite._sig(it), _states(it)))
+    if switching:
+        linked = {p for t in targets for p in t["linked"] or []}
+        out["linked_changed"] = [p for p in moved if p in linked]
+        out["leaks"] += [p for p in moved if p not in out["leaks"]]
+        out["exit_status"] = 1 if out["leaks"] else out["exit_status"]
+    return out
