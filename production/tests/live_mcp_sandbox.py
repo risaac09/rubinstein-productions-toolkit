@@ -93,7 +93,7 @@ FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
-             "magic_mask",
+             "magic_mask", "output_blanking",
              "item_effect_set", "export_frame",
              "export_thumbnails", "export_lut", "apply_effect",
              "link_proxies", "relink"}
@@ -514,6 +514,22 @@ def main():
                   and (said is False or bool(drawn) or action == "regenerate"),
                   f"magic_mask {action} reported the call's own answer, unverified, no leak "
                   f"(answered {said}, mask nodes {drawn})")
+        # Output blanking on the copy: the timeline's, then item 1's own, then item 1 back on the
+        # timeline's, then the timeline's as it was. The first plan's reading of an untouched
+        # timeline shows whether a build counts Bottom and Right as bars (0) or from the top.
+        bars, was = {"top": 4, "bottom": 6, "left": 0, "right": 0}, None
+        for action, more in (("set_timeline", {"blanking": bars}),
+                             ("set_items", {"blanking": {**bars, "left": 2}, "items": [1]}),
+                             ("follow_timeline", {"items": [1]}), ("set_timeline", None)):
+            if more is None:
+                if not was:
+                    break
+                more = {"blanking": {k.lower(): int(v) for k, v in was.items()}}
+            err, r = c.both("output_blanking", **P, timeline=dup_name, action=action, **more)
+            was = was or r.get("timeline_blanking")
+            check(items_ok(err, r), f"output_blanking {action}, read back, no leak (planned from "
+                  f"{r.get('timeline_blanking')} at {r.get('resolution')}: "
+                  f"{[x['detail'] for x in r.get('results') or []]})")
         # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
         # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
         # the copy with its default settings, is disabled, and both are read with item_effects.

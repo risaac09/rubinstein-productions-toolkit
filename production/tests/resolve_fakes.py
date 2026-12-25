@@ -201,6 +201,7 @@ class Clip(Thumbnails, Fake):
 
 
 _ITEM_IDS = itertools.count(1)
+NO_BLANKING = {"Top": 0, "Bottom": 0, "Left": 0, "Right": 0}
 
 
 class Effect(Fake):
@@ -312,6 +313,25 @@ class Item(Thumbnails, Fake):
         self.auto_color = None
         return True
 
+    # Output blanking (Resolve 21.1), as the stub describes it and not seen live: an item uses
+    # its timeline's until told otherwise, and answers an empty dict while it does.
+    uses_timeline_blanking, own_blanking = True, None
+
+    def GetUseTimelineForOutputBlanking(self): return self.uses_timeline_blanking
+
+    def GetOutputBlanking(self):
+        return {} if self.uses_timeline_blanking else dict(self.own_blanking or NO_BLANKING)
+
+    def SetUseTimelineForOutputBlanking(self, use):
+        _log(self, "SetUseTimelineForOutputBlanking", self.uid, use)
+        self.uses_timeline_blanking = use
+        return True
+
+    def SetOutputBlanking(self, blanking):
+        _log(self, "SetOutputBlanking", self.uid, dict(blanking))
+        self.own_blanking = dict(blanking)
+        return True
+
     mask_drawn = False  # a person has drawn a Magic Mask stroke on it
 
     def CreateMagicMask(self, mode):  # False at once where nobody has drawn (T21, seen live)
@@ -396,6 +416,14 @@ class Timeline(Thumbnails, Fake):
     def GetCurrentTimecode(self): return self.playhead
 
     current_item = None  # the item under the playhead; a test sets it
+    blanking = NO_BLANKING
+
+    def GetOutputBlanking(self): return dict(self.blanking)
+
+    def SetOutputBlanking(self, blanking):  # the stub's, not seen live
+        _log(self, "SetOutputBlanking", self.uid, dict(blanking))
+        self.blanking = dict(blanking)
+        return True
 
     def GetCurrentVideoItem(self): return self.current_item
 

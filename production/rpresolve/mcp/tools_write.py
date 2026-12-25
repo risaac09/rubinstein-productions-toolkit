@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -670,6 +670,45 @@ def item_effect_set(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("item_effect_set", args, run, ctx)
+
+
+def output_blanking(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action, b = args["action"], args.get("blanking")
+        r = attributes.output_blanking(
+            ctx.session.get(), args["project"], args["timeline"], action, args.get("items"),
+            blanking=b and {s: b[s.lower()] for s in attributes.SIDES}, track=args["track"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        bars = b and "top {top}, bottom {bottom}, left {left}, right {right}".format(**b)
+        if action != "set_timeline":
+            what = ("put the timeline's output blanking back on" if b is None else
+                    f"set an output blanking of its own ({bars}) on")
+            r["summary"] = _items_summary(r, what, f"did {what}", "output blanking",
+                                          what="blanking")
+            return r
+        where = f"the output blanking of '{r['timeline']['name']}'"
+        if r["dry_run"]:
+            r["summary"] = (f"{where} is already {bars}" if r["unchanged"] else
+                            f"would set {where} to {bars}, seen on every item that uses the "
+                            "timeline's") + _how(r)
+        elif not r["results"]:
+            r["summary"] = f"nothing to write: {where} is already {bars}"
+        else:
+            r["applied"] = int(r["results"][0]["ok"])
+            r["summary"] = (
+                (f"set {where} to {bars}, read back" if r["applied"] else
+                 f"FAILED to set {where}: it reads {r['results'][0]['detail']['read_back']}")
+                + (f"; BLANKING LEAKED to {len(r['leaks'])} other timeline(s) or item(s)"
+                   if r["leaks"] else "; no other timeline's and no item's own changed")
+                + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("output_blanking", args, run, ctx)
 
 
 def node_set(args, ctx):
@@ -2312,6 +2351,43 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         item_effect_set, title="Add, enable, disable or move item effects",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "output_blanking",
+        "Black bars with Resolve's output blanking, in pixels per side, each write read back "
+        "(that read decides ok; the call's answer is `returned` in the detail): set_timeline "
+        "(the timeline's blanking, seen on every item that uses it), set_items (the named "
+        "items of one video track get `blanking` of their own and stop using the timeline's) "
+        "or follow_timeline (the named items use the timeline's again; the plan's `current` "
+        "keeps the values they had). An item that uses the timeline's reads as own {}, which "
+        "is a state and not a failed read (null). " + WARN + "Refused: bars that leave no "
+        "picture in the timeline's resolution, a blanking now that does not fit as four bars "
+        "(a build that counts Bottom and Right from the top left corner), a state that "
+        "cannot be read. A timeline or item already in that state writes nothing. After the "
+        "real run what else could change is compared with before and a change is reported as "
+        "a leak: for set_timeline the blanking of every other timeline and of every video "
+        "item of this one; for items the blanking and grade of the other items of the track "
+        "and of every item on other timelines using the same media, and this timeline's own. "
+        "The real run makes the timeline current and puts the UI back. Not run live yet. Dry "
+        "run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(attributes.BLANKING_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items), for set_items and "
+                                     "follow_timeline."},
+            "blanking": {"type": "object", "properties": {
+                s.lower(): {"type": "integer", "minimum": 0, "maximum": 32768}
+                for s in attributes.SIDES},
+                "required": [s.lower() for s in attributes.SIDES],
+                "additionalProperties": False,
+                "description": "The height or width of each bar in pixels, 0 for none; for "
+                               "set_timeline and set_items."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action"],
+         "additionalProperties": False},
+        output_blanking, title="Set output blanking (black bars)",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "node_set",
