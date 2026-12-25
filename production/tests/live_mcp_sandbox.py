@@ -48,7 +48,8 @@ unit test test_live_harness_coverage.py pins that every registered write
 tool has a case here. Last, it deletes the one render job it queued (and
 the empty folder that job's destination made) and checks that nothing that
 existed before changed and that the UI is where it was. New timelines are
-named "MCP live <time> ... [auto]" and stay in the sandbox; --camera-bins
+named "MCP live <time> ... [auto]" and stay in the sandbox, as does the still
+album "MCP live <time> stills", emptied at the end; --camera-bins
 moves that bin's clips, which stay moved, and --retag sets that clip's Input
 Color Space and Data Level from detect, which stay set. With --captions it also runs
 create_captions on the copy (Resolve transcribes it, about as long as the
@@ -96,7 +97,7 @@ EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
              "magic_mask", "output_blanking", "copy_attributes",
              "item_effect_set", "export_frame",
-             "export_thumbnails", "export_lut", "apply_effect",
+             "export_thumbnails", "export_lut", "still_albums", "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -360,6 +361,7 @@ def main():
 
     stamp = time.strftime("%H%M%S")
     dup_name = f"MCP live {stamp} [auto]"
+    still_album = f"MCP live {stamp} stills"
     P = {"project": a.project, "project_id": a.project_id}
     tmp = tempfile.mkdtemp(prefix="mcp-live-")
     c = Client()
@@ -606,6 +608,28 @@ def main():
                             path=lut_path)
             check(not err and r.get("exit_status") == 0 and os.path.exists(lut_path),
                   f"export_lut wrote item 1's grade as {kind} ({(r or {}).get('error')})")
+        # A still album of the run's own: made, one saved still imported (the frame exported
+        # above, and the .drx when one is given), then a still of every clip of the copy
+        # grabbed. Its stills come out again at the end; the empty album stays, since the API
+        # has no call that deletes one.
+        stills_in = [p for p in (frame_path, a.drx) if p and os.path.exists(p)]
+        err, r = c.both("still_albums", **P, action="create", album=still_album)
+        if check(not err and r.get("exit_status") == 0, "still_albums made an album and read "
+                 f"it back ({[x['detail'] for x in (r or {}).get('results') or []]})"):
+            for f in stills_in:
+                err, r = c.both("still_albums", **P, action="import", album=still_album, files=[f])
+                check(not err and r.get("exit_status") == 0, "still_albums imported a saved "
+                      f"{os.path.splitext(f)[1]} still, no other album changed "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+            err, r = c.both("still_albums", **P, action="grab_all", album=still_album,
+                            timeline=dup_name, frame="middle")
+            check(not err and r.get("exit_status") in (0, 2) and r["results"][0]["ok"],
+                  f"still_albums grabbed a still per clip ({(r or {}).get('clips')} clips: "
+                  f"{[x['detail'] for x in (r or {}).get('results') or []]})")
+            err, r = c.tool("list_still_albums", **P, album=still_album)
+            check(not err and len(r["rows"]) == 1 and r["rows"][0]["kind"] == "still"
+                  and (r["rows"][0]["stills"] or 0) > len(stills_in),
+                  f"list_still_albums reads the album's stills ({r.get('rows')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         if "stabilize" in todo:
@@ -756,6 +780,14 @@ def main():
                     os.rmdir(made_folder)
                 except OSError:
                     pass
+        # The run's own still album is emptied; every still in it is this run's.
+        with api.ResolveLock():
+            pm, project = api.current_project(resolve)
+            gallery = project.GetGallery()
+            for album in (gallery.GetGalleryStillAlbums() if gallery else None) or []:
+                if gallery.GetAlbumName(album) == still_album and album.GetStills():
+                    check(bool(album.DeleteStills(album.GetStills())),
+                          "the run's stills were deleted from its own album")
         # The harness's own stills come back out of its PowerGrade album, which every
         # project shares; the album stays (the API cannot delete one), empty.
         with api.ResolveLock():

@@ -963,6 +963,48 @@ def save_powergrade(args, ctx):
         return _go("save_powergrade", args, run, ctx)
 
 
+def still_albums(args, ctx):
+    _require_sha(args)
+    files = [_abs(p, "files") for p in args.get("files") or []]
+
+    def run():
+        action, album = args["action"], args["album"]
+        r = powergrade.still_albums(
+            ctx.session.get(), args["project"], action, album, files=files,
+            timeline=args.get("timeline"), frame=args.get("frame"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        what = {"create": f"make the still album '{album}'",
+                "import": f"import {len(files)} still(s) into '{album}'"}.get(action) or (
+            f"grab a still of each of the {r['clips']} clip(s) of '{r['timeline']['name']}' "
+            f"({r['frame']} frame) into '{album}'")
+        if r["dry_run"]:
+            r["summary"] = f"would {what}; {'; '.join(r['warnings'])}" + _how(r)
+            return r
+        row = r["results"][0]
+        d = row["detail"]
+        r["applied"] = int(row["ok"])
+        r["summary"] = ("did " if row["ok"] else "FAILED to ") + what
+        if action != "create":
+            r["summary"] += (f": {d['added']} still(s) added" if d["added"] is not None else
+                             ": its stills COULD NOT BE READ BACK")
+        if r["exit_status"] == 2:
+            r["summary"] += (f", and the timeline has {r['clips']} clip(s): look at the album "
+                             "in the Gallery")
+        for k in ("problem", "before_any_retry"):
+            r["summary"] += f"; {d[k]}" if d.get(k) else ""
+        if d.get("left_behind"):
+            r["summary"] += f"; LEFT BEHIND, name or delete it on screen: {d['left_behind']}"
+        if not row["ok"]:
+            r["summary"] += f"; Resolve answered {d['returned']}"
+        r["summary"] += (f"; ANOTHER ALBUM CHANGED: {', '.join(r['leaks'])}" if r["leaks"]
+                         else "; no other album changed") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("still_albums", args, run, ctx)
+
+
 def stabilize(args, ctx):
     _require_sha(args)
 
@@ -2724,6 +2766,39 @@ def register(registry):
          "required": ["project", "timeline", "item", "name", "album", "out_dir"],
          "additionalProperties": False},
         save_powergrade, title="Save a grade as a PowerGrade", annotations=WRITE))
+    registry.add(Tool(
+        "still_albums",
+        "Add to the project's own still albums in the Gallery, one action per call: create (a "
+        "new, empty album named album), import (files, saved stills, into album) or grab_all "
+        "(one still of every clip of a timeline, at its first or middle frame, into album, "
+        "with Timeline.GrabAllStills). album is an exact name; import and grab_all need one "
+        "that exists (list_still_albums shows them). The stills of every album are counted "
+        "and their labels read before and after, and that decides ok; the calls' own answers "
+        "are `returned`. A grab that adds another number of stills than the timeline has "
+        "clips is marked for review (exit_status 2). Another album that changed is reported "
+        "as a leak. Refused: a name that is taken (create), missing or shared by two albums, "
+        "an album whose stills cannot be read, a file that is not a .drx or a still image, a "
+        ".drx and its image given together. It only adds, and no tool here removes a still "
+        "or an album. The real run exports the project as a .drp first, makes the timeline "
+        "current (grab_all), opens the Color page (import and grab_all), and puts the "
+        "current album, page, timeline and playhead back. Not run live yet. Dry run first; "
+        "the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": list(powergrade.STILL_ACTIONS)},
+            "album": {"type": "string", "minLength": 1,
+                      "description": "The still album's exact name."},
+            "files": {"type": "array", "minItems": 1, "maxItems": 200, "uniqueItems": True,
+                      "items": {"type": "string", "minLength": 1},
+                      "description": "For import: absolute paths to saved stills "
+                                     f"({', '.join(powergrade.STILL_FILES)})."},
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "For grab_all: the timeline's name or unique id."},
+            "frame": {"type": "string", "enum": list(powergrade.STILL_FRAMES),
+                      "description": "For grab_all: which frame of each clip (default first)."},
+            **DRY_RUN},
+         "required": ["project", "action", "album"], "additionalProperties": False},
+        still_albums, title="Make, fill or grab into a still album", annotations=WRITE))
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "

@@ -30,17 +30,34 @@ it from the Gallery by hand.
 A PowerGrade album is shared by every project in the database, so a .drp snapshot would not
 hold it; nothing is snapshotted. The write only adds: one still, and the album when it is
 new (the API has no call that deletes an album).
+
+still_albums is the write tool for the project's own still albums, and read_albums the read
+behind list_still_albums: make an album (Gallery.CreateGalleryStillAlbum, SetAlbumName),
+import saved stills into one (GalleryStillAlbum.ImportStills) or grab a still of every clip of
+a timeline into one (Timeline.GrabAllStills). Still albums belong to the project, so the .drp
+snapshot comes first. A still has no id the API can read, so what changed is read as the
+number of stills and their labels, in every album, before and after. None of these calls is
+run live. ImportStills and GrabAllStills are made with the Color page open; whether they need
+it, or the Gallery panel as ExportStills does, is not known.
 """
 
+import contextlib
 import glob
 import json
 import os
 import re
+from collections import Counter
 
-from rpresolve import api, grade, paths, snapshot
+from rpresolve import api, framewrite, grade, gradewrite, paths, snapshot
 from rpresolve.workflows import Refused, _frames_to_timecode, plan_sha
 
 PAGE = "color"
+# still_albums: action -> the inputs it needs beside the album
+STILL_ACTIONS = {"create": (), "import": ("files",), "grab_all": ("timeline",)}
+STILL_FRAMES = {"first": 1, "middle": 2}  # GrabAllStills' stillFrameSource
+# The formats README.txt lists for ExportStills; nothing says which of them ImportStills takes.
+STILL_FILES = (".drx", ".dpx", ".cin", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".ppm", ".bmp",
+               ".xpm")
 
 
 def _album(gallery, name):
@@ -216,3 +233,235 @@ def _grab_and_export(resolve, project, gallery, tl, it, tc, pg, album, name, out
     out["drx"], out["manifest_path"] = drx[0], man_path
     return True, (f"PowerGrade '{name}' in '{album}' ({manifest['num_nodes']} node(s)), "
                   f"exported to {drx[0]} with its manifest")
+
+
+def read_albums(gallery, labels=True):
+    """[{kind, name, stills, labels, album}] of every still album and then every PowerGrade
+    album, in the gallery's order: kind is still or powergrade, stills how many it holds,
+    labels their labels (None with labels False). stills and labels are None where GetStills
+    answered no list: the album was not read, and may hold stills. album is the handle. Refused
+    when a list of albums could not be read."""
+    out = []
+    for kind, call in (("still", "GetGalleryStillAlbums"),
+                       ("powergrade", "GetGalleryPowerGradeAlbums")):
+        albums = api._safe_call(gallery, call)
+        if not isinstance(albums, (list, tuple)):
+            raise Refused(f"the {kind} albums could not be read ({call} answered no list)")
+        for a in albums:
+            stills = api._safe_call(a, "GetStills")
+            read = isinstance(stills, (list, tuple))
+            out.append({"kind": kind, "name": api._safe_call(gallery, "GetAlbumName", a),
+                        "stills": len(stills) if read else None,
+                        "labels": ([api._safe_call(a, "GetLabel", s) for s in stills]
+                                   if read and labels else None), "album": a})
+    return out
+
+
+def _still_album(rows, name):
+    """The one still album named `name` of read_albums' rows, None when there is none. Two
+    with the name, or one whose stills cannot be read, are refused."""
+    hits = [r for r in rows if (r["kind"], r["name"]) == ("still", name)]
+    if len(hits) > 1:
+        raise Refused(f"{len(hits)} still albums are named '{name}'; rename one on screen")
+    if hits and hits[0]["labels"] is None:
+        raise Refused(f"the stills of '{name}' could not be read (GetStills answered no list), "
+                      "so what a write adds to it could not be read back")
+    return hits[0] if hits else None
+
+
+def _still_files(files):
+    """[(path, size, mtime)] of the files to import."""
+    out, stems = [], set()
+    for p in files:
+        stem, ext = os.path.splitext(p)
+        if not os.path.isabs(p) or ext.lower() not in STILL_FILES:
+            raise Refused(f"{p}: files are absolute paths to saved stills "
+                          f"({', '.join(STILL_FILES)})")
+        if not os.path.isfile(p):
+            raise Refused(f"{p} is not a file")
+        if stem in stems:
+            raise Refused(f"{stem} is given twice: an exported still is a .drx and an image of "
+                          "the same name, so give one of the two")
+        stems.add(stem)
+        st = os.stat(p)
+        out.append((p, st.st_size, st.st_mtime_ns))
+    return out
+
+
+def _album_keys(rows):
+    """What a write could change in the albums, hashable and in order."""
+    return [(r["kind"], r["name"], None if r["labels"] is None else tuple(r["labels"]))
+            for r in rows]
+
+
+def still_albums(resolve, project_name, action, album, files=None, timeline=None, frame=None,
+                 dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """One of: create (a new, empty still album named `album`), import (`files`, saved stills,
+    into the still album `album`) and grab_all (one still of every clip of `timeline`, at its
+    first or middle `frame`, into `album`). `album` is an exact name; import and grab_all need
+    it to exist. Every album is read before and after through the gallery anew, and that read
+    decides ok; the calls' own answers are `returned`. A still or PowerGrade album other than
+    `album` that changed is a leak. exit_status 2 says grab_all added another number of stills
+    than the timeline has clips. The project is exported as a .drp first, and the current
+    album, page, timeline and playhead are put back."""
+    if action not in STILL_ACTIONS:
+        raise Refused(f"action must be one of {', '.join(STILL_ACTIONS)}")
+    for key, value in (("files", files), ("timeline", timeline)):
+        if (key in STILL_ACTIONS[action]) != bool(value):
+            raise Refused(f"{action} takes {'no ' if value else ''}{key}")
+    if frame and action != "grab_all":
+        raise Refused(f"{action} takes no frame")
+    if album != album.strip() or not album:
+        raise Refused("album is the album's exact name, with no space at either end")
+    frame = (frame or "first") if action == "grab_all" else None
+    stats = _still_files(files or [])
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    gallery = project.GetGallery()
+    if not gallery:
+        raise Refused("the project has no gallery the API can read")
+    rows = read_albums(gallery)
+    target = _still_album(rows, album)
+    if (target is None) != (action == "create"):
+        raise Refused(f"the project already has a still album '{album}'" if target else
+                      f"no still album is named '{album}' (list_still_albums shows them; "
+                      "action create makes one)")
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "action": action, "album": album,
+           "stills": target and target["stills"], "results": [], "leaks": [], "warnings": [],
+           "ui_restore_problems": [], "policy_warnings": [], "dry_run": dry_run,
+           "exit_status": 0}
+    tl, items, clips = None, [], 0
+    if action == "create":
+        out["warnings"].append("the API cannot delete an album: taking it out is a screen step")
+    elif action == "import":
+        out["files"] = [p for p, _, _ in stats]
+    else:
+        _, tl = api.find_timeline(project, timeline)
+        tl_name = tl.GetName()
+        tracks = range(1, int(tl.GetTrackCount("video") or 0) + 1)
+        items = [[t, it.GetName(), it.GetStart(), it.GetEnd()] for t in tracks
+                 for it in tl.GetItemListInTrack("video", t) or []]
+        by_track = {t: len(api.clip_items(tl, t)) for t in tracks}
+        clips = sum(by_track.values())
+        if not clips:
+            raise Refused(f"'{tl_name}' has no video clip to grab a still of")
+        out.update(frame=frame, clips=clips, timeline={
+            "name": tl_name, "unique_id": tl.GetUniqueId(), "clips_per_track": by_track})
+        if not tl_name.endswith(snapshot.AUTO):
+            out["policy_warnings"].append(
+                f"'{tl_name}' is not an [auto] timeline; the stills are grabbed from it, it is "
+                "not changed, and a real run exports the project as a .drp first")
+    adds = clips or len(stats)
+    if adds:
+        out["warnings"].append(f"adds {'about ' if clips else ''}{adds} still(s) to '{album}'; "
+                               "no tool here takes a still out of an album")
+    unread = [f"{r['kind']} album '{r['name']}'" for r in rows if r["labels"] is None]
+    if unread:
+        out["warnings"].append(f"not read, so a change there would not be seen: "
+                               f"{', '.join(unread)}")
+    sha = out["plan_sha"] = plan_sha(
+        "still_albums", pin.unique_id, action, album, stats, frame,
+        tl and tl.GetUniqueId(), items, _album_keys(rows))
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the albums, the files or the timeline "
+                      "differ); run the dry run again and review it")
+    snapshot.project(pm, project)
+    playhead = api._safe_call(tl, "GetCurrentTimecode")
+    snap = api.UISnapshot(resolve, project)
+    with snap, (api.timeline_current(resolve, project, tl) if tl
+                else contextlib.nullcontext()):
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        if action != "create" and not gradewrite._on_page(resolve, PAGE):
+            raise Refused("the Color page could not be opened, so nothing was added")
+        gallery = project.GetGallery()
+        before = read_albums(gallery)
+        if _album_keys(before) != _album_keys(rows):
+            raise Refused("the albums read differently from the plan now, so nothing was added; "
+                          "open the Color page and run the dry run again")
+        said = _still_write(gallery, tl, action, _still_album(before, album), out)
+        if tl:
+            framewrite._playhead_back(tl, playhead, out)
+        try:
+            after = read_albums(project.GetGallery())
+        except Refused:
+            after = None
+    out["ui_restore_problems"] += snap.problems
+    ok, detail = _still_judge(action, album, before, after, len(stats), out)
+    detail["returned"] = said
+    out["results"] = [{"name": album, "ok": ok, "detail": detail}]
+    failed = not ok or out["leaks"] or out["ui_restore_problems"]
+    out["exit_status"] = 1 if failed else 2 if clips and detail["added"] != clips else 0
+    return out
+
+
+def _still_write(gallery, tl, action, target, out):
+    """The one call of still_albums on `target` (a read_albums row, None for create), and the
+    current album put back. Returns what each call answered; nothing here decides whether it
+    took."""
+    album = out["album"]
+    was = api._safe_call(gallery, "GetCurrentStillAlbum")
+    was_name = api._safe_call(gallery, "GetAlbumName", was) if was else None
+    said = {}
+    try:
+        if action == "create":
+            made = gallery.CreateGalleryStillAlbum()
+            said["CreateGalleryStillAlbum"] = bool(made)
+            if made:
+                said["SetAlbumName"] = gallery.SetAlbumName(made, album)
+        else:
+            into = target["album"]
+            if action == "import":
+                said["ImportStills"] = into.ImportStills(list(out["files"]))
+            else:
+                said["SetCurrentStillAlbum"] = gallery.SetCurrentStillAlbum(into)
+                if gallery.GetAlbumName(gallery.GetCurrentStillAlbum()) == album:
+                    got = tl.GrabAllStills(STILL_FRAMES[out["frame"]])
+                    said["GrabAllStills"] = len(got) if isinstance(got, (list, tuple)) else got
+                else:
+                    said["not_written"] = f"'{album}' could not be made the current album"
+    except Exception as e:
+        said["error"] = f"{type(e).__name__}: {e}"
+    if was:
+        api._safe_call(gallery, "SetCurrentStillAlbum", was)
+        if api._safe_call(gallery, "GetAlbumName", api._safe_call(
+                gallery, "GetCurrentStillAlbum")) != was_name:
+            out["ui_restore_problems"].append(
+                f"could not make '{was_name}' the current album again")
+    elif action == "grab_all":
+        out["ui_restore_problems"].append(
+            "the current album could not be read, so it was not put back")
+    return said
+
+
+def _still_judge(action, album, before, after, files, out):
+    """(ok, detail) of a still_albums run from every album before and after; fills leaks."""
+    if after is None:
+        return False, {"added": None, "problem": "the albums could not be read back; look in the "
+                                                 "Gallery before any retry"}
+    was, now = Counter(_album_keys(before)), Counter(_album_keys(after))
+    other = [k for k in (was - now) + (now - was) if k[:2] != ("still", album)]
+    new = [r for r in after if (r["kind"], r["name"]) == ("still", album)]
+    if action == "create":
+        ok, detail = len(new) == 1, {"stills": [r["stills"] for r in new]}
+        left = [k for k in other if not ok and k in now - was and k[0] == "still"]
+        if left:
+            detail["left_behind"] = [k[1] for k in left]
+            other = [k for k in other if k not in left]
+    else:
+        old = next(r for r in before if (r["kind"], r["name"]) == ("still", album))
+        labels = new[0]["labels"] if len(new) == 1 else None
+        added = None if labels is None else len(labels) - len(old["labels"])
+        lost = labels is not None and bool(Counter(old["labels"]) - Counter(labels))
+        detail = {"stills_before": old["stills"], "added": added,
+                  "stills_after": None if labels is None else len(labels)}
+        ok = bool(added) and not lost and added > 0 and (action != "import" or added == files)
+        if lost:
+            detail["problem"] = "a still that was in the album is gone or has another label"
+        if not ok and added != 0:
+            detail["before_any_retry"] = ("stills were or may have been added; look at the album "
+                                          "first, since a retry adds them again")
+    out["leaks"] = sorted({f"{k[0]} album '{k[1]}'" for k in other})
+    return ok, detail

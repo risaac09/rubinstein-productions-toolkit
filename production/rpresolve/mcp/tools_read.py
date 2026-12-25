@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, audiostate, effects, grade, render, workflows
+from .. import api, audiostate, effects, grade, powergrade, render, workflows
 from . import __version__, journal
 from .registry import READ, Tool
 from .tools_offline import _abs
@@ -554,6 +554,34 @@ def audio_state(args, ctx):
 
 
 # ---------------------------------------------------------------------------
+# list_still_albums
+# ---------------------------------------------------------------------------
+
+def list_still_albums(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        _resolve, project = _open_project(args, ctx)
+        gallery = _call(project, "GetGallery")
+        if not gallery:
+            raise ValueError("the project has no gallery the API can read.")
+        name = args.get("album")
+        rows = [r for r in powergrade.read_albums(gallery, labels=bool(name))
+                if not name or r["name"] == name]
+        if name and not rows:
+            raise ValueError(f"no still or PowerGrade album is named '{name}'.")
+        current = _call(gallery, "GetAlbumName", _call(gallery, "GetCurrentStillAlbum"))
+        result = {"project": _project_info(project), "current_album": current}
+    result.update(_page([{k: v for k, v in r.items() if k != "album" and (name or k != "labels")}
+                         for r in rows], args))
+    unread = sum(r["stills"] is None for r in rows)
+    result["summary"] = (
+        f"{sum(r['kind'] == 'still' for r in rows)} still and "
+        f"{sum(r['kind'] == 'powergrade' for r in rows)} PowerGrade album(s)" +
+        (f" named '{name}'" if name else f"; the current one is '{current}'") +
+        (f"; {unread} NOT READ (stills null: the album may hold stills)" if unread else ""))
+    return result
+
+
+# ---------------------------------------------------------------------------
 # validate_dctl
 # ---------------------------------------------------------------------------
 
@@ -728,6 +756,22 @@ def register(registry):
             "loudness_settings": {"type": "object"}, "unreadable": {"type": "array"},
             "notes": {"type": "array"}},
             "required": ["summary", "project", "timeline", "tracks", "unreadable"]}))
+    registry.add(Tool(
+        "list_still_albums",
+        "List the Gallery's still albums and PowerGrade albums (kind, name, how many stills) "
+        "and the current album's name; with album, only the albums of that name, with their "
+        "stills' labels in order. stills is null where an album was not read. PowerGrade "
+        "albums are shared by every project. Read-only; still_albums adds to still albums. "
+        "Not run live yet.",
+        obj({"album": {"type": "string", "minLength": 1,
+                       "description": "An album's exact name: list its stills' labels."},
+             **paging(100)}),
+        list_still_albums, title="List still albums", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "current_album": {"type": ["string", "null"]},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "current_album", "total", "rows"]}))
     registry.add(Tool(
         "validate_dctl",
         "Check the source text of one .dctl file with Resolve.ValidateDCTL (Resolve 21.2): "
