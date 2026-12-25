@@ -2044,6 +2044,46 @@ def normalize_audio(args, ctx):
         return _go("normalize_audio", args, run, ctx)
 
 
+def extras_package(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.extras_package(
+            ctx.session.get(), args["project"], args["action"], args["name"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        install, name = r["action"] == "install", f"'{r['package']['name']}'"
+        size = resolve21.size_text(r["package"]["download_bytes"])
+        if r["dry_run"]:
+            r["summary"] = (
+                (f"would queue the download and install of the Extras package {name}, {size}, and "
+                 "of what it depends on. ASK A PERSON FIRST: each install needs their yes to this "
+                 "package and size" if install else
+                 f"would queue the removal of the Extras package {name} from the application"
+                 + ("; IT IS DOWNLOADING, and this cancels the download"
+                    if r["package"]["status"] == "downloading" else ""))
+                + _how(r))
+            return r
+        r["summary"] = {
+            "queued": f"queued the install of {name}; it is NOT installed yet: it reads "
+                      f"{r['status_now']}, progress {r['progress_now']}. Follow it with "
+                      "list_extras_packages",
+            "installed": f"{name} reads installed",
+            "not installed": f"{name} reads not installed",
+            "unconfirmed": f"the {r['action']} of {name} is NOT CONFIRMED: the call answered "
+                           f"{r['returned']} and the package reads {r['status_now']}"
+                           + (f" ({r['unread']})" if r.get("unread") else "")
+                           + "; look at list_extras_packages before any retry",
+            "not started": f"NOTHING STARTED: {name} still reads {r['status_now']} (the call "
+                           f"answered {r['returned']})"}[r["outcome"]] + "".join(
+            f"; {x['name']} went from {x['was']} to {x['now']}" for x in r["also_changed"]) + (
+            f"; NOT ASKED FOR: {', '.join(r['leaks'])}" if r["leaks"] else "")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("extras_package", args, run, ctx)
+
+
 def quick_export_review(args, ctx):
     _require_sha(args)
 
@@ -3512,6 +3552,29 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         normalize_audio, title="Normalize timeline audio levels", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "extras_package",
+        "Queue the install or the uninstall of ONE Extras package (list_extras_packages), the "
+        "optional downloads, mostly AI models, that some functions need. INSTALL IS A DOWNLOAD "
+        "FROM THE INTERNET: show a person the dry run, which names the package and its download "
+        "size, and get their yes to that package before the real run, each time. The packages it "
+        "depends on come with it. Uninstall removes it from the application for every project, "
+        "and cancels a download that is under way. Both calls only queue: the list is read again "
+        "and `outcome` says queued, installed, not installed, unconfirmed or not started; queued "
+        "is never done. The change is to the application and not to the project, which is named "
+        "for the pin and the journal, so no snapshot is taken. Refused: a name the list lacks, an "
+        "install of a package that is installed or on its way, an uninstall of one that is not "
+        "installed or is being installed. Not run live yet. Dry run first; the real run needs its "
+        "plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": ["install", "uninstall"]},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The package's exact name, as list_extras_packages gives it."},
+            **DRY_RUN},
+         "required": ["project", "action", "name"], "additionalProperties": False},
+        extras_package, title="Install or remove an Extras package",
+        annotations={**DESTRUCTIVE, "openWorldHint": True}))
     registry.add(Tool(
         "quick_export_review",
         "Personal/scratch mode only: render an [auto] timeline via RenderWithQuickExport into a "

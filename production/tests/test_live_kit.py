@@ -38,9 +38,10 @@ class TestKitCommand(unittest.TestCase):
 
     def test_what_never_runs_says_why(self):
         self.assertEqual(set(harness.NEVER), {"set_color_management", "smart_reframe", "normalize_audio",
-                                              "create_project", "quick_export_review"})
+                                              "create_project", "quick_export_review", "extras_package"})
         self.assertTrue(all(reason.strip() for reason in harness.NEVER.values()))
         self.assertIn("fresh, empty project", harness.NEVER["set_color_management"])
+        self.assertIn("a person's yes", harness.NEVER["extras_package"])
 
     def test_no_pool_argument_is_needed(self):
         a = self.args()

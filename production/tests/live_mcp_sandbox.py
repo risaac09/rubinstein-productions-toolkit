@@ -108,7 +108,9 @@ NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbo
          "normalize_audio": "this check only plans normalization on the copy, which can be silent",
          "smart_reframe": "this check only plans reframing and does not start asynchronous analysis",
          "create_project": "personal-mode project creation switches away from the sandbox; dry run only here",
-         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness"}
+         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness",
+         "extras_package": "it downloads to or removes from the application itself, and each install "
+                           "needs a person's yes; the list and a dry run only"}
 
 
 def cases(a):
@@ -438,6 +440,26 @@ def main():
         err, r = c.tool("job_status", **P)
         check(not err and len(r["rows"]) == 6 and all(x["status"] for x in r["rows"]),
               f"job_status reads all six kinds of background job ({(r or {}).get('rows')})")
+
+        # The Extras packages: the list, and dry runs only of the write (see NEVER).
+        err, r = c.tool("list_extras_packages")
+        extras = {x["name"]: x["status"] for x in r.get("rows") or []}
+        check(not err and set(extras.values()) <= {"installed", "downloading", "installing",
+                                                   "notInstalled"},
+              f"list_extras_packages reads the packages in the stub's words ({r.get('rows')})")
+        for action, status in (("install", "notInstalled"), ("uninstall", "installed")):
+            name = next((n for n, s in extras.items() if s == status), None)
+            if name is None:
+                print(f"  skip  extras_package {action}: no package reads {status}")
+                continue
+            err, r = c.tool("extras_package", **P, action=action, name=name, dry_run=True)
+            check(not err and bool(r.get("plan_sha")) and
+                  bool((r.get("package") or {}).get("download_bytes")),
+                  f"extras_package planned the {action} of '{name}' with its download size")
+        err, r = c.tool("extras_package", **P, action="install", name="no such package",
+                        dry_run=True)
+        check(err and "no Extras package" in r.get("summary", ""),
+              "extras_package refuses a name the list lacks")
 
         # ValidateDCTL on a source that should pass and one that should not.
         for name, source, valid in (

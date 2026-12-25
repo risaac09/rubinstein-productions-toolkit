@@ -60,17 +60,17 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 85 tools: 10 reads, 29 offline tools
+tool must name that project. There are 87 tools: 11 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 46
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 47
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
 `tools/list` exposes 25 core tools (6 live Resolve reads including
-`audio_state`, with `item_effects`, `job_status`, `list_still_albums` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
+`audio_state`, with `item_effects`, `job_status`, `list_still_albums`, `list_extras_packages` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 82
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 84
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -86,6 +86,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `job_status` | read | The jobs Resolve runs on after a call returned, one row per kind (`transcription`, `scene_cuts`, `smart_reframe`, `subtitles`, `slate`, `quick_export`): `status` is Resolve's own answer (`JobStatus`, `CompletionPercentage` and the rest), or null with a `reason` where it was not read. Full profile only; not run live yet as a tool. More: [tool notes](resolve-traps.md#job_status). |
 | `audio_state` | read | One timeline's audio state from Resolve (`rpresolve.audiostate`): audio tracks, items, `Audio*` properties, Voice Isolation, source audio mapping, Deliver format/codec, queued jobs' audio fields, loudness-meter settings, and what the API cannot read. |
 | `list_still_albums` | read | The Gallery's still albums and PowerGrade albums: `kind`, `name` and how many `stills`, with the current album's name; with `album`, that album's still labels in order. `stills` is null where an album was not read. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#list_still_albums). |
+| `list_extras_packages` | read | The Extras packages Resolve offers on this computer (`Resolve.GetExtrasPackages`), the optional downloads, mostly AI models, that some functions need: `name`, `status` (Resolve's word), `progress`, `download_bytes`, `installed_bytes`, `description`. A list that cannot be read is an error. Needs Resolve running, no project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#list_extras_packages). |
 | `validate_dctl` | read | Whether the source text of one `.dctl` file (absolute `path`, up to 1,000,000 bytes) passes `Resolve.ValidateDCTL` (Resolve 21.2), with Resolve's error text when it does not. A missing or failed call is an error, never `valid`. Needs Resolve running, no project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#validate_dctl). |
 | `detect` | offline | Camera and picture profile per media file, with the proposed Input Color Space and Data Level. |
 | `survey` | offline | The read-only survey of every project from Resolve's databases on disk (needs Python 3.14). |
@@ -162,6 +163,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `normalize_audio` | write, changes an item | Run Resolve 21.1+ `Timeline.NormalizeAudioLevel()` on audio items of a track and read back levels with `AnalyzeAudioLevels` where available; warns and snapshots first on a non-` [auto]` timeline. |
 | `quick_export_review` | write (personal mode) | Render an ` [auto]` timeline with Resolve 21.1+ `Project.RenderWithQuickExport()` into a local folder outside git/iCloud; requires `personal_mode` and a new filename. Only installed local presets `H.264 Master`, `H.265 Master` and `ProRes 422 HQ` are allowed. Success requires completion and a nonempty output file. |
 | `create_project` | write (personal mode) | Create a fresh Resolve project in `personal_mode` (requiring `confirm_switch_from` for any open project) and apply colour management (`managed-dwg`) and optional Project Settings preset / frame rate, read back. |
+| `extras_package` | write, changes the application | Queue the `install` (`Resolve.InstallExtrasPackage`) or `uninstall` (`UninstallExtrasPackage`) of one Extras package by `name`. **An install is a download and needs a person's yes each time**: the dry run names the package and its size. An uninstall cancels a download under way. Both calls only queue, so the list is read again and `outcome` never calls a queued install done. No snapshot, since no project changes. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#extras_package). |
 
 **Frozen since 2026-12-10:** `vertical_apply`, `apply_effect` and `perceive` here, lutlab's fitting (`decompose` and `fit-pairs`, [lutlab/README.md](lutlab/README.md#how-decompose-fits)) and `decon` ([edit-assist.md](edit-assist.md#decon)). No new work on them until a real project uses them; they keep working as written and keep their tests.
 
@@ -227,7 +229,8 @@ tree and never overwrites an `.srt`.
     `finished` line. A snapshot that fails, or whose journal line cannot be
     written, stops the write: nothing is written.
   - `queue_render` and `set_current_timeline` on a timeline a person made warn
-    and take no snapshot: neither changes the timeline.
+    and take no snapshot: neither changes the timeline. `extras_package` takes
+    none either: it changes the application, which no project snapshot holds.
   - What the old exceptions do now. `set_color_management` warns on a project
     that has timelines or clips. `relink` with `online` true also plans an
     online clip that has another file verifying as the same take. In

@@ -288,6 +288,14 @@ The albums of the open project's Gallery: every still album, then every PowerGra
 
 Not run live: whether a gallery nobody has opened in this session lists its albums, and whether an empty album answers an empty list.
 
+### `list_extras_packages`
+
+The packages of Resolve's Extras Download Manager that this computer can have, from `Resolve.GetExtrasPackages`: optional downloads, mostly AI models, that some functions need. `README.md` names a few, such as the AI IntelliSearch packages for slate analysis and AI Speech Generator for `GenerateSpeech`. Each row has `name`, `status` as Resolve words it (by the stub `installed`, `downloading`, `installing` or `notInstalled`), `progress`, `download_bytes`, `installed_bytes` and `description`. `progress` is from 0 to 1 and belongs to the phase the status names, so it starts again when a download turns into an install.
+
+The tool fails when the build lacks the call, when it raises, and when it answers no list or a package without a name or a status; that is not the same as no packages. It takes no project, since the packages are the application's. Changes nothing. It is in the full profile only.
+
+Not run live: all of it, the names and sizes included.
+
 ### `validate_dctl`
 
 Sends the source text of one `.dctl` file to `Resolve.ValidateDCTL`, which by the 21.2 stub takes the text, not a path, and returns None for a good source or an error string. The result is `valid` with `error` (Resolve's text, or null). `path` is absolute and ends in `.dctl`; a file over 1,000,000 bytes, an empty one, one that is not UTF-8 text and an encrypted `.dctle` are refused before Resolve is asked.
@@ -685,3 +693,24 @@ A still has no id the API can read, so the stills of every still and PowerGrade 
 It only adds: no tool here takes a still or an album out, so a retry after a partial run adds copies, and the result says so. Still albums are part of the project, so the real run exports the project as a `.drp` first. A timeline not ending ` [auto]` gets a WARNING and no copy, since the grab does not change it. The real run opens the Color page for `import` and `grab_all`, makes the timeline current for `grab_all`, and puts the current album, page, timeline and playhead back. It is in the full profile only.
 
 Not run live: all of it. That includes whether `ImportStills` or `GrabAllStills` need the Gallery panel open, as `ExportStills` does, whether a grabbed still goes to the album `SetCurrentStillAlbum` named, which clips a grab covers, and whether the `.drp` holds the stills. The live harness makes an album of its own, imports into it, grabs into it and empties it.
+
+### `extras_package`
+
+Queue the `install` (`Resolve.InstallExtrasPackage`) or the `uninstall` (`Resolve.UninstallExtrasPackage`) of one Extras package, by the exact `name` `list_extras_packages` gives. One package per call.
+
+**An install is a download from the internet, and each one needs a person's yes.** The dry run names the package, its download size and its size on disk; show that and wait. `README.md` says the packages it depends on are queued with it. Resolve does not say which, so their size is not in the number, and the plan says so. A size Resolve does not give is called that and not guessed.
+
+**Both calls only queue.** The list is read again up to six times, half a second apart, and `outcome` is what it shows:
+
+- `queued`: an install that now reads `downloading` or `installing`. It is not installed; follow it with `list_extras_packages`.
+- `installed`, `not installed`: the package reads so already.
+- `unconfirmed` (`exit_status` 2): the call answered True and the list shows nothing yet, or the package could not be read. Look before a retry. An uninstall may well end here, since the stub has no status for a removal that is queued.
+- `not started` (`exit_status` 1): the package reads as before and the call did not answer True.
+
+`status_now` and `progress_now` are the last read, and the call's own answer is `returned`. Every other package is compared: `also_changed` lists what moved. With an install another package may start, and one already on its way may go on. Any other change is a leak and fails the run.
+
+An uninstall takes the package from the application, for every project. While the package is downloading, an uninstall cancels the download (by the stub), and the plan leads with that. Refused: a name the list lacks or holds twice, an install of a package that is installed, downloading or installing, an uninstall of one that is not installed or is being installed.
+
+The change is to the application. `project` is still named, for the pin and the journal, and no snapshot is taken, since a `.drp` holds nothing of it. No page or timeline is switched. It is in the full profile only and marked destructive.
+
+Not run live: both calls. The live harness reads the list and makes dry runs only, since a real run would download to, or remove from, the person's own application.

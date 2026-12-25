@@ -660,6 +660,20 @@ def validate_dctl(args, ctx):
                          f"NOT VALID: {error}"))}
 
 
+def list_extras_packages(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        rows = resolve21.read_extras(ctx.session.get())
+    parts = []
+    for status in dict.fromkeys(r["status"] for r in rows):
+        held = [r for r in rows if r["status"] == status]
+        parts.append(f"{len(held)} {status} (" + ", ".join(
+            r["name"] + (f", {resolve21.size_text(r['download_bytes'])} to download"
+                         if status == "notInstalled" else f", progress {r['progress']}"
+                         if status != "installed" else "") for r in held) + ")")
+    return {"total": len(rows), "rows": rows,
+            "summary": f"{len(rows)} Extras package(s): " + ("; ".join(parts) or "none")}
+
+
 def register(registry):
     registry.add(Tool(
         "resolve_status",
@@ -809,6 +823,19 @@ def register(registry):
             "current_album": {"type": ["string", "null"]},
             "total": {"type": "integer"}, "rows": {"type": "array"}},
             "required": ["summary", "project", "current_album", "total", "rows"]}))
+    registry.add(Tool(
+        "list_extras_packages",
+        "List the Extras packages Resolve offers on this computer (Resolve.GetExtrasPackages): the "
+        "optional downloads, mostly AI models, that some functions need. Each has its name, status "
+        "(Resolve's word: installed, downloading, installing or notInstalled), progress from 0 to "
+        "1 of the phase the status names, download_bytes, installed_bytes and description. Fails, "
+        "and never says none, when the list cannot be read. They are the application's, so no "
+        "project is needed. Read-only. Not run live yet.",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        list_extras_packages, title="List Extras packages", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "total": {"type": "integer"},
+            "rows": {"type": "array"}}, "required": ["summary", "total", "rows"]}))
     registry.add(Tool(
         "validate_dctl",
         "Check the source text of one .dctl file with Resolve.ValidateDCTL (Resolve 21.2): "

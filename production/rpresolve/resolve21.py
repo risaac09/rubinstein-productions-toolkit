@@ -11,6 +11,9 @@ rpresolve.resolve21: guarded Resolve 21.1/21.2.1 write workflows:
 - motion_deblur: MediaPoolItem.RemoveMotionBlur() on one pool clip, which renders a new file and
   adds a new pool clip. Not run live. The stub names no output folder, so the new clip is found by
   reading the pool before and after, and its file by that clip's File Path.
+- extras_package: Resolve.InstallExtrasPackage() and UninstallExtrasPackage(), one package of the
+  Extras Download Manager. By the stub both only queue. The packages are the application's and no
+  project's. Not run live.
 """
 
 import contextlib
@@ -845,4 +848,132 @@ def motion_deblur(resolve, project_name, clip, file_name, format, codec, extreme
     out["leaks"] = [f"{row[0]}/{row[1]}" for u, (_, row) in before.items()
                     if (after.get(u) or (None, None))[1] != row]
     out["exit_status"] = 1 if problems or out["leaks"] else 2 if review else 0
+    return out
+
+
+EXTRAS_READS, EXTRAS_WAIT_S = 6, 0.5  # reads of the list after a call, and the wait between them
+
+
+def read_extras(resolve):
+    """[{name, status, progress, download_bytes, installed_bytes, description}] as
+    Resolve.GetExtrasPackages lists them; status is Resolve's word (by the stub installed,
+    downloading, installing or notInstalled). Raises where the list or a package's name or
+    status was not read, which is not the same as no packages."""
+    fn = getattr(resolve, "GetExtrasPackages", None)
+    if not callable(fn):
+        raise api.ResolveAPIError("this build has no Resolve.GetExtrasPackages")
+    try:
+        got = fn()
+    except Exception as e:
+        raise api.ResolveAPIError(f"GetExtrasPackages failed ({type(e).__name__}: {e})") from None
+    if not isinstance(got, (list, tuple)) or not all(
+            isinstance(p, dict) and isinstance(p.get(k), str) and p[k]
+            for p in got for k in ("name", "status")):
+        raise api.ResolveAPIError("GetExtrasPackages answered no list of packages with a name and "
+                                  "a status, so which are installed is unknown")
+    return [{"name": p["name"], "status": p["status"], "progress": p.get("progress"),
+             "download_bytes": p.get("downloadSize"), "installed_bytes": p.get("installedSize"),
+             "description": p.get("description")} for p in got]
+
+
+def size_text(n):
+    """A size for a person; None and 0 are not a size anybody should agree to."""
+    if isinstance(n, bool) or not isinstance(n, (int, float)) or n <= 0:
+        return "a size Resolve does not give"
+    return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+def extras_package(resolve, project_name, action, name, dry_run=False, project_id=None,
+                   check_cancel=None, expect_sha=None):
+    """Queue the install or the uninstall of one Extras package, by its exact name in
+    read_extras. Both calls only queue, so the list is read again for a few seconds and
+    `outcome` is what it shows: 'queued' (install: it reads downloading or installing),
+    'installed' or 'not installed' (it reads so already), 'unconfirmed' (the call answered True
+    and the list shows nothing yet, or the package could not be read; exit_status 2) or 'not
+    started' (1).
+    The call's own answer is `returned`.
+
+    Other packages are compared too: `also_changed`. By README.md an install brings the
+    packages it depends on, so there another package may start; any other change is a leak.
+    Refused: a name the list lacks or has twice, an install of a package that is installed or on
+    its way, an uninstall of one that is not installed or is being installed. An uninstall
+    during a download cancels it, by the stub, and the plan says so. It changes the application
+    and no project, so there is no snapshot."""
+    if action not in ("install", "uninstall"):
+        raise workflows.Refused("action must be install or uninstall")
+    pm, _project, pin = api.pin_for_write(resolve, project_name, project_id)
+    rows = read_extras(resolve)
+    found = [r for r in rows if r["name"] == name]
+    if len(found) != 1:
+        raise workflows.Refused(
+            f"{len(found)} packages are named '{name}'" if found else
+            f"no Extras package '{name}'; Resolve lists: "
+            + (", ".join(f"'{r['name']}'" for r in rows) or "none"))
+    package, status = found[0], found[0]["status"]
+    wanted = ("notInstalled",) if action == "install" else ("installed", "downloading")
+    if status not in wanted:
+        raise workflows.Refused(f"'{name}' reads {status}, so there is nothing to {action} now; "
+                                f"{action} takes a package that reads {' or '.join(wanted)}")
+    setter = "InstallExtrasPackage" if action == "install" else "UninstallExtrasPackage"
+    if not callable(getattr(resolve, setter, None)):
+        raise workflows.Refused(f"this build has no Resolve.{setter}")
+    if action == "install":
+        warnings = [f"this downloads {size_text(package['download_bytes'])} from the internet onto "
+                    f"this computer; installed it takes {size_text(package['installed_bytes'])}. A "
+                    "person must say yes to this package and this size before the real run",
+                    "packages it depends on are downloaded as well (README.md), and their size is "
+                    "not in that number; Resolve does not say which they are"]
+    else:
+        warnings = ["this removes the package from the application, for every project; Resolve's "
+                    "functions that need it stop working until it is downloaded again "
+                    f"({size_text(package['download_bytes'])})"]
+        if status == "downloading":
+            warnings.insert(0, "it is downloading now, and an uninstall CANCELS THE DOWNLOAD")
+    sha = workflows.plan_sha("extras_package", pin.unique_id, action, name, status,
+                             package["download_bytes"], package["installed_bytes"])
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "action": action,
+           "package": package, "outcome": None, "returned": None, "status_now": None,
+           "progress_now": None, "also_changed": [], "leaks": [], "warnings": warnings,
+           "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise workflows.Refused("the plan changed since the dry run (the package's status or size "
+                                "differs); run the dry run again")
+    if check_cancel:
+        check_cancel()
+    pin.check(pm)
+    try:
+        out["returned"] = getattr(resolve, setter)(name)
+    except Exception as e:
+        out["returned"] = f"{type(e).__name__}: {e}"
+    now = {}
+    for n in range(EXTRAS_READS):
+        if n:
+            time.sleep(EXTRAS_WAIT_S)
+        try:
+            now = {r["name"]: r for r in read_extras(resolve)}
+        except api.ResolveAPIError as e:
+            out["unread"], now = str(e), {}
+            continue
+        out.pop("unread", None)
+        if now.get(name, package)["status"] != status:
+            break
+    row = now.get(name) or {}
+    out["status_now"], out["progress_now"] = row.get("status"), row.get("progress")
+    shows = ({"downloading": "queued", "installing": "queued", "installed": "installed"}
+             if action == "install" else {"notInstalled": "not installed"})
+    out["outcome"] = shows.get(row.get("status")) or (
+        "not started" if row and out["returned"] is not True else "unconfirmed")
+    for r in rows if now else []:
+        after = (now.get(r["name"]) or {}).get("status")
+        if r["name"] == name or after == r["status"]:
+            continue
+        out["also_changed"].append({"name": r["name"], "was": r["status"], "now": after})
+        on_its_way = r["status"] in ("downloading", "installing")
+        if after is None or not (on_its_way or
+                                 action == "install" and r["status"] == "notInstalled"):
+            out["leaks"].append(r["name"])
+    out["exit_status"] = (1 if out["outcome"] == "not started" or out["leaks"] else
+                          2 if out["outcome"] == "unconfirmed" else 0)
     return out

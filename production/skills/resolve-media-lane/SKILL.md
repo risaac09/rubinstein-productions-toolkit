@@ -46,11 +46,11 @@ Read-only checks also run as `resolve_workflow.py` commands, one module each in 
 
 Call `resolve_status` first; Resolve is edited live by a person, so never assume which project is open.
 
-Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items`, `item_effects`, `media_pool`, `render_queue_status`, `job_status`, `audio_state`, `list_still_albums`, `validate_dctl`.
+Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items`, `item_effects`, `media_pool`, `render_queue_status`, `job_status`, `audio_state`, `list_still_albums`, `list_extras_packages`, `validate_dctl`.
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `balance`, `notes`, `shotlist`, `watch`, `music`.
 
-Writes, each a dry run first: `ingest`, `set_color_management`, `settings_set`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `clip_transcription`, `motion_deblur`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `node_set`, `auto_color`, `magic_mask`, `output_blanking`, `copy_attributes`, `clip_state`, `item_effect_set`, `export_frame`, `export_thumbnails`, `export_lut`, `save_powergrade`, `still_albums`, `smart_reframe`, `normalize_audio`, `create_project`, `quick_export_review`.
+Writes, each a dry run first: `ingest`, `set_color_management`, `settings_set`, `timeline_from_clips`, `camera_sound`, `import_timeline`, `assemble_timeline`, `duplicate_timeline_auto`, `set_current_timeline`, `cut`, `apply_grade`, `apply_effect`, `create_captions`, `queue_render`, `sync`, `relink`, `link_proxies`, `stabilize`, `reframe_apply`, `transform_apply`, `vertical_apply`, `trim_review_markers`, `clip_keywords`, `clip_transcription`, `motion_deblur`, `camera_bins`, `retag_input_space`, `cdl_apply`, `copy_grade`, `color_versions`, `node_set`, `auto_color`, `magic_mask`, `output_blanking`, `copy_attributes`, `clip_state`, `item_effect_set`, `export_frame`, `export_thumbnails`, `export_lut`, `save_powergrade`, `still_albums`, `smart_reframe`, `normalize_audio`, `create_project`, `quick_export_review`, `extras_package`.
 
 Which to reach for:
 
@@ -65,6 +65,7 @@ Which to reach for:
 - A blurred clip: `motion_deblur` renders it to a new file and a new pool clip; the plan names every option, the result says where the file landed. A failed run may have rendered anyway, so look before a retry.
 - Trim review: `trim_review`, then `trim_review_markers`.
 - Offline clips: `relink`.
+- A function that needs an Extras package (an AI model): `list_extras_packages`, then the dry run of `extras_package`. An install is a download: show a person the package and its size and wait for their yes, each time.
 
 ## Safety rules (the server enforces them; do not argue with them)
 
