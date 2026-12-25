@@ -378,6 +378,40 @@ def _node_sig(item):
                                   for i in range(1, int(graph.GetNumNodes() or 0) + 1)]
 
 
+def _node(it, n, node, node_label):
+    """(the grade read of item n, the index of the node named by `node`, from 1, or by its
+    label `node_label`). Refused: no node graph, a remote grade version, an index past the
+    graph's count, a label that matches no node or more than one."""
+    g = grade.read_grade(it)
+    if not g:
+        raise Refused(f"item {n}: it has no node graph")
+    if (g.get("version") or {}).get("type") == "remote":
+        raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                      "using the clip")
+    if node_label is None:
+        if not 1 <= node <= g["num_nodes"]:
+            raise Refused(f"item {n} has {g['num_nodes']} node(s); the API cannot add node "
+                          f"{node} (node is from 1)")
+        return g, node
+    hits = [x["index"] for x in g["nodes"] if x["label"] == node_label]
+    if len(hits) != 1:
+        raise Refused(f"item {n}: {len(hits)} of its {g['num_nodes']} node(s) are "
+                      f"labelled '{node_label}'; " + ("name one by node" if hits else
+                                                      "timeline_items lists the labels"))
+    return g, hits[0]
+
+
+def _node_write(it, setter, node, value, key, want):
+    """Call the Graph setter on one node and read `key` back from a fresh graph:
+    (ok, detail). node_set uses it, and so does export_frame's compare (framewrite)."""
+    graph = it.GetNodeGraph()
+    if not graph or not getattr(graph, setter)(node, value):
+        return False, f"{setter} did not return True"
+    back = grade.read_grade(it) or {"nodes": []}
+    got = [x[key] for x in back["nodes"] if x["index"] == node]
+    return got == [want], {"read_back": got[0] if got else None}
+
+
 def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
              node_label=None, label=None, color=None, cache=None, dry_run=False,
              project_id=None, check_cancel=None, expect_sha=None):
@@ -414,24 +448,7 @@ def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
     targets, unchanged = [], []
     for n in sorted(items):
         it = all_items[n - 1]
-        g = grade.read_grade(it)
-        if not g:
-            raise Refused(f"item {n}: it has no node graph")
-        if (g.get("version") or {}).get("type") == "remote":
-            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
-                          "using the clip")
-        if node_label is None:
-            if not 1 <= node <= g["num_nodes"]:
-                raise Refused(f"item {n} has {g['num_nodes']} node(s); the API cannot add node "
-                              f"{node} (node is from 1)")
-            i = node
-        else:
-            hits = [x["index"] for x in g["nodes"] if x["label"] == node_label]
-            if len(hits) != 1:
-                raise Refused(f"item {n}: {len(hits)} of its {g['num_nodes']} node(s) are "
-                              f"labelled '{node_label}'; " + ("name one by node" if hits else
-                                                              "timeline_items lists the labels"))
-            i = hits[0]
+        g, i = _node(it, n, node, node_label)
         now = g["nodes"][i - 1]
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "node": i,
                "node_label": now["label"], "current": now[key]}
@@ -448,13 +465,6 @@ def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again")
 
-    def one(it, t):
-        graph = it.GetNodeGraph()
-        if not graph or not getattr(graph, setter)(t["node"], value):
-            return False, f"{setter} did not return True"
-        back = grade.read_grade(it) or {"nodes": []}
-        got = [x[key] for x in back["nodes"] if x["index"] == t["node"]]
-        return got == [want], {"read_back": got[0] if got else None}
-
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
-                  one, sig=_node_sig)
+                  lambda it, t: _node_write(it, setter, t["node"], value, key, want),
+                  sig=_node_sig)

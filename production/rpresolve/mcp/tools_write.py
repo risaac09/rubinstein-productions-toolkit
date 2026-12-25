@@ -688,11 +688,30 @@ def export_frame(args, ctx):
         r = framewrite.export_frame(ctx.session.get(), args["project"], args["timeline"], path,
                                    frame=args["frame"], roi=args.get("roi"),
                                    max_dimension=args.get("max_dimension"),
-                                   quality=args.get("quality"), dry_run=args["dry_run"],
+                                   quality=args.get("quality"), compare=args.get("compare"),
+                                   dry_run=args["dry_run"],
                                    project_id=args.get("project_id"),
+                                   check_cancel=ctx.check_cancel,
                                    expect_sha=args.get("plan_sha"))
         where = f"frame {r['frame']} of '{r['timeline']['name']}'"
-        if r["dry_run"]:
+        if r.get("compare"):
+            c, (on, off) = r["compare"], (r["paths"]["on"], r["paths"]["off"])
+            what = (", ".join(x["what"] for x in c["switches"] if x["enabled"])
+                    + f" of #{c['item']['index']} {c['item']['name']}")
+            if r["dry_run"]:
+                r["summary"] = (f"would export {where} to {on} as it is and to {off} with "
+                                f"{what} switched off, then switch it back on" + _how(r))
+            elif r["results"][0]["ok"]:
+                r["summary"] = (
+                    f"exported {where} to {on} as it is and to {off} with {what} switched off "
+                    f"({r['width']}x{r['height']}); the two differ, and {what} is back on, "
+                    "read back" + (f"; THE SWITCH LEAKED to {len(r['leaks'])} item(s) elsewhere"
+                                   if r["leaks"] else "; no other item changed") + _ui(r))
+            else:
+                r["summary"] = (
+                    f"FAILED the off and on pair of {where}: {r['results'][0]['detail']}"
+                    + ("; the two files were written" if r["written"] else "") + _ui(r))
+        elif r["dry_run"]:
             r["summary"] = f"would export {where} to {r['path']}" + _how(r)
         elif r["written"]:
             r["summary"] = (f"exported {where} to {r['path']} ({r['width']}x{r['height']})"
@@ -2184,13 +2203,29 @@ def register(registry):
         "Timeline.ExportFrame (new in Resolve 21.2): the graded, composited picture, or only "
         "a region of it (roi as fractions of the frame, jpg and png only), optionally capped "
         "to max_dimension pixels on the long edge. The path is absolute, .jpg, .png or .tif, "
-        "must not exist, and is refused inside a git tree or iCloud. Nothing in the project "
-        "changes; the current timeline, page and the timeline's playhead are put back. The "
-        "file is checked on disk. Dry run first; the real run needs its plan_sha.",
+        "must not exist, and is refused inside a git tree or iCloud. Without compare nothing "
+        "in the project changes; the current timeline, page and the timeline's playhead are "
+        "put back. The file is checked on disk. With compare it writes an off and on pair "
+        "in one call, for a before and after sheet: the frame as it is to the path with .on "
+        "before the extension, then the same frame, region and size with the named colour "
+        "nodes (Graph.SetNodeEnabled) or the one item effect (Effect.SetIsEnabled) switched "
+        "off and read back, to the path with .off, and then each is switched back on and "
+        "read back, also when the second export fails. One that is already off is left "
+        "alone. That is a write to the project. " + WARN + "The other items of the track "
+        "and every item on other timelines using the same media are compared with before; "
+        "a change is reported as a leak. Refused before anything is written: a frame "
+        "outside the item, a node or effect the item does not have, a remote grade "
+        "version, nothing that is on. A pair whose two pictures are identical (the same "
+        "bytes, or the same pixels where Pillow is installed) is refused and no file is "
+        "kept: the preview was stale or the node does nothing at that frame. Whether "
+        "ExportFrame shows a toggle at once is not run live. Dry run first; the real run "
+        "needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string", "minLength": 1,
-                         "description": "The timeline's name or unique id."},
+                         "description": "The timeline's name or unique id (with compare, one "
+                                        "not ending ' [auto]' is warned and snapshotted "
+                                        "first)."},
             "frame": {"type": "integer", "minimum": 0, "default": 0},
             "path": {"type": "string", "minLength": 1},
             "roi": {"type": "object", "properties": {
@@ -2200,6 +2235,27 @@ def register(registry):
             "max_dimension": {"type": "integer", "minimum": 16, "maximum": 16384},
             "quality": {"type": "integer", "minimum": 1, "maximum": 100,
                         "description": "JPEG quality (default 100)."},
+            "compare": {
+                "type": "object",
+                "description": "Write an off and on pair: name the item and either nodes or "
+                               "effect.",
+                "properties": {
+                    "track": {"type": "integer", "minimum": 1,
+                              "description": "The video track (default V1)."},
+                    "item": {"type": "integer", "minimum": 1,
+                             "description": "The item's raw track position (timeline_items)."},
+                    "nodes": {"type": "array", "minItems": 1, "maxItems": 50,
+                              "items": {"type": ["integer", "string"], "minimum": 1,
+                                        "minLength": 1},
+                              "description": "Colour nodes of the item, each by index (from "
+                                             "1) or by its label."},
+                    "effect": {"type": "object", "properties": {
+                        "category": {"type": "string", "enum": list(effects.CATEGORIES)},
+                        "index": {"type": "integer", "minimum": 1}},
+                        "required": ["category", "index"], "additionalProperties": False,
+                        "description": "One effect of the item, by its category and 1-based "
+                                       "index (item_effects lists them)."}},
+                "required": ["item"], "additionalProperties": False},
             **DRY_RUN},
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))

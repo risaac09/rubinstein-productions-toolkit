@@ -484,6 +484,15 @@ def main():
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
+        # The off and on pair: node 1 of item 1 carries the saturation cdl_apply set, so the
+        # two frames should differ. Whether ExportFrame shows a node toggle at once is not
+        # run live; an identical pair is refused by the tool and fails here, which answers it.
+        err, r = c.both("export_frame", **P, timeline=dup_name, max_dimension=640,
+                        path=os.path.join(tmp, "pair.jpg"), compare={"item": 1, "nodes": [1]})
+        check(not err and r.get("written") and items_ok(err, r)
+              and all(os.path.exists(p) for p in r["paths"].values()),
+              "export_frame compare wrote an off and on pair that differ and put node 1 back "
+              f"({(r or {}).get('error')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         if "stabilize" in todo:
