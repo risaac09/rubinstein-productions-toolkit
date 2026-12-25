@@ -111,9 +111,11 @@ def _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy):
             "dry_run": dry_run, "exit_status": 0, "policy_warnings": policy}
 
 
-def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one):
+def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one,
+           sig=_sig):
     """Snapshot when policy says so, then call one(item, target) -> (ok, detail) per target
-    under the UI snapshot, and fill results, leaks and exit_status."""
+    under the UI snapshot, and fill results, leaks and exit_status. sig(item) is what a leak
+    would change on a watched item (rpresolve.effects passes the effect lists)."""
     if policy:
         snapshot.timeline(project, tl)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
@@ -122,7 +124,7 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
     rest = [(f"{tl_name} V{out['timeline']['track']} #{n}", it)
             for n, it in enumerate(all_items, 1) if n not in hit]
     watched = shared + rest
-    before = [_sig(it) for _, it in watched]
+    before = [sig(it) for _, it in watched]
     snap = api.UISnapshot(resolve, project)
     with snap:
         for t in targets:
@@ -138,7 +140,7 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
                                      f"(T67); {detail}")
             out["results"].append({"index": t["index"], "name": t["name"], "ok": ok,
                                    "detail": detail})
-    out["leaks"] = [label for (label, it), b in zip(watched, before) if _sig(it) != b]
+    out["leaks"] = [label for (label, it), b in zip(watched, before) if sig(it) != b]
     out["ui_restore_problems"] = snap.problems
     failed = any(not r["ok"] for r in out["results"]) or out["leaks"]
     out["exit_status"] = 1 if failed else 0

@@ -1,0 +1,169 @@
+"""
+effects: the effects on timeline items, behind the MCP tools item_effects (read) and
+item_effect_set (write), with the Resolve 21.2 scripting calls Resolve.GetEffectsList,
+TimelineItem.AddEffect and GetEffects, and the Effect class (GetInfo, GetIsEnabled,
+SetIsEnabled, GetIndex, SetIndex).
+
+None of these calls has been run live by this toolkit (resolve-traps.md T69): the code
+follows the 21.2 stub and reads every write back through a fresh GetEffects.
+
+Left out on purpose: TimelineItem.DeleteEffects (there is no remove action), and effect
+settings. The Effect class has no setter for an OFX or audio effect's parameters, so an
+added effect has its default settings and its settings are a screen step. The frozen
+apply_effect tool is a different thing: it builds Fusion macros (cmd_effect).
+
+The write keeps gradewrite's plan, snapshot, UI restore and leak check, with the effect
+lists as what is compared.
+"""
+
+from rpresolve import api, snapshot
+from rpresolve.gradewrite import _open, _out, _write
+from rpresolve.workflows import Refused, _media_id, plan_sha
+
+CATEGORIES = ("fusion", "ofx", "audio")
+ACTIONS = ("add", "enable", "disable", "move")
+
+
+def _live(item, category):
+    """[(Effect, {category, index, id, name, enabled})] as GetEffects(category) lists them;
+    index is Effect.GetIndex, 1-based within the category."""
+    out = []
+    for e in api._safe_call(item, "GetEffects", category) or []:
+        info = api._safe_call(e, "GetInfo")
+        info = info if isinstance(info, dict) else {}
+        out.append((e, {"category": category, "index": api._safe_call(e, "GetIndex"),
+                        "id": info.get("id"), "name": info.get("name"),
+                        "enabled": api._safe_call(e, "GetIsEnabled")}))
+    return out
+
+
+def read_effects(item, categories=CATEGORIES):
+    """{category: [{index, id, name, enabled}]} for one timeline item."""
+    return {c: [{k: v for k, v in row.items() if k != "category"} for _, row in _live(item, c)]
+            for c in categories}
+
+
+def catalog(resolve, media_type="video"):
+    """[{category, id, name}]: the effects Resolve.GetEffectsList offers for a media type."""
+    return [{k: e.get(k) for k in ("category", "id", "name")}
+            for e in api._safe_call(resolve, "GetEffectsList", media_type) or []
+            if isinstance(e, dict)]
+
+
+def _sig(item):
+    """What an effect leak would change: every effect's place, id and enabled state."""
+    return repr(read_effects(item))
+
+
+def _select(item, n, category, effect_id, index):
+    """[(Effect, row)] the call names on item n: every effect with the id (in one category,
+    or in all three), or the one at a category's index. Refused when there is none."""
+    live = [pair for c in ([category] if category else CATEGORIES) for pair in _live(item, c)]
+    if effect_id is not None:
+        found = [p for p in live if p[1]["id"] == effect_id]
+        missing = f"no {category + ' ' if category else ''}effect with id '{effect_id}'"
+    else:
+        found = [p for p in live if p[1]["index"] == index]
+        missing = f"no {category} effect at index {index}"
+    if not found:
+        raise Refused(f"item {n} has {missing} (it has {len(live)}); item_effects lists them")
+    return found
+
+
+def effect_set(resolve, project_name, timeline, action, items, track=1, category=None,
+               effect_id=None, index=None, to_index=None, dry_run=False, project_id=None,
+               check_cancel=None, expect_sha=None):
+    """One of, on named items of one video track: add (the effect `effect_id` of `category`,
+    which Resolve.GetEffectsList('video') must list), enable, disable (the effects named by
+    `effect_id`, or the one at `category` and `index`), move (that one effect to `to_index`
+    within its category). Indexes are 1-based. Each write is read back through a fresh
+    GetEffects. Refused: an id GetEffectsList does not list, an effect the item does not
+    carry, a move that names more than one effect or a to_index past the category's count.
+    An item already in the asked state writes nothing. There is no remove."""
+    if action not in ACTIONS:
+        raise Refused(f"action must be one of {', '.join(ACTIONS)}")
+    if action == "add":
+        if not (category and effect_id) or index is not None or to_index is not None:
+            raise Refused("add takes category and effect_id (from GetEffectsList), no index")
+    else:
+        if (effect_id is None) == (index is None) or (index is not None and not category):
+            raise Refused(f"{action} names the effect by effect_id, or by category and index")
+        if (action == "move") != (to_index is not None):
+            raise Refused("move needs to_index, and only move takes it")
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            list(items), f"{action} an effect")
+    policy = snapshot.not_auto(tl.GetName(), "the effect change")
+    listed = None
+    if action == "add":
+        offered = catalog(resolve)
+        listed = next((e for e in offered if (e["category"], e["id"]) == (category, effect_id)),
+                      None)
+        if not listed:
+            raise Refused(f"GetEffectsList lists no {category} effect with id '{effect_id}' "
+                          f"among its {len(offered)} for a video item; item_effects with "
+                          "catalog true lists them")
+    want = action == "enable"
+    targets, unchanged, handles = [], [], {}
+    for n in sorted(items):
+        it = all_items[n - 1]
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
+        if action == "add":
+            row["current"] = [r["id"] for _, r in _live(it, category)]
+            done, why = effect_id in row["current"], "the item already carries this effect"
+        else:
+            found = _select(it, n, category, effect_id, index)
+            if action == "move":
+                if len(found) != 1:
+                    raise Refused(f"item {n} carries {len(found)} effects with id "
+                                  f"'{effect_id}'; name one by category and index")
+                cat = found[0][1]["category"]
+                count = len(_live(it, cat))
+                if to_index > count:
+                    raise Refused(f"item {n} has {count} {cat} effect(s); to_index is from 1 "
+                                  f"to {count}")
+                todo, why = found, "the effect is already at that index"
+                done = found[0][1]["index"] == to_index
+            else:
+                todo = [p for p in found if p[1]["enabled"] is not want]
+                done, why = not todo, f"already {action}d"
+            row["effects"] = [r for _, r in (found if done else todo)]
+            handles[n] = [e for e, _ in todo]
+        if done:
+            unchanged.append({**row, "why": why})
+        else:
+            targets.append(row)
+    sha = plan_sha("item_effect_set", pin.unique_id, tl.GetUniqueId(), track, action, category,
+                   effect_id, index, to_index,
+                   [(t["index"], t["name"], t.get("current"), t.get("effects"))
+                    for t in targets])
+    out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+    out["action"] = action
+    if listed:
+        out["effect"] = listed
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        if action == "add":
+            if not it.AddEffect(category, effect_id):
+                return False, "AddEffect returned nothing"
+            back = [r for _, r in _live(it, category)]
+            ok = (sum(r["id"] == effect_id for r in back) == 1
+                  and len(back) == len(t["current"]) + 1)
+            return ok, {"read_back": back}
+        said = [bool(e.SetIndex(to_index) if action == "move" else e.SetIsEnabled(want))
+                for e in handles[t["index"]]]
+        back = {c: [r for _, r in _live(it, c)] for c in {r["category"] for r in t["effects"]}}
+        if action == "move":
+            moved = t["effects"][0]
+            ok = any((r["index"], r["id"]) == (to_index, moved["id"])
+                     for r in back[moved["category"]])
+        else:
+            ok = all(any((r["index"], r["id"], r["enabled"]) == (w["index"], w["id"], want)
+                         for r in back[w["category"]]) for w in t["effects"])
+        return all(said) and ok, {"read_back": back}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
+                  one, sig=_sig)

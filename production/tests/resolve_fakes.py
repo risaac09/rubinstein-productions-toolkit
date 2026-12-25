@@ -163,6 +163,38 @@ class Clip(Fake):
 _ITEM_IDS = itertools.count(1)
 
 
+class Effect(Fake):
+    """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). Not seen
+    live: the index is taken as the 1-based place among the item's effects of one category."""
+
+    def __init__(self, item, category, id, name=None, enabled=True):
+        self.item, self.category, self.id = item, category, id
+        self.name, self.enabled = name or id, enabled
+
+    def _siblings(self): return [e for e in self.item.effects if e.category == self.category]
+    def GetInfo(self): return {"category": self.category, "id": self.id, "name": self.name}
+    def GetIsEnabled(self): return self.enabled
+
+    def SetIsEnabled(self, enabled):
+        _log(self, "SetIsEnabled", self.id, enabled)
+        self.enabled = enabled
+        return True
+
+    def GetIndex(self):
+        same = self._siblings()
+        return same.index(self) + 1 if self in same else None
+
+    def SetIndex(self, index):
+        _log(self, "SetIndex", self.id, index)
+        same = self._siblings()
+        if self not in same or not 1 <= index <= len(same):
+            return False
+        same.remove(self)
+        same.insert(index - 1, self)
+        self.item.effects = [e for e in self.item.effects if e.category != self.category] + same
+        return True
+
+
 class Item(Fake):
     def __init__(self, name, start, end, clip=None, nodes=(("", "", None),), props=None,
                  source=(0, None), version=None):
@@ -186,6 +218,22 @@ class Item(Fake):
         t = Item(opts.get("type", "Cross Dissolve"), self.end - n // 2, self.end - n // 2 + n, nodes=None)
         self.__dict__.setdefault("transitions", []).append(t)
         return t
+
+    effects = ()  # Effect objects, every category together
+    add_effect_returns = True  # False: AddEffect answers None
+
+    def AddEffect(self, category, id):
+        _log(self, "AddEffect", self.uid, category, id)
+        hook = self.__dict__.get("on_add_effect")
+        if hook:
+            hook()
+        if not self.add_effect_returns:
+            return None
+        e = Effect(self, category, id)
+        self.effects = [*self.effects, e]  # a new list: a copy made earlier keeps its own
+        return e
+
+    def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
     def Stabilize(self):
         _log(self, "Stabilize", self.uid)
@@ -395,6 +443,7 @@ def _copy_item(it):
     new.graph = Graph([tuple(n) for n in it.graph.nodes]) if it.graph else None
     new.props = dict(it.props)  # a duplicate's transform is its own, as in Resolve
     new.uid = "item-%d" % next(_ITEM_IDS)  # and so is its unique id
+    new.effects = [Effect(new, e.category, e.id, e.name, e.enabled) for e in it.effects]
     return new
 
 
@@ -759,6 +808,12 @@ class Resolve(Fake):
         return Fake.__getattr__(self, name)
 
     def GetProjectManager(self): return self.pm
+
+    effects_list = {}  # media type -> [{category, id, name}]; a test sets its own on the instance
+
+    def GetEffectsList(self, media_type=None):
+        return [dict(e) for e in self.effects_list.get(media_type or "video", [])]
+
     def GetProductName(self): return "DaVinci Resolve Studio"
     def GetVersionString(self): return "21.0.4.5"
     def GetCurrentPage(self): return self.page

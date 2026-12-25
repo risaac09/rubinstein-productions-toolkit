@@ -92,7 +92,8 @@ SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grab
 FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
-             "cdl_apply", "copy_grade", "color_versions", "export_frame", "apply_effect",
+             "cdl_apply", "copy_grade", "color_versions", "item_effect_set", "export_frame",
+             "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -445,6 +446,25 @@ def main():
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
                         name=f"MCP live {stamp}")
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
+        # The effects calls (T69): the first OFX effect Resolve offers goes on item 1 of the
+        # copy with its default settings, is disabled, and both are read with item_effects.
+        err, r = c.tool("item_effects", **P, catalog=True, category="ofx", limit=1)
+        fx = (r.get("rows") or [None])[0]
+        check(not err and fx, "item_effects lists an OFX effect Resolve offers")
+        if fx:
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="add", items=[1],
+                            category="ofx", effect_id=fx["id"])
+            check(items_ok(err, r), f"item_effect_set added '{fx['name']}', read back, no leak")
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="disable",
+                            items=[1], effect_id=fx["id"])
+            check(items_ok(err, r), "item_effect_set disabled it, read back, no leak")
+            err, r = c.tool("item_effects", **P, timeline=dup_name, category="ofx", limit=1)
+            on_item = ((r.get("rows") or [{}])[0].get("effects") or {}).get("ofx") or []
+            check(not err and any(e["id"] == fx["id"] and e["enabled"] is False
+                                  and isinstance(e["index"], int) for e in on_item),
+                  f"item_effects reads it on item 1, disabled, with an index ({on_item})")
+        else:
+            print("  skip  item_effect_set: no OFX effect in the catalog")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")

@@ -30,7 +30,7 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
 from .. import camerabins, clipkeywords, retag
@@ -554,8 +554,9 @@ def transform_apply(args, ctx):
         return _go("transform_apply", args, run, ctx)
 
 
-def _items_summary(r, doing, done, tool):
-    """The summary of the per-item colour writes (cdl_apply, copy_grade, color_versions)."""
+def _items_summary(r, doing, done, tool, what="grade"):
+    """The summary of the per-item writes (cdl_apply, copy_grade, color_versions,
+    item_effect_set); what names the thing the leak check compares."""
     tl, n = r["timeline"]["name"], len(r["targets"])
     rest = (f"; {len(r['unchanged'])} unchanged" if r["unchanged"] else "") + \
            (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
@@ -567,7 +568,7 @@ def _items_summary(r, doing, done, tool):
     r["applied"] = ok
     return (f"{done} {ok} of {len(r['results'])} item(s) on '{tl}', read back{rest}" +
             (f"; {tool.upper()} LEAKED to {len(r['leaks'])} item(s) elsewhere"
-             if r["leaks"] else "; no other item's grade changed") + _ui(r))
+             if r["leaks"] else f"; no other item's {what} changed") + _ui(r))
 
 
 def cdl_apply(args, ctx):
@@ -625,6 +626,33 @@ def color_versions(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("color_versions", args, run, ctx)
+
+
+def item_effect_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = effects.effect_set(
+            ctx.session.get(), args["project"], args["timeline"], args["action"],
+            args["items"], track=args["track"], category=args.get("category"),
+            effect_id=args.get("effect_id"), index=args.get("index"),
+            to_index=args.get("to_index"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        named = (f"'{args['effect_id']}'" if args.get("effect_id") else
+                 f"{args.get('category')} effect {args.get('index')}")
+        what = {"add": f"add the {args.get('category')} effect {named} to",
+                "move": f"move {named} to index {args.get('to_index')} on"}.get(
+                    args["action"], f"{args['action']} {named} on")
+        r["summary"] = _items_summary(r, what, f"did {what}", "effect", what="effects")
+        if args["action"] == "add" and r["targets"]:
+            r["summary"] += ("; an added effect has its default settings, and its settings "
+                             "are a screen step")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("item_effect_set", args, run, ctx)
 
 
 def export_frame(args, ctx):
@@ -2056,6 +2084,40 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         color_versions, title="Grade versions, takes and colour groups",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "item_effect_set",
+        "One change per call to the effects on named items of one video track (Resolve 21.2 "
+        "TimelineItem.AddEffect and the Effect class; this is separate from apply_effect, "
+        "which builds Fusion macros): add (category and effect_id, an id that "
+        "Resolve.GetEffectsList lists; item_effects with catalog true shows them), enable or "
+        "disable (the effects with effect_id, or the one at category and index), or move "
+        "(that one effect to to_index in its category). Indexes are 1-based. An added effect "
+        "has its default settings: the scripting API has no setter for an OFX effect's "
+        "parameters, so settings are a screen step. There is no remove action "
+        "(DeleteEffects is left out on purpose). Each write is read back through "
+        "GetEffects. " + WARN + "Refused: an id GetEffectsList does not list, an effect the "
+        "item does not carry, a move naming more than one effect, a to_index past the "
+        "count. An item already in that state writes nothing. After the real run the "
+        "effect lists of every other item on this track and of every item on other "
+        "timelines using the same media are compared with before; a change is reported as "
+        "a leak. Not run live yet (T69). Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(effects.ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "category": {"type": "string", "enum": list(effects.CATEGORIES)},
+            "effect_id": {"type": "string", "minLength": 1,
+                          "description": "The effect's id, as GetEffectsList gives it."},
+            "index": {"type": "integer", "minimum": 1,
+                      "description": "The effect's place in its category, from 1."},
+            "to_index": {"type": "integer", "minimum": 1, "description": "For move."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        item_effect_set, title="Add, enable, disable or move item effects",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",
