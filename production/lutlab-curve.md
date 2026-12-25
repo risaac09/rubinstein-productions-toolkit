@@ -47,7 +47,7 @@ The numbers are constants at the top of `lutlab/curve.py`. They were set by read
 ## Using the result in Resolve
 
 - **Cube:** put `<shot>.curve.cube` on a node of that clip. It is working space in, working space out, so it belongs in a colour managed project whose timeline space is `--work`.
-- **By hand:** a ganged curve drawn through the points is the `rgb` result. For the `luma` result, draw them on the luminance curve alone. The row lists five points as `input, output` in working code values: toe, pivot, shoulder, display white pinned, and one on the diagonal above white. In the Custom Curves graph, input is the horizontal axis as a fraction of its width. An editor's spline through the points is close to the curve, not equal to it; the cube is exact.
+- **By hand:** a ganged curve drawn through the points is the `rgb` result. The luminance curve alone should be the nearest hand route to `luma`; that has not been measured, so use the cube when the mode matters. The row lists five points as `input, output` in working code values: toe, pivot, shoulder, display white pinned, and one on the diagonal above white. In the Custom Curves graph, input is the horizontal axis as a fraction of its width. An editor's spline through the points is close to the curve, not equal to it; the cube is exact.
 
 ## Why an S-curve, and why guarded
 
