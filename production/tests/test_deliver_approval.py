@@ -57,6 +57,52 @@ class TestMontageStem(unittest.TestCase):
         self.assertIsNone(line)
 
 
+class TestMalformedSha(unittest.TestCase):
+    """A hold that names the piece withdraws an approval whatever state its sha256 is in; an approval needs a sound one."""
+
+    BAD = (sha(b"review copy")[:12], sha(b"review copy").upper(), sha(b"review copy") + " ", "", None)
+
+    def find(self, *choices_and_shas):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / NAME
+            path.write_bytes(b"deliverable")
+            return dc.find_approval([(n, {"choice": c, "step": "gate", "review_copy": COPY, "review_sha256": s})
+                                     for n, (c, s) in enumerate(choices_and_shas, 1)], str(path))
+
+    def test_a_later_hold_withdraws(self):
+        for bad in self.BAD:
+            for answer in ("hold", None):
+                with self.subTest(sha=bad, answer=answer):
+                    line, why = self.find(("approve", sha(b"review copy")), (answer, bad))
+                    self.assertIsNone(line)
+                    self.assertIn(repr(answer), why)
+
+    def test_a_master_that_is_its_own_review_copy_too(self):
+        """Its name is not its stem plus an underscore. A damaged hold matches it by name; a sound line only by the file's own
+        sha256, or two approved masters with one name in two folders would block each other."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Client_example-film_master.mov"
+            path.write_bytes(b"deliverable")
+            line = {"step": "gate", "review_copy": path.name}
+            approve = dict(line, choice="approve", review_sha256=sha(b"deliverable"))
+            self.assertIsNotNone(dc.find_approval([(1, approve)], str(path))[0])
+            for bad in self.BAD:
+                with self.subTest(sha=bad):
+                    self.assertIsNone(dc.find_approval([(1, approve), (2, dict(line, choice="hold", review_sha256=bad))], str(path))[0])
+            for choice in ("approve", "hold"):
+                twin = dict(line, choice=choice, review_sha256=sha(b"the other master"))
+                self.assertIsNotNone(dc.find_approval([(1, approve), (2, twin)], str(path))[0], choice)
+
+    def test_an_approval_after_it_stands(self):
+        self.assertIsNotNone(self.find(("hold", "abc"), ("approve", sha(b"review copy")))[0])
+
+    def test_an_approval_with_one_approves_nothing(self):
+        for bad in self.BAD:
+            with self.subTest(sha=bad):
+                self.assertIsNone(self.find(("approve", bad))[0])
+                self.assertIsNone(self.find(("hold", sha(b"review copy")), ("approve", bad))[0])
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
