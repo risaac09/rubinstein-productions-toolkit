@@ -1100,10 +1100,12 @@ def find_approval(events, path, sha256=None):
     A line names the file when review_sha256 is a sha256 and either review_copy
     starts with the file's house stem plus an underscore (the name without
     aspect and extension) or review_sha256 is the file's own sha256 (a clip
-    that names itself). The newest such line rules, so a later hold withdraws
-    an approve. It counts when its choice is approve or go and, if the review
-    copy sits beside the file, that copy's sha256 equals the logged one (a copy
-    kept elsewhere is not re-read). B14 imports this."""
+    that names itself). A line with a damaged review_sha256 approves nothing,
+    but a hold still withdraws from any file its review_copy names, by that
+    stem or by the file's own name. The newest such line rules, so a later hold
+    withdraws an approve. It counts when its choice is approve or go and, if the
+    review copy sits beside the file, that copy's sha256 equals the logged one
+    (a copy kept elsewhere is not re-read). B14 imports this."""
     name = os.path.basename(path)
     try:
         parts = deliver.parse_name(name)
@@ -1115,7 +1117,12 @@ def find_approval(events, path, sha256=None):
     newest = None
     for _, e in events:
         copy, sha = os.path.basename(str(e.get("review_copy") or "")), str(e.get("review_sha256") or "")
-        if SHA_RE.fullmatch(sha) and ((stem and copy.startswith(stem + "_")) or sha == sha256):
+        by_stem = stem and copy.startswith(stem + "_")
+        if SHA_RE.fullmatch(sha):
+            names_it = by_stem or sha == sha256
+        else:
+            names_it = e.get("choice") not in APPROVING and (by_stem or copy == name)
+        if names_it:
             newest = e
     if newest is None:
         return None, f"no line names {stem or name} with a review copy and sha256"

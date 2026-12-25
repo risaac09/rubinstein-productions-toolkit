@@ -299,6 +299,8 @@ class TestReleaseCheck(Case):
             ([dict(gate, step="grade")], "BLOCKED"),
             ([dict(gate, question="ear_check")], "BLOCKED"),
             ([gate, dict(gate, choice="hold"), ear], "BLOCKED"),
+            ([ear, gate, dict(gate, choice="hold", review_sha256="abc123")], "BLOCKED"),   # a hold needs no sound sha256
+            ([gate, ear, dict(ear, choice="hold", review_sha256=None)], "BLOCKED"),
             ([gate, dict(ear, choice="none")], "BLOCKED"),
             ([gate], "BLOCKED"),
             ([dict(ear, review_sha256=gate["review_sha256"]), gate], "BLOCKED"),   # heard the review copy, not the file
