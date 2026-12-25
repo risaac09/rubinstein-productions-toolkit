@@ -1,6 +1,7 @@
 """
 attributes: what a timeline item carries beside its grade, behind the MCP tools
-output_blanking and copy_attributes.
+output_blanking and copy_attributes, and transform_apply's opacity, crop, flip, anchor point,
+pitch, yaw and composite mode.
 
 output_blanking sets the black bars of a timeline or of single items, with Timeline and
 TimelineItem.SetOutputBlanking and GetOutputBlanking and the item's
@@ -19,6 +20,12 @@ changelog entry says "on Edit and Cut pages", so one of the two is opened for th
 not run live. What the scripting API can read of each attribute is in read_attributes, and
 what such a read leaves out is in COVERS; the result keeps what was confirmed, what read the
 same before and what could not be read apart. Left out: LEFT_OUT.
+
+set_properties is the part of transform_apply that writes with TimelineItem.SetProperties, all
+of an item's values in one call: by README.md every key and value is checked before any is
+applied, so all of them are set or none is. It also says a value past its range is clipped, so
+a value out of the stub's range is refused here. rotation, zoom, pan and tilt stay with
+workflows.transform_apply and its one SetProperty call per value. SetProperties is not run live.
 
 The writes keep gradewrite's plan, snapshot, UI restore and leak check, with the blanking or
 the attributes compared as well as the grade.
@@ -62,6 +69,29 @@ LEFT_OUT = {
     "audioVolume": _AUDIO, "audioPlugins": _AUDIO, "audioEqualizer": _AUDIO,
     "rippleSequence": "it moves other clips",
     "keyframeTiming": "it is a setting; Resolve's default, maintain, is used"}
+
+# transform_apply's keys that set_properties writes: key -> (the TimelineItemProperties key, low,
+# high, unit) from the 21.2 stub. unit 0 or 1 says the range counts in timeline widths or heights
+# and the value is in pixels; low None is an on or off value.
+PROPERTY_KEYS = {
+    "opacity": ("Opacity", 0, 100, None),
+    "crop_left": ("CropLeft", 0, 1, 0), "crop_right": ("CropRight", 0, 1, 0),
+    "crop_top": ("CropTop", 0, 1, 1), "crop_bottom": ("CropBottom", 0, 1, 1),
+    "crop_softness": ("CropSoftness", -100, 100, None),
+    "crop_retain": ("CropRetain", None, None, None),
+    "flip_x": ("FlipX", None, None, None), "flip_y": ("FlipY", None, None, None),
+    "anchor_x": ("AnchorPointX", -4, 4, 0), "anchor_y": ("AnchorPointY", -4, 4, 1),
+    "pitch": ("Pitch", -1.5, 1.5, None), "yaw": ("Yaw", -1.5, 1.5, None),
+    "composite_mode": ("CompositeMode", None, None, None)}
+PIXELS = {p for p, _, _, unit in PROPERTY_KEYS.values() if unit is not None}
+ON_OFF = ("CropRetain", "FlipX", "FlipY")
+# The stub's COMPOSITE_* constants, lower-cased; the number behind each is asked of Resolve.
+COMPOSITE_MODES = (
+    "normal", "add", "subtract", "diff", "multiply", "screen", "overlay", "hardlight",
+    "softlight", "darken", "lighten", "color_dodge", "color_burn", "exclusion", "hue",
+    "saturate", "colorize", "luma_mask", "divide", "linear_dodge", "linear_burn",
+    "linear_light", "vivid_light", "pin_light", "hard_mix", "lighter_color", "darker_color",
+    "foreground", "alpha", "inverted_alpha", "lum", "inverted_lum")
 
 
 def read_blanking(obj):
@@ -259,15 +289,19 @@ def read_attributes(item):
     return out
 
 
+def _near(x, y):
+    """Equal, or equal as numbers stored at single precision, as api says."""
+    return x == y or (isinstance(x, (int, float)) and isinstance(y, (int, float))
+                      and math.isclose(x, y, rel_tol=api.FLOAT32_REL_TOLERANCE,
+                                       abs_tol=api.NUMERIC_TOLERANCE))
+
+
 def _same(name, a, b):
     if name == "colorCorrection" and a and b:
         return a["graph"] == b["graph"] and all(
             x == y or gradewrite.same_cdl(x, y) for x, y in zip(a["cdl"], b["cdl"]))
-    if name in PROPERTIES and a and b:  # stored at single precision, as api says
-        return all(x == y or (isinstance(x, (int, float)) and isinstance(y, (int, float))
-                              and math.isclose(x, y, rel_tol=api.FLOAT32_REL_TOLERANCE,
-                                               abs_tol=api.NUMERIC_TOLERANCE))
-                   for x, y in zip(a, b))
+    if name in PROPERTIES and a and b:
+        return all(_near(x, y) for x, y in zip(a, b))
     return a == b
 
 
@@ -459,3 +493,119 @@ def copy_attributes(resolve, project_name, timeline, source, targets, attributes
         out["leaks"] += moved
         out["exit_status"] = 1
     return out
+
+
+def _properties(item):
+    """TimelineItem.GetProperties as a dict, None when it answered none."""
+    got = api._safe_call(item, "GetProperties")
+    return got if isinstance(got, dict) and got else None
+
+
+def _wanted(resolve, entry, size):
+    """{TimelineItemProperties key: value} of one entry. Refused: a value out of range, a pixel
+    value when the timeline's resolution is not known, a composite mode the build lacks."""
+    n, out = entry["index"], {}
+    for key, (prop, low, high, unit) in PROPERTY_KEYS.items():
+        value = entry.get(key)
+        if value is None:
+            continue
+        if key == "composite_mode":
+            number = (getattr(resolve, "COMPOSITE_" + value.upper(), None)
+                      if value in COMPOSITE_MODES else None)
+            if not isinstance(number, (int, float)):
+                raise Refused(f"item {n}: this build has no composite mode '{value}'")
+            out[prop] = number
+        elif low is None:
+            out[prop] = bool(value)
+        else:
+            if unit is not None:
+                if size[unit] is None:
+                    raise Refused(f"item {n}: the timeline's resolution could not be read, so "
+                                  f"{key} cannot be checked against it")
+                low, high = low * size[unit], high * size[unit]
+            if not low <= value <= high:
+                raise Refused(f"item {n}: {key} {value:g} is out of range ({low:g} to {high:g}); "
+                              "Resolve would clip it")
+            out[prop] = round(float(value), 4)
+    if not out:
+        raise Refused(f"item {n}: nothing to set")
+    return out
+
+
+def _is_read(prop, value):
+    """Whether `value` is a reading of `prop`: a dissolve answers False for every number (T29)."""
+    return isinstance(value, (int, float)) and (prop in ON_OFF or not isinstance(value, bool))
+
+
+def set_properties(resolve, project_name, timeline, items, track=1, dry_run=False,
+                   project_id=None, check_cancel=None, expect_sha=None):
+    """transform_apply for the PROPERTY_KEYS: each entry of `items` is {index, ...} and its
+    values go to the item in one SetProperties call, with the timeline current, since the crop
+    and anchor values are taken to be in the current timeline's pixels as Pan and Tilt are
+    (T27). GetProperties before and after decides ok: every value asked reads as asked and
+    nothing else changed. The call's own answer is `returned`. Refused beside _wanted's cases:
+    an entry with rotation, zoom, pan or tilt, a property that cannot be read. An item that
+    holds every value already is left alone."""
+    mixed = sorted({k for e in items for k in e if k != "index" and k not in PROPERTY_KEYS})
+    if mixed:
+        raise Refused(f"{', '.join(mixed)} cannot go in one call with {', '.join(PROPERTY_KEYS)}: "
+                      "the two are written in different ways; make two calls")
+    pm, project, pin, tl, all_items = gradewrite._open(
+        resolve, project_name, project_id, timeline, track, [e["index"] for e in items],
+        "the properties")
+    size = _timeline_size(project, tl)
+    policy = snapshot.not_auto(tl.GetName(), "the item properties")
+    here = api._timeline_key(api._safe_call(project, "GetCurrentTimeline"))[0] == tl.GetUniqueId()
+    targets, unchanged, warnings = [], [], []
+    for e in sorted(items, key=lambda e: e["index"]):
+        n = e["index"]
+        it, props = all_items[n - 1], _wanted(resolve, e, size)
+        held = _properties(it) or {}
+        lost = [p for p in props if not _is_read(p, held.get(p))]
+        if lost:
+            raise Refused(f"item {n} {it.GetName()}: {', '.join(lost)} cannot be read "
+                          "(GetProperties), so no change to it can be planned or read back")
+        now = {p: held[p] if here or p not in PIXELS else None for p in props}
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it),
+               "asked": {k: v for k, v in e.items() if k != "index"}, "props": props,
+               "current": now}
+        for section, prefix in (("CroppingEnabled", ("Crop",)),
+                                ("CompositeEnabled", ("Opacity", "Composite")),
+                                ("TransformEnabled", ("Flip", "Anchor", "Pitch", "Yaw"))):
+            if held.get(section) is False and any(p.startswith(prefix) for p in props):
+                warnings.append(f"#{n} {row['name']}: {section} reads False, so the value may "
+                                "not show until that section is switched on in the Inspector")
+        if all(_near(now[p], v) for p, v in props.items()):
+            unchanged.append({**row, "why": "the item already carries these values"})
+            continue
+        targets.append(row)
+    sha = plan_sha("transform_apply", "properties", pin.unique_id, tl.GetUniqueId(), track, size,
+                   [(t["index"], t["name"], t["props"], t["current"]) for t in targets])
+    out = gradewrite._out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
+    out["timeline"]["size"] = list(size)
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the properties changed since the dry run (items or values differ); run "
+                      "the dry run again and review it")
+
+    def one(it, t):
+        before = _properties(it) or {}
+        if any(p not in PIXELS and not _near(before.get(p), v) for p, v in t["current"].items()):
+            return False, {"returned": None, "not_written":
+                           f"with '{tl.GetName()}' current the item reads differently from the "
+                           "plan, so nothing was changed; run the dry run again"}
+        try:
+            said = it.SetProperties(dict(t["props"]))
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        back = _properties(it) or {}
+        detail = {"read_back": {p: back.get(p) for p in t["props"]}, "returned": said,
+                  "also_changed": {p: back.get(p) for p in {**before, **back}
+                                   if p not in t["props"] and not _near(before.get(p), back.get(p))}}
+        return (all(_is_read(p, back.get(p)) and _near(back[p], v) for p, v in t["props"].items())
+                and not detail["also_changed"]), detail
+
+    return gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
+                             check_cancel, policy, one, current=True,
+                             sig=lambda it: (gradewrite._sig(it), _properties(it)))

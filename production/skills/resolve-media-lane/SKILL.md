@@ -58,7 +58,7 @@ Which to reach for:
 - Read a whole edit: the `resolve-native` MCP's `describe_timeline` reads every track, item range, transition, marker, speed and fade in one call, without opening the timeline. Use `timeline_items` when a write needs this toolkit's raw track indexes; its reply is cut at about 83 rows.
 - Know the footage before touching it: `detect`, `measure`, `sync_measure`.
 - Build a timeline: `timeline_from_clips` for an ordered pull, `cut` for a manifest, `duplicate_timeline_auto` for a safe copy, `sync` for dual-system sound.
-- Grade and frame: `apply_grade`, `node_set` to label, switch off or on, colour or cache a node that already exists (it creates none), `reframe_plan` then `reframe_apply`, `transform_apply` for a clip filmed sideways or upside down (check each on a rendered frame), `stabilize` on a sample first.
+- Grade and frame: `apply_grade`, `node_set` to label, switch off or on, colour or cache a node that already exists (it creates none), `reframe_plan` then `reframe_apply`, `transform_apply` for a clip filmed sideways or upside down (check each on a rendered frame) and, in a call of its own, for opacity, crop, flip, anchor point, pitch, yaw and composite mode, `stabilize` on a sample first.
 - Step 0 before `queue_render`: if the server runs with `RPRESOLVE_OVERLAY_CHECK`, a stale overlay refuses the queue; rebuild the overlay with the tool that wrote it, then retry.
 - Captions and delivery: `create_captions`, `queue_render` (`destinations` queues one job each for several), then after a person renders, `deliver_captions`, `deliver_fix_loudness` and `deliver_check` (its `ear_check` row stays owed until the reviewer logs it).
 - Trim review: `trim_review`, then `trim_review_markers`.

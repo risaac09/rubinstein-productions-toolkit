@@ -321,6 +321,14 @@ class Item(Thumbnails, Fake):
     clip_color, flags, item_markers, speed, paste_adds = "", (), {}, 100.0, False
 
     def GetProperties(self): return dict(self.props)
+
+    def SetProperties(self, properties):  # README.md: all are set or none is; not seen live
+        _log(self, "SetProperties", self.uid, dict(properties))
+        if not set(properties) <= set(self.props):
+            return False
+        self.props = {**self.props, **properties}  # a new dict: a copy made earlier keeps its own
+        return True
+
     def GetClipColor(self): return self.clip_color
     def GetFlagList(self): return list(self.flags)
     def GetMarkers(self): return dict(self.item_markers)
@@ -973,6 +981,9 @@ class Resolve(Fake):
     EXPORT_LUT_33PTCUBE = 1.0
     EXPORT_LUT_65PTCUBE = 2.0
     EXPORT_LUT_PANASONICVLUT = 3.0
+    # Two of the stub's composite modes; the values are stand-ins.
+    COMPOSITE_NORMAL = 0.0
+    COMPOSITE_SCREEN = 5.0
 
     def __init__(self, project, page="edit"):
         self.pm, self.page = ProjectManager(project), page

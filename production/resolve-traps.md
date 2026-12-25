@@ -407,6 +407,24 @@ Set ZoomX, ZoomY, Pan and Tilt on the video items of one track of an ` [auto]` t
 
 Set Rotation Angle, Zoom (X and Y together), Pan and Tilt on named video items of one track of an ` [auto]` timeline from an explicit list (`items`: `index`, the raw track position as `timeline_items` gives it, and any of `rotation`, `zoom`, `pan`, `tilt`), each read back with the timeline current (T27). For a clip filmed sideways (rotation 90 or -90, zoom 1.778 to fill on 16:9) or upside down (rotation 180), which framing plans cannot fix. Pan and Tilt are the Inspector's Position X and Y in timeline pixels; a negative Tilt moves the picture down. A quarter turn with a zoom under the frame's long side over its short side is warned, since a source of the timeline's shape then shows black at the sides. An index not on the track or given twice, and an entry with nothing to set, are refused; an entry the item already carries writes nothing. After the real run a change on another timeline using the same media, or on another item of the track, is reported as a leak.
 
+**Opacity, crop, flip, anchor point, pitch, yaw and composite mode** go in a call of their own (`rpresolve.attributes.set_properties`), because they are written in another way: all of an item's values in one `TimelineItem.SetProperties`. By Blackmagic's `README.md` that call checks every key and value first and then sets all of them or none. An entry with one of these keys and `rotation`, `zoom`, `pan` or `tilt` anywhere in the same call is refused. A call with only the four older keys is planned and written as it always was.
+
+| Key | Range |
+|---|---|
+| `opacity` | 0 to 100 |
+| `crop_left`, `crop_right`, `crop_top`, `crop_bottom` | pixels, 0 to the timeline's width or height |
+| `crop_softness` | -100 to 100 |
+| `crop_retain` (Retain Image Position), `flip_x`, `flip_y` | true or false |
+| `anchor_x`, `anchor_y` | pixels, up to 4 timeline widths or heights either way |
+| `pitch`, `yaw` | -1.5 to 1.5 |
+| `composite_mode` | the stub's `COMPOSITE_*` names in lower case, such as `normal`, `screen` or `luma_mask` |
+
+The ranges are the stub's. `README.md` says a value past the range is clipped, so one is refused here. The stub says only "width" and "height", which are read as the timeline's own. `composite_mode` is turned into the number behind Resolve's constant of that name, a name the build lacks is refused, and `GetProperties` reads the number back. `asked` in the plan keeps the names.
+
+`GetProperties` before and after decides `ok`, with the call's answer beside it as `returned`: every value reads as asked and no other property changed (`also_changed`). A property that cannot be read is refused, which covers a dissolve (T29). When `CroppingEnabled`, `CompositeEnabled` or `TransformEnabled` reads false the plan warns that a value in that section may not show. Crop and anchor values are taken to follow the current timeline's pixels as Pan and Tilt do (T27), so the plan gives them as null while another timeline is current, and the real run makes the timeline current. The leak check compares every property and the grade of the track's other items and of every item on other timelines using the same media.
+
+Not run live: `SetProperties`, whether crop and anchor values follow the current timeline (T27 measured Pan and Tilt only), whether a crop's limit is the timeline's size or the source's, and whether a value switches its section on.
+
 ### `cdl_apply`
 
 Set the ASC CDL of one node (`node`, from 1, default 1) on named items of one track from an explicit list (`items`: `index`, the raw track position, and any of `slope`, `offset`, `power` as three numbers and `saturation`), with `TimelineItem.SetCDL`, each read back with `GetCDL` (new in Resolve 21.2). Values go to Resolve as text (`"1.1 1 0.9"`), as Resolve's README example writes them; the 21.2 stub types NodeIndex as a number and Saturation as a float, so this is one of the calls the live sandbox check must confirm. A value left out keeps the node's own. Refused: no node graph, a node past the graph's count, a remote grade version, nothing to set. A node whose CDL is not neutral is replaced with a warning, its old values in `current`. Every other item of the track and every item on other timelines using the same media is compared before and after (graph, version, group, each node's CDL); a change is a leak. Ported in part from samuelgursky/davinci-resolve-mcp ([THIRD_PARTY.md](../THIRD_PARTY.md)).

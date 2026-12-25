@@ -526,6 +526,20 @@ def reframe_apply(args, ctx):
 
 def transform_apply(args, ctx):
     _require_sha(args)
+    newer = any(k in attributes.PROPERTY_KEYS for e in args["items"] for k in e)
+
+    def run_properties():
+        r = attributes.set_properties(
+            ctx.session.get(), args["project"], args["timeline"], args["items"],
+            track=args["track"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        r["summary"] = _items_summary(r, "set the properties of", "set the properties of",
+                                      "transform", what="properties or grade")
+        for x in r["results"]:
+            if not x["ok"]:
+                r["summary"] += f"; #{x['index']} {x['name']} FAILED: {x['detail']}"
+        return r
 
     def run():
         r = workflows.transform_apply(ctx.session.get(), args["project"], args["timeline"],
@@ -551,7 +565,7 @@ def transform_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("transform_apply", args, run, ctx)
+        return _go("transform_apply", args, run_properties if newer else run, ctx)
 
 
 def _items_summary(r, doing, done, tool, what="grade"):
@@ -2280,7 +2294,12 @@ def register(registry):
         "or given twice, an entry with nothing to set. An entry the item already carries "
         "writes nothing. After the real run every item on other timelines using the same "
         "media, and every other item of the track, is compared and any change is reported "
-        "as a leak. Dry run first; the real run needs its plan_sha.",
+        "as a leak. A call of its own sets opacity, crop, flip, anchor point, pitch, yaw or "
+        "composite mode instead: all of an item's values in one TimelineItem.SetProperties, "
+        "which sets all or none. These cannot share a call with rotation, zoom, pan or tilt. "
+        "A value out of range is refused, since Resolve would clip it; a property that cannot "
+        "be read is refused; another property that changed fails the item. SetProperties is "
+        "not run live yet. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
@@ -2301,7 +2320,25 @@ def register(registry):
                                   "description": "Position X in timeline pixels."},
                           "tilt": {"type": "number", "minimum": -100000, "maximum": 100000,
                                    "description": "Position Y in timeline pixels; negative "
-                                                  "moves the picture down."}},
+                                                  "moves the picture down."},
+                          "opacity": {"type": "number", "minimum": 0, "maximum": 100},
+                          **{f"crop_{s}": {"type": "number", "minimum": 0, "maximum": 32768,
+                                           "description": "Pixels, up to the timeline's "
+                                           + ("width." if s in ("left", "right") else "height.")}
+                             for s in ("left", "right", "top", "bottom")},
+                          "crop_softness": {"type": "number", "minimum": -100, "maximum": 100},
+                          "crop_retain": {"type": "boolean",
+                                          "description": "Retain Image Position."},
+                          "flip_x": {"type": "boolean", "description": "Flip horizontally."},
+                          "flip_y": {"type": "boolean", "description": "Flip vertically."},
+                          **{f"anchor_{s}": {"type": "number", "minimum": -131072,
+                                             "maximum": 131072, "description":
+                                             f"Pixels, up to 4 timeline {side} either way."}
+                             for s, side in (("x", "widths"), ("y", "heights"))},
+                          "pitch": {"type": "number", "minimum": -1.5, "maximum": 1.5},
+                          "yaw": {"type": "number", "minimum": -1.5, "maximum": 1.5},
+                          "composite_mode": {"type": "string",
+                                             "enum": list(attributes.COMPOSITE_MODES)}},
                                 "required": ["index"], "additionalProperties": False}},
             **DRY_RUN},
          "required": ["project", "timeline", "items"], "additionalProperties": False},

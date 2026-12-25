@@ -453,6 +453,21 @@ def main():
             check(not err and r["target"]["name"] == was, "set_current_timeline put the previous one back")
         err, r = c.both("transform_apply", **P, timeline=dup_name, items=[{"index": 1, "zoom": 1.01}])
         check(items_ok(err, r), "transform_apply set a zoom, read back, no leak")
+        # Its other keys, all in one SetProperties on item 1 of the copy, then neutral again so
+        # the exports below see a plain picture. `returned` and `also_changed` are printed.
+        for what, values in (
+                ("other", {"opacity": 80, "crop_left": 10, "crop_right": 12.5, "crop_top": 4,
+                           "crop_bottom": 6, "crop_softness": 5, "crop_retain": True,
+                           "flip_x": True, "flip_y": True, "anchor_x": 20, "anchor_y": -30,
+                           "pitch": 0.1, "yaw": -0.1, "composite_mode": "screen"}),
+                ("neutral", {"opacity": 100, "crop_left": 0, "crop_right": 0, "crop_top": 0,
+                             "crop_bottom": 0, "crop_softness": 0, "crop_retain": False,
+                             "flip_x": False, "flip_y": False, "anchor_x": 0, "anchor_y": 0,
+                             "pitch": 0, "yaw": 0, "composite_mode": "normal"})):
+            err, r = c.both("transform_apply", **P, timeline=dup_name,
+                            items=[{"index": 1, **values}])
+            check(items_ok(err, r), f"transform_apply set {what} values of all its SetProperties "
+                  f"keys, read back, no leak ({[x['detail'] for x in (r or {}).get('results') or []]})")
         err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
         check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
         if "save_powergrade" in todo:
