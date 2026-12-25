@@ -97,7 +97,7 @@ FAILS = []
 # two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
-             "magic_mask", "output_blanking", "copy_attributes",
+             "magic_mask", "output_blanking", "copy_attributes", "clip_state",
              "item_effect_set", "export_frame",
              "export_thumbnails", "export_lut", "still_albums", "apply_effect", "settings_set",
              "link_proxies", "relink"}
@@ -682,6 +682,17 @@ def main():
                   f"list_still_albums reads the album's stills ({r.get('rows')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
+        # The render cache of item 1 of the copy (it holds the comp above by now), each word in
+        # turn, ending on the ones a new item is thought to have. `answer` in the details shows
+        # how this build spells them. An item that reads as asked already writes nothing.
+        for action, word in (("color_cache", "enabled"), ("color_cache", "disabled"),
+                             ("fusion_cache", "enabled"), ("fusion_cache", "disabled"),
+                             ("fusion_cache", "auto")):
+            err, r = c.both("clip_state", **P, timeline=dup_name, action=action, items=[1],
+                            cache=word)
+            check(items_ok(err, r) or not err and bool(r.get("unchanged")),
+                  f"clip_state {action} {word} on item 1, read back, no leak "
+                  f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         # Settings on a second copy, so the framing cases below keep the size and scaling their
         # plans were made for. The scaling goes to each of two values, so one of the two runs is
         # a change; the last run gives one good and one bad value, and must keep the good one

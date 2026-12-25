@@ -378,6 +378,25 @@ class Item(Thumbnails, Fake):
         self.own_blanking = dict(blanking)
         return True
 
+    # The render cache of an item's two outputs, answered as the stub says (a bool, a string) and
+    # not seen live.
+    color_cache, fusion_cache = False, "auto"
+
+    def GetIsColorOutputCacheEnabled(self): return self.color_cache
+    def GetIsFusionOutputCacheEnabled(self): return self.fusion_cache
+
+    def SetColorOutputCache(self, enabled):
+        _log(self, "SetColorOutputCache", self.uid, enabled)
+        self.color_cache = enabled
+        return True
+
+    def SetFusionOutputCache(self, value):
+        _log(self, "SetFusionOutputCache", self.uid, value)
+        if value not in ("auto", "enabled", "disabled"):
+            return False
+        self.fusion_cache = value
+        return True
+
     mask_drawn = False  # a person has drawn a Magic Mask stroke on it
 
     def CreateMagicMask(self, mode):  # False at once where nobody has drawn (T21, seen live)

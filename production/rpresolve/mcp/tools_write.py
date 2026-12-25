@@ -807,6 +807,25 @@ def copy_attributes(args, ctx):
         return _go("copy_attributes", args, run, ctx)
 
 
+def clip_state(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = attributes.clip_state(
+            ctx.session.get(), args["project"], args["timeline"], args["action"], args["items"],
+            cache=args.get("cache"), track=args["track"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        output = {"color_cache": "colour", "fusion_cache": "Fusion"}[args["action"]]
+        what = f"set the render cache of the {output} output to {r['wanted']} on"
+        r["summary"] = _items_summary(r, what, f"did {what}", "clip state", what="state")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("clip_state", args, run, ctx)
+
+
 def node_set(args, ctx):
     _require_sha(args)
 
@@ -2669,6 +2688,30 @@ def register(registry):
          "additionalProperties": False},
         copy_attributes, title="Paste attributes onto other items",
         annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "clip_state",
+        "One change per call to named items of one video track, each read back (that read "
+        "decides ok): color_cache (Resolve's render cache of the item's colour output, `cache` "
+        "enabled or disabled, SetColorOutputCache) or fusion_cache (that of its Fusion output, "
+        "auto as well, SetFusionOutputCache). This only sets the choice; Resolve renders the "
+        "cache itself. The stub names the three Fusion words without saying how they are "
+        "spelled, so the detail gives what was `sent`, Resolve's own `answer` and what the call "
+        "`returned`. " + WARN + "Refused: a word the action does not take, a state that reads as "
+        "none of the words. An item already in that state writes nothing. " + LEAK + "The cache "
+        "states are compared too. The real run makes the timeline current and puts the UI back. "
+        "Not run live yet. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(attributes.STATE_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "cache": {"type": "string", "enum": list(attributes.CACHE_WORDS),
+                      "description": "For color_cache (not auto) and fusion_cache."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        clip_state, title="Render cache of items", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "node_set",
         "One change per call to one existing colour node of named items of one video track "

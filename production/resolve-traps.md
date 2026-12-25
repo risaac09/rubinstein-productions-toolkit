@@ -586,6 +586,21 @@ A second run writes again, since most reads are partial; only a call for nothing
 
 Not run live: `CopyAttributes` itself, which attributes it takes on which items, whether effects are replaced or added, whether a pasted grade brings its colour group along, whether a pasted speed changes an item's length, and whether `GetProperties` needs the timeline current. The live harness pastes framing, a grade and an effect (twice) onto an item of its own copy.
 
+### `clip_state`
+
+A state of named items (`items`, raw positions on video track `track`, default 1), one `action` per call:
+
+- `color_cache`: Resolve's render cache of the item's colour output, `cache` `enabled` or `disabled` (`TimelineItem.SetColorOutputCache`). By the stub this is the clip menu's Render Cache Color Output.
+- `fusion_cache`: that of its Fusion output, `cache` `auto`, `enabled` or `disabled` (`SetFusionOutputCache`), the menu's Render Cache Fusion Output.
+
+The tool sets the choice. Resolve renders the cache by itself, and nothing here waits for it or says that it exists.
+
+The stub gives the colour call a bool and its getter a bool. It gives the Fusion call a string and says auto, enabled or disabled without saying how the string is spelled; its getter answers a string, and `README.txt` calls both answers a `cache_value`. So the words are sent in lower case as the stub writes them, and an answer is read in any case, as `on` or `off`, as true or false, or as the cache constants -1, 0 and 1. The detail keeps the three apart: `sent`, `answer` (what Resolve answered) and `read_back` (the word it was read as). An answer that fits none of the words is not read and refuses the item. The read-back decides `ok`; the setter's own answer is `returned`. When a build spells the word another way, the write fails with the old state in `read_back`.
+
+An item already in the asked state writes nothing. The timeline is made current for the write, since some item calls need that (T69), and an item that reads differently there is not written (`not_written`). A timeline not ending ` [auto]` gets a WARNING in the dry run and is snapshotted before the real run. The other cache state of the same item must read as before, else the item fails (`also_changed`), and the grade and cache states of the track's other items and of every item on other timelines using the same media are compared, a change being a leak. The UI is put back and the run is journalled. It is in the full profile only.
+
+Not run live: all four calls. That includes the spelling, whether a cache can be set on an item with no Fusion composition, whether the timeline must be current, and what happens to cache files already rendered. The live harness sets each word on an item of its own copy and prints the answers.
+
 ### `item_effect_set`
 
 One `action` per call on named items (`items`, raw track positions) of one video track, with the Resolve 21.2 calls `TimelineItem.AddEffect` and the `Effect` class, each change read back through a fresh `TimelineItem.GetEffects`. `add` takes `category` (`fusion`, `ofx` or `audio`) and `effect_id`, and is refused when `Resolve.GetEffectsList('video')` does not list that id in that category (`item_effects` with `catalog` true shows the list); an item that already carries the id is unchanged. `enable` and `disable` name the effect by `effect_id` (every effect with that id on the item, in `category` if given, else in all three) or by `category` and 1-based `index`, and set it with `Effect.SetIsEnabled`. `move` names one effect the same way and puts it at `to_index` within its category with `Effect.SetIndex`. Refused: an effect the item does not carry, a `move` whose `effect_id` matches more than one effect, a `to_index` past the category's count, an index not on the track or given twice, and effects that cannot be read (`GetEffects` answers no list, or an effect reads no id or no index number; with `effect_id` and no `category` all three categories are read). An item already in the asked state writes nothing.

@@ -1,7 +1,7 @@
 """
 attributes: what a timeline item carries beside its grade, behind the MCP tools
-output_blanking and copy_attributes, and transform_apply's opacity, crop, flip, anchor point,
-pitch, yaw and composite mode.
+output_blanking, copy_attributes and clip_state, and transform_apply's opacity, crop, flip,
+anchor point, pitch, yaw and composite mode.
 
 output_blanking sets the black bars of a timeline or of single items, with Timeline and
 TimelineItem.SetOutputBlanking and GetOutputBlanking and the item's
@@ -26,6 +26,12 @@ of an item's values in one call: by README.md every key and value is checked bef
 applied, so all of them are set or none is. It also says a value past its range is clipped, so
 a value out of the stub's range is refused here. rotation, zoom, pan and tilt stay with
 workflows.transform_apply and its one SetProperty call per value. SetProperties is not run live.
+
+clip_state sets an item's render cache for its colour output (SetColorOutputCache, a bool by the
+stub) and its Fusion output (SetFusionOutputCache, a string by the stub, which names auto,
+enabled and disabled and not how they are spelled). These calls are not run live. The words are
+sent as the stub writes them, and an answer is read by STATE_WORDS; one it does not hold counts
+as not read, and is shown.
 
 The writes keep gradewrite's plan, snapshot, UI restore and leak check, with the blanking or
 the attributes compared as well as the grade.
@@ -92,6 +98,21 @@ COMPOSITE_MODES = (
     "saturate", "colorize", "luma_mask", "divide", "linear_dodge", "linear_burn",
     "linear_light", "vivid_light", "pin_light", "hard_mix", "lighter_color", "darker_color",
     "foreground", "alpha", "inverted_alpha", "lum", "inverted_lum")
+
+# clip_state: state -> (the TimelineItem getter, the setter, {the word asked: what is sent})
+STATES = {
+    "color_cache": ("GetIsColorOutputCacheEnabled", "SetColorOutputCache",
+                    {"enabled": True, "disabled": False}),
+    "fusion_cache": ("GetIsFusionOutputCacheEnabled", "SetFusionOutputCache",
+                     {w: w for w in ("auto", "enabled", "disabled")})}
+CACHE_WORDS = ("auto", "enabled", "disabled")
+# clip_state's actions -> (the state each writes, the word it writes, None for `cache`'s)
+STATE_ACTIONS = {"color_cache": ("color_cache", None), "fusion_cache": ("fusion_cache", None)}
+# What a getter may answer, in any case and with a number as text: the stub gives a bool or a
+# string and README.txt a cache_value, whose constants are -1, 0 and 1 (grade.CACHE_MODES).
+STATE_WORDS = {"auto": "auto", "-1": "auto",
+               "enabled": "enabled", "on": "enabled", "true": "enabled", "1": "enabled",
+               "disabled": "disabled", "off": "disabled", "false": "disabled", "0": "disabled"}
 
 
 def read_blanking(obj):
@@ -609,3 +630,79 @@ def set_properties(resolve, project_name, timeline, items, track=1, dry_run=Fals
     return gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
                              check_cancel, policy, one, current=True,
                              sig=lambda it: (gradewrite._sig(it), _properties(it)))
+
+
+def read_state(item, state):
+    """(word, answer): the answer of the state's getter as it came, and 'auto', 'enabled' or
+    'disabled' for it, None when it is not one STATE_WORDS holds (the call is missing or failed
+    too): not read."""
+    got = api._safe_call(item, STATES[state][0])
+    text = f"{got:g}" if isinstance(got, (int, float)) and not isinstance(got, bool) else str(got)
+    return STATE_WORDS.get(text.strip().lower()), got
+
+
+def _states(item):
+    return {s: read_state(item, s)[0] for s in STATES}
+
+
+def clip_state(resolve, project_name, timeline, action, items, cache=None, track=1,
+               dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """One of, on named items of one video track: color_cache (the render cache of the item's
+    colour output becomes `cache`, enabled or disabled) or fusion_cache (that of its Fusion
+    output, auto as well). Each write is made with the timeline current and read back with the
+    getter: that read decides ok, with every other state of the item reading as before. The
+    detail has the word read, Resolve's own `answer`, what was `sent` and what the setter
+    `returned`. Refused: a word the action does not take, a state that reads as none of the
+    words. An item already in the asked state writes nothing."""
+    if action not in STATE_ACTIONS:
+        raise Refused(f"action must be one of {', '.join(STATE_ACTIONS)}")
+    state, want = STATE_ACTIONS[action]
+    getter, setter, sends = STATES[state]
+    if want is None and cache not in sends:
+        raise Refused(f"{action} takes cache: {', '.join(sends)}")
+    want = want or cache
+    pm, project, pin, tl, all_items = gradewrite._open(
+        resolve, project_name, project_id, timeline, track, list(items), action)
+    policy = snapshot.not_auto(tl.GetName(), "the clip state")
+    targets, unchanged = [], []
+    for n in sorted(items):
+        it = all_items[n - 1]
+        now, answer = read_state(it, state)
+        if now is None:
+            raise Refused(f"item {n}: its state cannot be read ({getter} answered {answer!r}), "
+                          "so no change to it can be planned or read back")
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "current": now}
+        if now == want:
+            unchanged.append({**row, "why": f"it already reads {want}"})
+        else:
+            targets.append(row)
+    sha = plan_sha("clip_state", pin.unique_id, tl.GetUniqueId(), track, action, want,
+                   [(t["index"], t["name"], t["current"]) for t in targets])
+    out = gradewrite._out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+    out.update(action=action, wanted=want)
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        before = _states(it)
+        if before[state] != t["current"]:
+            return False, {"read_back": before[state], "returned": None, "not_written":
+                           f"with '{tl.GetName()}' current the item reads {before[state]}, and "
+                           f"the plan read {t['current']}, so nothing was changed; make the "
+                           "timeline current and run the dry run again"}
+        try:
+            said = getattr(it, setter)(sends[want])
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        back, answer = read_state(it, state)
+        after = _states(it)
+        changed = {s: after[s] for s in STATES if s != state and after[s] != before[s]}
+        return back == want and not changed, {
+            "read_back": back, "answer": answer, "sent": sends[want], "returned": said,
+            "also_changed": changed}
+
+    return gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
+                             check_cancel, policy, one, current=True,
+                             sig=lambda it: (gradewrite._sig(it), _states(it)))

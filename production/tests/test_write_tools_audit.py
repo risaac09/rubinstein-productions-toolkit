@@ -153,6 +153,7 @@ class TestDestructiveHint(unittest.TestCase):
                    "magic_mask",
                    "output_blanking",
                    "copy_attributes",
+                   "clip_state",
                    "settings_set",
                    "clip_transcription",
                    "smart_reframe", "normalize_audio"}
