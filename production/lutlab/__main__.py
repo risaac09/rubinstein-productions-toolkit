@@ -39,6 +39,9 @@
         per-shot exposure and white balance for video (a clip or a folder of frames): the cheek's L* and a neutral's
         a*, b* onto the target, skin hue left alone; balance.json (rows and a set table), balance.md, and per shot
         NAME.cc (ASC CDL in the camera's code values) and NAME.cube
+  curve SHOT [SHOT ...] --in SPACE [--work di] [--frames 5] [--cap 1.6] [--mode rgb|luma] [--size 33|65] [--out DIR] [--name NAME]
+        one guarded S-curve per shot in the working space, pivot at the shot's median: curve.json, curve.md and,
+        for each shot that takes a curve, NAME.curve.cube and five control points for a hand-drawn curve
   shot-match --ref REF --src SRC [--space srgb] [--min-corr 0.8] [--size 65|33] [--out DIR] [--name NAME] [--overwrite]
   transfer --ref REF --src SRC [--space srgb] [--stages reinhard,mkl,ot] [--size 65|33] [--out DIR] [--name NAME] [--overwrite]
         match SRC to REF, two frames of the same content: NAME.cc (ASC CDL), NAME.cube (CDL + 17-point residual),
@@ -56,7 +59,7 @@ import sys
 from pathlib import Path
 
 # pipeline pulls in scipy and Pillow: imported where used, so cst, lutstats and pack run on numpy alone
-from . import balance, cst, guard, lutstats, pack, spaces
+from . import balance, cst, curve, guard, lutstats, pack, spaces
 
 LOOKS_DIR = Path(__file__).resolve().parent.parent / "lutlab-looks"
 
@@ -178,6 +181,7 @@ def main(argv=None):
     lutstats.add_arguments(sub.add_parser("lutstats", help="Delta E 2000 of a LUT or a round trip"))
     pack.add_arguments(sub.add_parser("pack", help="zip of LUTs for Resolve, iPad too"))
     balance.add_arguments(sub.add_parser("balance", help="per-shot exposure and white balance, a CDL out"))
+    curve.add_arguments(sub.add_parser("curve", help="one guarded S-curve per shot: control points and a cube"))
     a = ap.parse_args(argv)
     name = a.name if a.cmd in ("port", "decompose", "shot-match", "transfer") else None   # these name files out/NAME...
     if name and any(c in name for c in "\r\n\0"):   # a line break would write a second header line into the .cube
@@ -187,8 +191,8 @@ def main(argv=None):
 
     if a.cmd == "balance":
         return balance.run(a, ap)
-    if a.cmd in ("cst", "lutstats", "pack"):
-        return {"cst": cst, "lutstats": lutstats, "pack": pack}[a.cmd].run(a)
+    if a.cmd in ("cst", "curve", "lutstats", "pack"):
+        return {"cst": cst, "curve": curve, "lutstats": lutstats, "pack": pack}[a.cmd].run(a)
     if a.cmd in ("decompose", "build", "looks"):
         from . import pipeline
     if a.cmd == "decompose":

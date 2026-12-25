@@ -114,6 +114,8 @@ Colour space transform LUTs, LUT error statistics and the LUT pack for Resolve o
 
 Per-shot exposure and white balance for video, onto a neutral reference or a skin target, with a CDL out and a set-consistency table: see [lutlab-balance.md](../lutlab-balance.md).
 
+One guarded contrast S-curve per shot, as a cube and as control points for a hand-drawn curve: see [lutlab-curve.md](../lutlab-curve.md).
+
 Delta arithmetic (`model.apply_delta`):
 - **Added:** tone `black`/`white`/`mid`/`toe_start`/`shoulder_start`; `hue_lum`; `hue_shift`; `split_tone` (as OKLab vectors); `white_balance`.
 - **Multiplied:** tone `contrast` and strengths; `sat_gain`; `sat_rolloff`.
