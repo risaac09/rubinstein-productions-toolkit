@@ -148,6 +148,22 @@ class TestPlan(Base):
         self.assertEqual(p["spans"][2]["transition"], {"type": "Cross Dissolve", "frames": 2})
         self.assertNotIn("transition", p["spans"][1])
 
+    def test_every_ui_step_and_api_step_is_listed_as_not_built_and_moves_the_plan_sha(self):
+        plain = self.go()["plan_sha"]
+        self.manifest["method"]["ui_steps"] = [
+            {"target": "span 1: face", "page": "Color", "panel": "Windows palette",
+             "control": "window", "value": "face", "why": "a stop under"}]
+        with_ui = self.go()
+        self.manifest["method"]["api_steps"] = [
+            {"target": "span 2: sky", "span": 2, "tool": "apply_grade",
+             "args": {"lut": {"path": "/g/sky.cube", "node": 1}}, "why": "the baked curve"}]
+        with_api = self.go()
+        self.assertEqual(with_api["plan"]["not_built"], [
+            "span 1: face: window face, screen step on Color",
+            'span 2: sky: apply_grade {"lut": {"node": 1, "path": "/g/sky.cube"}}, '
+            "applied by API after the build"])
+        self.assertEqual(len({plain, with_ui["plan_sha"], with_api["plan_sha"]}), 3)
+
     def test_a_lead_and_a_tail_are_named_and_a_plain_manifest_names_none(self):
         self.assertEqual(a.plan(self.manifest)["not_built"], [])
         self.manifest["clips"][0]["spans"][2].update(audio_lead=0.5, audio_tail=0.2, layer={"path": "x"})

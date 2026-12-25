@@ -20,8 +20,9 @@ the length of the picture plus the end black, a one second fade out baked into a
 48 kHz WAV) and the bed goes on A1 from the first frame. SetFades is not used: it reads back
 and does not render (resolve-traps.md T18). A dissolve is added with
 TimelineItem.AddTransition (Cross Dissolve, centred on the cut) and read back; any other
-transition is listed under not_built (the manifest's `effects` and `ui_steps` are other
-tools' work).
+transition is listed under not_built. The manifest's `effects`, `method.ui_steps` and
+`method.api_steps` are other tools' work, so every ui_step and api_step is listed under
+not_built too: the dry run, the summary and the write journal then name what is still to do.
 Everything placed is read back.
 
 Windows over the outgoing shot (fusion-macros.md, "Transitions"). A scale-window or
@@ -161,6 +162,11 @@ def plan(manifest, exclude=None, fps=None):
     not_built += [f"the {e['effect']} into item {e['span_index'] + 1}: not built by this tool "
                   "(the draft farm draws it)" for e in manifest.get("effects") or []
                   if e.get("effect") in transitions.IDS]
+    method = manifest.get("method") or {}
+    not_built += [f"{s.get('target')}: {s.get('control')} {s.get('value')}, screen step on "
+                  f"{s.get('page')}" for s in method.get("ui_steps") or []]
+    not_built += [f"{s.get('target')}: {s.get('tool')} {json.dumps(s.get('args'), sort_keys=True)}"
+                  ", applied by API after the build" for s in method.get("api_steps") or []]
     not_built += cutlist.unbuilt_lines(manifest, "assemble_timeline", ("squeeze",),
                                        ("audio_lead", "audio_tail", "layer", "cutout"))
     total = sum(r["frames"] for r in spans)

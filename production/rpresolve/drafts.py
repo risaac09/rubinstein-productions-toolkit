@@ -680,9 +680,14 @@ def plan_jobs(plan, work, hw, camera=None, lut_root=LUT_ROOT, proxy_dir=None, ce
                              "-pix_fmt", "yuv420p"] + enc + [out],
                      "out": out, "seconds": n / fps, "frames": n, "cwd": work, "audio": None})
         frames += n
-    for step in (man.get("method") or {}).get("ui_steps") or []:
+    steps = (man.get("method") or {}).get("ui_steps") or []
+    for step in steps:
         if step["control"] in ("Zoom keyframes", "Duration"):  # retimes are manifest effects now, and drawn
             notes.append(f"{step['target']}: {step['control']} {step['value']} not drawn")
+    sec = [f"{s['target']} ({s['control']})" for s in steps if s["control"] in methods.SECONDARY_KINDS] \
+        + [f"{s['target']} ({s['tool']})" for s in (man.get("method") or {}).get("api_steps") or []]
+    if sec:
+        notes.append("secondaries not drawn: " + "; ".join(sec))
     info = {"size": [w, h], "fps": fps, "frames": frames, "lut": lut_src, "notes": notes,
             "effects": ledger(man), "transitions": planned, "cutaways": cut_rows,
             "cut_jobs": cut_jobs}

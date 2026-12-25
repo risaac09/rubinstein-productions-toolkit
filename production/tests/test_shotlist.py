@@ -162,6 +162,55 @@ class TestCompile(unittest.TestCase):
         self.assertEqual(sum(1 for e in man["effects"] if e["span_index"] == 2
                              and e["effect"] == "reframe-pan"), 1)
 
+    WINDOW = {"kind": "window", "target": "face", "why": "the face sits a stop under"}
+    LUT = {"kind": "lut", "target": "sky", "why": "the baked curve", "ref": "/g/sky.cube"}
+
+    def test_bad_secondaries_are_named_per_shot(self):
+        for sec, msg in (([], "secondaries must be a non-empty list"),
+                         ([{**self.WINDOW, "kind": "vignette"}], "secondaries 1: kind must be one of"),
+                         ([{**self.WINDOW, "ref": "x"}], "secondaries 1: unknown field 'ref'"),
+                         ([self.WINDOW, {"kind": "ofx", "target": "sky", "why": "glow"}],
+                          "secondaries 2: missing field 'ref'")):
+            sl = copy.deepcopy(LIST)
+            sl["shots"][2]["secondaries"] = sec
+            got = shotlist.validate(sl)
+            self.assertEqual(len(got), 1, sec)
+            self.assertTrue(got[0].startswith("shot 3 (c): " + msg), got)
+
+    def test_secondaries_compile_to_steps_on_their_span(self):
+        sl = copy.deepcopy(LIST)
+        sl["shots"][2]["secondaries"] = [self.WINDOW, self.LUT]
+        sl["shots"][4]["secondaries"] = [{"kind": "tracker", "target": "wall", "why": "it holds the eye"}]
+        self.assertEqual(shotlist.validate(sl), [])
+        method = compiled(sl)[0]["method"]
+        self.assertEqual(method["ui_steps"], [
+            {"target": "span 2: face", "page": "Color", "panel": "Windows palette",
+             "control": "window", "value": "face", "why": self.WINDOW["why"]},
+            {"target": "span 4: wall", "page": "Color", "panel": "Tracker palette",
+             "control": "tracker", "value": "wall", "why": "it holds the eye"}])
+        self.assertEqual(method["api_steps"], [
+            {"target": "span 2: sky", "span": 2, "tool": "apply_grade",
+             "args": {"lut": {"path": "/g/sky.cube", "node": 1}}, "why": self.LUT["why"]}])
+
+    def test_a_tracker_on_a_text_shot_goes_to_fusion(self):
+        sl = copy.deepcopy(LIST)
+        sl["shots"][3]["effects"] = [{"effect": "text-word", "params": {"text": "north"}}]
+        sl["shots"][3]["secondaries"] = [{"kind": "tracker", "target": "wall", "why": "the word sticks"}]
+        self.assertEqual(shotlist.validate(sl), [])
+        (step,) = compiled(sl)[0]["method"]["ui_steps"]
+        self.assertEqual((step["target"], step["page"], step["panel"]),
+                         ("span 3: wall", "Fusion", "comp rp-fx > Tracker"))
+
+    def test_a_braw_source_gets_its_decode_step_before_the_secondaries(self):
+        sl = copy.deepcopy(LIST)
+        sl["shots"][1]["source"] = sl["shots"][3]["source"] = "/v/trip/night.BRAW"
+        sl["shots"][0]["secondaries"] = [self.WINDOW]
+        steps = compiled(sl)[0]["method"]["ui_steps"]
+        self.assertEqual([(x["target"], x["control"], x["value"]) for x in steps],
+                         [("every item from source s2 (night.BRAW)", "Decode Using", "Clip"),
+                          ("span 0: face", "window", "face")])
+        self.assertNotIn("api_steps", compiled(sl)[0]["method"])
+
     def test_transition_refusals(self):
         for shot_no, tr, msg in [(0, {"id": "luma-fade"}, "first shot has no shot before it"),
                                  (1, {"id": "wipe"}, "transition id 'wipe' is not one of"),
@@ -249,6 +298,20 @@ class TestFarmDraws(unittest.TestCase):
         vf = jobs[2]["cmd"][jobs[2]["cmd"].index("-vf") + 1]
         self.assertIn("setpts=PTS/0.4", vf)
         self.assertIn("clip((0.43+(0.31-0.43)", vf)
+        self.assertFalse([n for n in info["notes"] if n.startswith("secondaries")])
+
+    def test_the_notes_say_in_one_line_which_secondaries_the_draft_does_not_show(self):
+        sl = copy.deepcopy(LIST)
+        sl["shots"][0]["secondaries"] = [{"kind": "window", "target": "face", "why": "a stop under"}]
+        sl["shots"][2]["secondaries"] = [{"kind": "lut", "target": "sky", "why": "the baked curve",
+                                          "ref": "/g/sky.cube"}]
+        man, method = compiled(sl)
+        with tempfile.TemporaryDirectory() as d:
+            for name, doc in (("manifest.json", man), ("method.json", method)):
+                Path(d, name).write_text(json.dumps(doc))
+            _, info = drafts.plan_jobs(drafts.load_plan(d), d, False)
+        self.assertEqual([n for n in info["notes"] if "secondaries" in n],
+                         ["secondaries not drawn: span 0: face (window); span 2: sky (apply_grade)"])
 
 
 class TestCrops(unittest.TestCase):
