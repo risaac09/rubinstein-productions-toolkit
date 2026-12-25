@@ -31,9 +31,10 @@ one with an effect.
 A shot may carry `secondaries`, what it needs beyond a global grade, in the format
 methods.secondary_problems checks: a list of `{kind, target, why}` done on screen
 (`window`, `qualifier`, `magic-mask`, `tracker`, `resolvefx`), or with a `ref` and applied by
-API (`ofx`: an effect id; `drx`: the absolute path of a grade still; `lut`: a .cube, with an
-optional `node`). compile_list writes the first kind into `method.ui_steps` and the second
-into `method.api_steps`, and a Blackmagic RAW source adds its 'Decode Using: Clip' step.
+API (`ofx`: an effect id; `drx`: the absolute path of a grade still, with an optional `mode`;
+`lut`: a .cube, with an optional `node`). compile_list writes the first kind into
+`method.ui_steps` and the second into `method.api_steps`, and a Blackmagic RAW source adds
+its 'Decode Using: Clip' step.
 
 A cut plan gives each shot its timeline frames: `cut_frames` (one more than the shots, as
 `notes snap` writes it) or one `period` in seconds for every shot. A span runs from `in`
