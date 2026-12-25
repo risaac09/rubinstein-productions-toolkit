@@ -18,7 +18,7 @@ python3 -m rpresolve.interchange MANIFEST --format edl|fcpxml|otio --out FILE
 - `--media-root` writes the media URL as `DIR/<file name>`, for media that sits elsewhere on the machine that imports the file (an iPad's Files folder, a drive mounted under another name). The source is still read at its manifest path.
 - `--title` names the timeline. The default is the clip's name.
 
-`--out` is refused inside any git working tree, because the file names client media. It is also refused when it names the manifest or the source (a hard link to either included), so a slip of the path cannot overwrite a camera original. The file is written to a temporary file beside `--out` that then replaces it, so a hard link to `--out` keeps its old content. The command prints one summary line, with any warning on stderr, and exits 2 on a refusal.
+`--out` is refused inside any git working tree, because the file names client media. It is also refused when it names the manifest or a file that any value in the manifest names (a hard link to one included), so a slip of the path cannot overwrite a camera original. The file is written to a temporary file beside `--out` that then replaces it, so a hard link to `--out` keeps its old content. The command prints one summary line, with any warning on stderr, and exits 2 on a refusal.
 
 From Python, `interchange.build(manifest, fmt, ...)` returns the text and a report dict (rate, drop-frame, source timecode, spans, frames, split edits, warnings). `add_arguments(parser)` and `run(args)` are there for a parent CLI.
 
