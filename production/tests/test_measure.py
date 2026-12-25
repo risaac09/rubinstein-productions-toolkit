@@ -491,5 +491,104 @@ class TestLumaPassSources(unittest.TestCase):
         self.assertEqual(measure.luma_shares(low, bits=10)["hard_low_pct"], 2.0)
 
 
+@needs_numpy
+class TestPictureMeasures(unittest.TestCase):
+    """gamut_shares, flat_noise and flicker_level, the numbers under the qc
+    picture rows, on synthetic arrays."""
+
+    @staticmethod
+    def yuv(rgb, bits=8):
+        """Limited-range BT.709 codes, shape (3, h, w), of R'G'B' (h, w, 3)."""
+        kr, _, kb = color.REC709_LUMA
+        y = rgb @ color.REC709_LUMA
+        planes = [16 + 219 * y, 128 + 224 * (rgb[..., 2] - y) / (2 * (1 - kb)),
+                  128 + 224 * (rgb[..., 0] - y) / (2 * (1 - kr))]
+        return np.rint(np.stack(planes) * (1 << (bits - 8))).astype(np.uint8 if bits == 8 else np.uint16)
+
+    @staticmethod
+    def noisy(base, sigma, seed=3):
+        rng = np.random.default_rng(seed)
+        return np.clip(np.rint(base + rng.standard_normal(base.shape) * sigma), 0, 255).astype(np.uint8)
+
+    def test_gamut_grey_is_inside_and_has_no_chroma(self):
+        d = measure.gamut_shares(np.full((3, 32, 32), 128, np.uint8))
+        self.assertEqual((d["out_pct"], d["chroma_illegal_pct"]), (0.0, 0.0))
+        self.assertLess(d["chroma_p90"], 0.01)
+
+    def test_gamut_full_colour_patches_are_inside_at_8_and_10_bits(self):
+        corners = np.array([[r, g, b] for r in (0, 1) for g in (0, 1) for b in (0, 1)], float)
+        bars = np.repeat(np.repeat(corners[None], 32, 0), 8, 1)  # the eight corners of the R'G'B' cube
+        d8, d10 = (measure.gamut_shares(self.yuv(bars, bits), bits=bits) for bits in (8, 10))
+        for d in (d8, d10):
+            self.assertEqual((d["out_pct"], d["chroma_illegal_pct"]), (0.0, 0.0))
+            self.assertGreater(d["chroma_p90"], 100)
+        self.assertAlmostEqual(d8["chroma_p50"], d10["chroma_p50"], delta=0.5)
+
+    def test_gamut_counts_legal_codes_that_no_rgb_makes(self):
+        hot = np.full((3, 32, 32), 128, np.uint8)
+        hot[2, :, :16] = 240  # legal Y and legal Cr, and R' near 1.3
+        d = measure.gamut_shares(hot)
+        self.assertEqual((d["out_pct"], d["chroma_illegal_pct"]), (50.0, 0.0))
+        self.assertEqual(measure.gamut_shares(hot, bars=(0, 0, 16, 0))["out_pct"], 0.0)  # a masked bar is not counted
+
+    def test_gamut_tolerance_is_the_callers(self):
+        over = self.yuv(np.full((8, 8, 3), [1.04, 0.5, 0.5]))
+        self.assertEqual(measure.gamut_shares(over, tol=0.05)["out_pct"], 0.0)
+        self.assertEqual(measure.gamut_shares(over, tol=0.02)["out_pct"], 100.0)
+
+    def test_chroma_limit_is_16_to_240_with_ten_bit_bands(self):
+        c = np.full((3, 10, 10), 128, np.uint8)
+        c[1, 0, :3], c[2, 1, :2] = 241, 15
+        self.assertEqual(measure.gamut_shares(c)["chroma_illegal_pct"], 5.0)
+        deep = np.full((3, 10, 10), 512, np.uint16)
+        deep[1, 0, :3], deep[1, 1, :2] = 963, 964  # 963 floors to 240 (legal), 964 is 241
+        self.assertEqual(measure.gamut_shares(deep, bits=10)["chroma_illegal_pct"], 2.0)
+
+    def test_noise_reads_the_sigma_on_a_flat_tone_and_on_a_shallow_ramp(self):
+        flat = np.full((240, 320), 120.0)
+        ramp = np.tile(np.linspace(60, 92, 320), (240, 1))  # a tenth of a code a pixel
+        for base in (flat, ramp):
+            self.assertAlmostEqual(measure.flat_noise(self.noisy(base, 3)), 3.0, delta=0.3)
+        self.assertAlmostEqual(measure.flat_noise(self.noisy(flat, 12)), 12.0, delta=1.0)  # heavy noise is still a wall
+        self.assertAlmostEqual(measure.flat_noise(self.noisy(flat, 3).astype(np.uint16) * 4, bits=10), 3.0, delta=0.3)
+
+    def test_noise_of_a_clean_ramp_is_about_zero(self):
+        ramp = np.tile(np.linspace(60, 92, 320), (240, 1))
+        self.assertLess(measure.flat_noise(self.noisy(ramp, 0)), 0.5)
+
+    def test_noise_is_none_without_a_flat_area(self):
+        rng = np.random.default_rng(5)
+        edges = np.repeat(np.repeat(rng.integers(16, 236, (60, 80)), 4, 0), 4, 1).astype(np.uint8)
+        self.assertIsNone(measure.flat_noise(edges))
+        self.assertIsNone(measure.flat_noise(np.full((240, 320), 16, np.uint8)))  # at the floor: noise is clipped away
+        self.assertIsNone(measure.flat_noise(np.full((20, 20), 120, np.uint8)))   # too small to judge
+
+    def test_noise_does_not_take_clean_fine_detail_over_shading_for_a_flat_area(self):
+        # a clean weave: a one-pixel checker 5 codes either way on a slope of 1.75 codes a pixel. Every
+        # tile's quadrant means lie 7 codes apart; a gate as wide as the tile's residual read it as 8.9 of noise
+        yy, xx = np.mgrid[:240, :320]
+        weave = np.rint(90 + 1.75 * np.abs(xx % 64 - 32) + 5 * (1 - 2 * ((xx + yy) % 2))).astype(np.uint8)
+        self.assertIsNone(measure.flat_noise(weave))
+
+    def test_noise_reads_the_flat_half_of_a_textured_frame(self):
+        rng = np.random.default_rng(5)
+        frame = self.noisy(np.full((240, 320), 120.0), 3)
+        frame[:, 160:] = np.repeat(np.repeat(rng.integers(16, 236, (60, 40)), 4, 0), 4, 1)
+        self.assertAlmostEqual(measure.flat_noise(frame), 3.0, delta=0.3)
+
+    def test_flicker_is_zero_for_a_constant_a_ramp_and_one_cut(self):
+        for series in ([100] * 50, list(range(50)), [50] * 30 + [150] * 30):
+            self.assertEqual(measure.flicker_level(series, 25), (0.0, 0.0), series[:3])
+
+    def test_flicker_reads_an_alternating_series_and_says_where(self):
+        beat = [100 + 2 * (-1) ** i for i in range(25)]
+        self.assertEqual(measure.flicker_level(beat * 2, 25), (4.0, 0.0))
+        self.assertEqual(measure.flicker_level([100] * 50 + beat + [100] * 50, 25), (4.0, 2.0))
+
+    def test_flicker_ignores_a_cut_in_a_short_tail_and_needs_three_frames(self):
+        self.assertEqual(measure.flicker_level([100] * 51 + [200] * 3, 25), (0.0, 0.0))
+        self.assertIsNone(measure.flicker_level([100, 104], 25))
+
+
 if __name__ == "__main__":
     unittest.main()

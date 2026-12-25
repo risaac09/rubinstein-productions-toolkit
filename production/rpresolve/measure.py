@@ -244,13 +244,18 @@ def luma_bits(pix_fmt):
     return int(m.group(1)) if m and 8 < int(m.group(1)) <= 16 else 8
 
 
-def _luma_cmd(path, vf, seek=None, frames=None, bits=8):
+def _luma_cmd(path, vf, seek=None, frames=None, bits=8, planes=1):
     """ffmpeg reading the Y plane as gray at `bits` (little-endian 16-bit words
     above 8), the code values of the file, never rescaled.
-    The decoder applies Frame Cropping and rotation, as probe() reports."""
+    The decoder applies Frame Cropping and rotation, as probe() reports.
+    planes=3 reads Y, Cb and Cr at 4:4:4 instead, chroma repeated to the luma
+    grid (nearest neighbour: an interpolating upsample overshoots at a colour
+    edge and would invent out-of-range chroma)."""
+    tail = "extractplanes=y,format=" + ("gray" if bits == 8 else f"gray{bits}le") if planes == 1 \
+        else "scale=flags=neighbor,format=yuv444p" + ("" if bits == 8 else f"{bits}le")
     return [FFMPEG, "-v", "error", "-nostdin", *(["-ss", f"{seek:.3f}"] if seek else []),
             "-i", "file:" + path, *(["-frames:v", str(frames)] if frames else []),
-            "-vf", vf + ("," if vf else "") + "extractplanes=y,format=" + ("gray" if bits == 8 else f"gray{bits}le"), "-f", "rawvideo", "-"]
+            "-vf", vf + ("," if vf else "") + tail, "-f", "rawvideo", "-"]
 
 
 def read_luma(path, t, width, height, bits=8):
@@ -266,13 +271,14 @@ def read_luma(path, t, width, height, bits=8):
                          dtype=np.uint8 if item == 1 else "<u2").reshape(height, width)
 
 
-def luma_stream(path, width, height, fps, bits=8):
+def luma_stream(path, width, height, fps, bits=8, planes=1):
     """Yield every frame's Y plane at fps from one ffmpeg decode, one at a
     time (a long 4K file is never held whole). Raises MeasureError when the
-    decode fails or ends mid-frame, which a wrong size would also look like."""
-    size = width * height * (1 if bits == 8 else 2)
+    decode fails or ends mid-frame, which a wrong size would also look like.
+    planes=3 yields Y, Cb and Cr at 4:4:4, shape (3, h, w)."""
+    size = width * height * planes * (1 if bits == 8 else 2)
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(_luma_cmd(path, f"fps={fps:g}", bits=bits), stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(_luma_cmd(path, f"fps={fps:g}", bits=bits, planes=planes), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=err)
         timer = threading.Timer(PASS_TIMEOUT_S, proc.kill)
         timer.start()
@@ -288,7 +294,8 @@ def luma_stream(path, width, height, fps, bits=8):
                         raise MeasureError(f"ffmpeg ended mid-frame ({got} of {size} bytes): "
                                            "the picture is not the size ffprobe reported")
                     got += more
-                yield np.frombuffer(buf, dtype=np.uint8 if bits == 8 else "<u2").reshape(height, width)
+                yield np.frombuffer(buf, dtype=np.uint8 if bits == 8 else "<u2").reshape(
+                    (height, width) if planes == 1 else (planes, height, width))
             rc = proc.wait()
         finally:
             timer.cancel()
@@ -358,12 +365,11 @@ def luma_shares(y, bars=(0, 0, 0, 0), bits=8):
             "ymin": int(present[0]) >> sh, "ymax": int(present[-1]) >> sh, "bar_hot_px": outside}
 
 
-def luma_pass(path, fps=1.5, check_cancel=None):
-    """The colour row's numbers: every frame of the file at fps (one decode),
-    each read as luma shares of the active picture with constant dark bars
-    masked. Returns {frames, fps, bars, size, worst: {...}, per_frame: [...]};
-    raises MeasureError. The Y code values are the file's own (limited range
-    assumed: the caller skips full-range and RGB files)."""
+def _frame_pass(path, fps, check_cancel=None, read=None, planes=1):
+    """Every frame of the file at fps (one decode), constant dark bars found
+    first, each frame given to read(frame, bars, bits) for its dict. Returns
+    (info, [w, h], bars, per_frame); raises MeasureError, also when the file
+    ends early."""
     info = probe(path)
     w, h = info["width"], info["height"]
     dur = info["duration"]
@@ -375,10 +381,10 @@ def luma_pass(path, fps=1.5, check_cancel=None):
     h, w = probes[0].shape  # the decoded size, which a probe can miss by a pixel
     del probes
     per = []
-    for i, y in enumerate(luma_stream(path, w, h, fps, bits)):
+    for i, y in enumerate(luma_stream(path, w, h, fps, bits, planes)):
         if check_cancel:
             check_cancel()
-        d = luma_shares(y, bars, bits)
+        d = (read or luma_shares)(y, bars, bits)
         d["t"] = round(i / fps, 3)
         per.append(d)
     if not per:
@@ -389,11 +395,118 @@ def luma_pass(path, fps=1.5, check_cancel=None):
     due = int(vdur * fps)
     if vdur > 0 and len(per) < due - 2:
         raise MeasureError(f"read {len(per)} frames, {due} due at {fps:g} a second over {vdur:g} s: the file ends early")
+    return info, [w, h], bars, per
+
+
+def luma_pass(path, fps=1.5, check_cancel=None):
+    """The colour row's numbers: every frame of the file at fps (one decode),
+    each read as luma shares of the active picture with constant dark bars
+    masked. Returns {frames, fps, bars, size, worst: {...}, per_frame: [...]};
+    raises MeasureError. The Y code values are the file's own (limited range
+    assumed: the caller skips full-range and RGB files)."""
+    info, (w, h), bars, per = _frame_pass(path, fps, check_cancel)
     keys = ("over_235_pct", "at_235_pct", "hard_high_pct", "hard_low_pct", "under_16_pct", "bar_hot_px")
     worst = {k: max(d[k] for d in per) for k in keys}
     worst["ymin"], worst["ymax"] = min(d["ymin"] for d in per), max(d["ymax"] for d in per)
     return {"frames": len(per), "fps": fps, "size": [w, h], "bars": list(bars), "worst": worst,
             "per_frame": per, "tags": info["tags"]}
+
+
+# ---------------------------------------------------------------------------
+# Picture measures for the qc picture rows: gamut, flat-area noise, flicker.
+# Working defaults, uncalibrated: no set of renders has been run against them.
+# ---------------------------------------------------------------------------
+
+CHROMA_LEGAL = (16, 240)  # 8-bit Cb and Cr codes of the legal range
+FLAT_CODES = 2.0          # a tile is flat when its quadrant means lie within this many 8-bit codes ...
+FLAT_NOISE_SHARE = 0.5    # ... or this share of its own noise, about what noise alone puts between them ...
+FLAT_MIN_TILES = 50       # ... and a frame with fewer flat tiles has no flat area to read
+
+
+def gamut_shares(yuv, bars=(0, 0, 0, 0), bits=8, tol=0.05):
+    """Chroma and gamut of one frame's active picture. yuv holds limited-range
+    BT.709 Y, Cb and Cr codes at `bits`, shape (3, h, w). out_pct: percent of
+    pixels whose unclipped R'G'B' has a channel under -tol or over 1 + tol.
+    chroma_illegal_pct: percent with Cb or Cr outside the legal 16 to 240
+    (8-bit; each value owns the band of deeper codes that floor to it, as in
+    luma_shares). chroma_p50 and chroma_p90: Lab C* percentiles of every
+    second pixel each way, read as measure reads a display (clipped to 0..1)."""
+    top, bottom, left, right = bars
+    h, w = yuv.shape[1:]
+    y, cb, cr = (p[top:h - bottom, left:w - right].astype(np.float32) / (1 << (bits - 8)) for p in yuv)
+    illegal = (np.minimum(cb, cr) < CHROMA_LEGAL[0]) | (np.maximum(cb, cr) >= CHROMA_LEGAL[1] + 1)
+    kr, kg, kb = color.REC709_LUMA
+    y, cb, cr = (y - LEGAL_BLACK_Y) / 219, (cb - 128) / 224, (cr - 128) / 224
+    r, b = y + 2 * (1 - kr) * cr, y + 2 * (1 - kb) * cb
+    rgb = np.stack([r, (y - kr * r - kb * b) / kg, b], axis=-1)
+    out = ((rgb < -tol) | (rgb > 1 + tol)).any(axis=-1)
+    p50, p90 = np.percentile(color.chroma(color.rec709_to_lab(rgb[::2, ::2])), [50, 90])
+    return {"out_pct": 100.0 * float(out.mean()), "chroma_illegal_pct": 100.0 * float(illegal.mean()),
+            "chroma_p50": float(p50), "chroma_p90": float(p90)}
+
+
+def flat_noise(y, bits=8):
+    """Noise in the flat areas of one Y plane: a standard deviation in 8-bit
+    codes, or None when fewer than FLAT_MIN_TILES tiles are flat. Per BLOCK x
+    BLOCK tile the noise is the rms of the pixel minus its four neighbours'
+    mean (the residual shadow_classes uses; a ramp leaves none), over sqrt(1.25)
+    because that residual of white noise carries 1.25 times its variance. A
+    tile is flat when its four quadrant means lie within FLAT_CODES, or within
+    FLAT_NOISE_SHARE of its own noise when that is larger (so heavy noise does
+    not unflatten a wall; a gate as wide as the noise itself let clean fine
+    detail over shading through), and its mean is inside legal black and
+    white, where noise is not clipped away. The frame's figure is the median
+    over its flat tiles. Spatial only: fine texture on a flat tone reads as
+    noise, and a clean graphic reads as none."""
+    y = y.astype(np.float32) / (1 << (bits - 8))
+    core = y[1:-1, 1:-1]
+    res = core - (y[:-2, 1:-1] + y[2:, 1:-1] + y[1:-1, :-2] + y[1:-1, 2:]) / 4
+    h, w = core.shape[0] // BLOCK, core.shape[1] // BLOCK
+    if h * w < FLAT_MIN_TILES:
+        return None
+    half = BLOCK // 2
+    tiles = lambda a: a[:h * BLOCK, :w * BLOCK].reshape(h, 2, half, w, 2, half)  # noqa: E731
+    sigma = np.sqrt((tiles(res) ** 2).mean(axis=(1, 2, 4, 5)) / 1.25)
+    quad = tiles(core).mean(axis=(2, 5))
+    mean = quad.mean(axis=(1, 3))
+    flat = ((quad.max(axis=(1, 3)) - quad.min(axis=(1, 3)) <= np.maximum(FLAT_CODES, FLAT_NOISE_SHARE * sigma))
+            & (mean > LEGAL_BLACK_Y) & (mean < LEGAL_WHITE_Y))
+    return float(np.median(sigma[flat])) if int(flat.sum()) >= FLAT_MIN_TILES else None
+
+
+def flicker_level(yavg, fps, win_s=1.0):
+    """Frame-to-frame luminance flicker of a series of per-frame mean luma:
+    (level, seconds), the worst window's level and where that window starts,
+    or None under three frames. Per frame the flicker is |mean minus the mean
+    of its two neighbours|, so a ramp (a fade) reads 0; each window of win_s
+    takes the median, so one cut does not move it. A beat slower than about
+    2 Hz barely registers, and banding that leaves the frame mean alone
+    does not at all."""
+    y = np.asarray(yavg, dtype=np.float64)
+    if len(y) < 3:
+        return None
+    d = np.abs(y[1:-1] - (y[:-2] + y[2:]) / 2)
+    n = max(2, int(round(fps * win_s)))
+    # a tail under half a window is left out: one cut there would be its whole median
+    med = [float(np.median(d[i:i + n])) for i in range(0, len(d), n) if i == 0 or len(d) - i >= n / 2]
+    k = int(np.argmax(med))
+    return med[k], k * n / fps
+
+
+def picture_pass(path, fps=1.5, tol=0.05):
+    """The gamut and noise numbers of the qc picture rows: every frame of the
+    file at fps (one decode at 4:4:4, the file's own codes), bars masked as in
+    luma_pass. Returns {frames, fps, size, bars, per_frame: [gamut_shares'
+    keys plus noise and t], tags}; raises MeasureError. Limited-range BT.709
+    is assumed: the caller skips what is not."""
+    def read(yuv, bars, bits):
+        top, bottom, left, right = bars
+        h, w = yuv.shape[1:]
+        return dict(gamut_shares(yuv, bars, bits, tol),
+                    noise=flat_noise(yuv[0, top:h - bottom, left:w - right], bits))
+    info, size, bars, per = _frame_pass(path, fps, read=read, planes=3)
+    return {"frames": len(per), "fps": fps, "size": size, "bars": list(bars), "per_frame": per,
+            "tags": info["tags"]}
 
 
 RGB_PIX_FMTS = ("rgb", "bgr", "gbr", "argb", "rgba", "abgr", "bgra", "gray", "pal8")

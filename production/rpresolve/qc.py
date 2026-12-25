@@ -149,6 +149,46 @@ drops the table:
                        settings cannot be read, so this judges the render,
                        not the setting
 
+Picture rows, opt-in with picture (--picture), each SKIP until asked, all
+offline. All three are WARN-only and advisory, and every threshold is an
+UNCALIBRATED working default: no set of renders has been run against them,
+so a WARN is a prompt to look. They take their own decodes and leave the
+colour row's read alone. A read that fails is a WARN row that says why:
+    gamut              one decode of every frame at picture_fps (1.5 a
+                       second) at 4:4:4, the file's own codes, bars masked
+                       as the colour row masks them. The share of the active
+                       picture whose R'G'B' (BT.709 limited-range decode,
+                       not clipped) has a channel more than gamut_tol (5
+                       percent) under 0 or over 1; WARN over gamut_warn_pct
+                       (1 percent) in any frame. The tolerance and share
+                       follow EBU R 103 as remembered, UNVERIFIED against
+                       its text. Reported without a verdict: the share with
+                       Cb or Cr outside 16 to 240, and Lab chroma C* at the
+                       50th and 90th percentile (the median frame's). SKIP
+                       for an RGB or full-range file, a matrix tag other
+                       than bt709 (untagged reads as bt709), or a PQ, HLG,
+                       linear or log transfer
+    noise              from the same decode: noise in flat areas, a standard
+                       deviation in 8-bit Y codes (measure.flat_noise), the
+                       median over the frames that have a flat area; WARN
+                       over noise_warn_codes (4). Spatial only. Fine texture
+                       on a flat tone reads as noise, a clean graphic reads
+                       as none, and a lossy encode smooths noise, so the
+                       number describes the render and says little about the
+                       camera. SKIP when no frame has a flat area, and where
+                       gamut skips for RGB or full range
+    flicker            ffmpeg signalstats on every frame at the file's own
+                       rate: |mean Y minus the mean of its two neighbours|,
+                       the median in each flicker_win_s (1 s) window, the
+                       worst window reported; WARN over flicker_warn_codes
+                       (1, in 8-bit codes). A fade or one cut reads 0. A
+                       beat slower than about 2 Hz barely registers, banding
+                       that leaves the frame mean alone does not, and bars
+                       dilute the number. A pixel format whose name ends in
+                       a bit count over 16 (rgb48be, rgba64le) is not read
+                       and gets the WARN row: that count is bits a pixel,
+                       and the scale of its codes is not known
+
 A row is {check, status, found, expected, source[, note]}; status is PASS,
 FAIL, WARN or SKIP. WARN sorts after FAIL, counts on its own and never
 changes the result status (or the exit code).
@@ -217,6 +257,13 @@ THRESHOLDS = {
     "stab_burst_frames": 12.0,      # stabiliser: frames per burst
     "stab_width": 320.0,            # stabiliser: width of the grey picture the shift is read on
     "stab_jerk_px": 0.3,            # stabiliser: WARN over the worst burst's median jerk, px of stab_width
+    # Picture rows (--picture); every one an uncalibrated working default, WARN-only.
+    "picture_fps": 1.5,             # gamut, noise: frames read a second, over the whole file
+    "gamut_tol": 0.05,              # gamut: R'G'B' may leave 0..1 by this much (EBU R 103 as remembered, unverified)
+    "gamut_warn_pct": 1.0,          # gamut: WARN when this share of the active picture is outside it in any frame
+    "noise_warn_codes": 4.0,        # noise: WARN over this flat-area standard deviation, 8-bit Y codes
+    "flicker_win_s": 1.0,           # flicker: the window whose median is taken
+    "flicker_warn_codes": 1.0,      # flicker: WARN over the worst window's median, 8-bit codes of mean Y
 }
 
 
@@ -987,6 +1034,98 @@ def _stab_row(np, path, stabiliser, th, dur, streams):
                  "false-WARN rate on handheld shots is unmeasured); judges the render, not the stabiliser's settings")
 
 
+UNCALIBRATED = "advisory, uncalibrated working default: no set of renders has been run against it"
+
+
+def _picture_rows(path, picture, th, has_video, streams):
+    """The gamut, noise and flicker rows (module docstring). No row here
+    can FAIL. Gamut and noise share one decode; flicker has its own."""
+    exp = {"gamut": f"under {th['gamut_warn_pct']:g}% of the active picture more than {th['gamut_tol'] * 100:g}% "
+                    f"outside Rec.709 R'G'B' in any frame{WD}",
+           "noise": f"flat-area noise <= {th['noise_warn_codes']:g} codes (8-bit Y){WD}",
+           "flicker": f"worst {th['flicker_win_s']:g} s window's frame-to-frame flicker <= "
+                      f"{th['flicker_warn_codes']:g} codes of mean Y (8-bit){WD}"}
+
+    def every(names, status, found, note=None):
+        return [_srow(n, status, found, exp[n], note) for n in names]
+    if not picture:
+        return every(exp, SKIP, "not run", "give --picture")
+    if not has_video:
+        return every(exp, SKIP, "no video stream")
+    if _np() is None:
+        return every(exp, SKIP, "needs numpy")
+    from . import measure as rpmeasure
+    errors = (rpmeasure.MeasureError, OSError, ValueError, KeyError)
+    try:
+        info = rpmeasure.probe(path)
+    except errors as e:
+        return every(exp, WARN, "not read", str(e))  # a bad read keeps the table
+    tags, rows = info["tags"], []
+    try:
+        if rpmeasure.is_rgb_source(tags.get("pix_fmt")) or tags.get("color_range") == "pc":
+            rows += every(("gamut", "noise"), SKIP, "legal range not applicable",
+                          "read on limited-range Y'CbCr codes only")
+        else:
+            m = rpmeasure.picture_pass(path, fps=th["picture_fps"], tol=th["gamut_tol"])
+            per = m["per_frame"]
+            read = f"{m['frames']} frames at {m['fps']:g} a second, one pass"
+            space, transfer = tags.get("color_space") or "unknown", tags.get("color_transfer") or ""
+            if space not in ("bt709", "unknown") or transfer in rpmeasure.NOT_REC709:
+                rows.append(_srow("gamut", SKIP, "not Rec.709", exp["gamut"],
+                                  f"tagged matrix {space}, transfer {transfer or 'unknown'}: no Rec.709 gamut to judge"))
+            else:
+                worst = max(d["out_pct"] for d in per)
+                over = [d for d in per if d["out_pct"] > th["gamut_warn_pct"]]
+                mid = lambda k: sorted(d[k] for d in per)[len(per) // 2]  # noqa: E731
+                rows.append(_srow(
+                    "gamut", WARN if over else PASS,
+                    f"worst frame {worst:.2f}% outside Rec.709, {max(d['chroma_illegal_pct'] for d in per):.2f}% "
+                    f"with Cb or Cr outside 16-240; chroma C* {mid('chroma_p50'):.1f} median, "
+                    f"{mid('chroma_p90'):.1f} at p90; {m['frames']} frames read", exp["gamut"],
+                    f"{read}; {len(over)} over {th['gamut_warn_pct']:g}%"
+                    f"{', first at ' + _at(over[0]['t']) if over else ''}; "
+                    + ("matrix untagged, read as bt709; " if space == "unknown" else "")
+                    + f"Cb, Cr limits and chroma are reported without a verdict; {UNCALIBRATED}"))
+            noise = sorted(d["noise"] for d in per if d["noise"] is not None)
+            if not noise:
+                rows.append(_srow("noise", SKIP, "no flat area", exp["noise"], f"{read}; no frame has a flat area to read"))
+            else:
+                level = noise[len(noise) // 2]
+                rows.append(_srow(
+                    "noise", WARN if level > th["noise_warn_codes"] else PASS,
+                    f"{level:.2f} codes, worst frame {noise[-1]:.2f}; {len(noise)} of {m['frames']} frames had a flat area",
+                    exp["noise"], f"{read}; the median frame's noise in flat 8x8 tiles, spatial only: fine texture reads "
+                    f"as noise, a clean graphic as none, and a lossy encode smooths it; {UNCALIBRATED}"))
+    except errors as e:
+        rows += every(("gamut", "noise"), WARN, "not read", str(e))
+    try:
+        fps = _frame_rate(streams)
+        # shortcut: signalstats at full size under measure's 300 s limit, so a long 4K file reads
+        # "not read"; give flicker its own small-picture decode when that shows up.
+        depth = rpmeasure.bit_depth(tags["pix_fmt"])
+        if depth > 16:  # a packed name ends in bits a pixel (rgb48be): scaled by it, any flicker reads 0
+            raise rpmeasure.MeasureError(f"pixel format {tags['pix_fmt']}: the scale of its signalstats codes is "
+                                         "not known, so flicker is not judged")
+        frames = rpmeasure.signal_frames(path, depth, count=10 ** 9)
+        if not frames:
+            raise rpmeasure.MeasureError("ffmpeg signalstats returned no frames")
+        due = int(info["stream_duration"] * fps)
+        if len(frames) < due - 2:  # ffmpeg exits 0 on a file cut short, and signal_frames does not look
+            raise rpmeasure.MeasureError(f"read {len(frames)} frames, {due} due: the file ends early")
+        got = rpmeasure.flicker_level([f["yavg"] for f in frames], fps, th["flicker_win_s"])
+        if got is None:
+            rows.append(_srow("flicker", SKIP, "too few frames", exp["flicker"]))
+        else:
+            rows.append(_srow(
+                "flicker", WARN if got[0] > th["flicker_warn_codes"] else PASS,
+                f"{got[0]:.2f} codes in the window from {_at(got[1])}; {len(frames)} frames read", exp["flicker"],
+                "every frame's mean Y against the mean of its two neighbours, the median per window: a fade or one "
+                f"cut reads 0, a beat under about 2 Hz barely registers, bars dilute it; {UNCALIBRATED}"))
+    except errors as e:
+        rows += every(("flicker",), WARN, "not read", str(e))
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # The table
 # ---------------------------------------------------------------------------
@@ -1122,13 +1261,14 @@ def _segments(name, found, th_s, what):
 
 def run(path, dest=None, config_folders=None, fps=None, size=None, expected_duration=None,
         shots=None, thresholds=None, shot_cut_times=None, words=None, stems=None,
-        sha256=None, sync_ref=None, colour=False, stabiliser=False, speech=True):
+        sha256=None, sync_ref=None, colour=False, stabiliser=False, speech=True, picture=False):
     """The QC table for path. dest: a merged destination (deliver.destination)
     or None to skip the deliver_check rows. shots: the expected shot count.
     shot_cut_times: cut times from the shot list (else the sound rows use
     the scdet cuts); words: load_words()'s list; stems: paths of stem files;
     sha256: the hash the file must have; sync_ref, colour and stabiliser
-    turn on the sync, colour and stabiliser rows (see the module docstring).
+    turn on the sync, colour and stabiliser rows, and picture the gamut,
+    noise and flicker rows (see the module docstring).
     Returns {file, destination, checks, counts, status, thresholds}, FAIL
     rows first; raises dc.ToolMissing or dc.CheckError."""
     th = thresholds or THRESHOLDS
@@ -1244,6 +1384,7 @@ def run(path, dest=None, config_folders=None, fps=None, size=None, expected_dura
     rows.append(_sync_row(path, sync_ref, th, has_audio, streams, dur))
     rows.append(_colour_row(path, colour, th, has_video))
     rows.append(_stab_row(_np(), path, stabiliser, th, dur, streams))
+    rows += _picture_rows(path, picture, th, has_video, streams)
     if portrait:
         rows += _hook_rows(path, th, dur, black, frozen, gaps, has_video, has_audio)
     if has_video and safezone.tall(vid.get("width") or 0, vid.get("height") or 0):

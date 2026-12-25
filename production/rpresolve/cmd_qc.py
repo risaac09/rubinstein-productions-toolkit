@@ -13,6 +13,8 @@ it), safe_zone warns on persistent edges in the 9:16 margins. Opt-in rows (VP-20
 sync (--sync-ref), colour (--colour) and stabiliser (--stabiliser); see qc.py. Their thresholds
 were calibrated on 2026-11-14 against 39 renders and proxies: sync offset is gate-ready, sync
 drift, colour and stabiliser are advisory. A failed read in colour or stabiliser is a WARN row.
+Picture rows (--picture): gamut, noise and flicker, WARN-only, every threshold an
+uncalibrated working default (see qc.py); they leave the colour row's read alone.
 """
 
 import json
@@ -62,6 +64,10 @@ def add_arguments(p):
                    help="Adds stabiliser (advisory, never a gate): the worst of 12 bursts' frame-to-frame "
                    "shake of the render, to a fraction of a pixel (WARN over 0.3 px of 320); judges "
                    "the picture, not the stabiliser's settings")
+    p.add_argument("--picture", action="store_true",
+                   help="Adds gamut (share of the picture outside Rec.709, with chroma percentiles), noise "
+                   "(in flat areas) and flicker (frame-to-frame mean luma): WARN-only, advisory, every "
+                   "threshold an uncalibrated working default")
     p.add_argument("--set", action="append", metavar="KEY=VALUE",
                    help="Override a threshold (repeatable); keys are in rpresolve/qc.py THRESHOLDS")
     p.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -89,7 +95,7 @@ def run(args):
                    shot_cut_times=qc.shot_cuts(args.shots) if args.shots else None,
                    words=qc.load_words(args.words) if args.words else None,
                    stems=args.stems, sha256=args.sha256, sync_ref=args.sync_ref,
-                   colour=args.colour, stabiliser=args.stabiliser)
+                   colour=args.colour, stabiliser=args.stabiliser, picture=args.picture)
     except dc.ToolMissing as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
