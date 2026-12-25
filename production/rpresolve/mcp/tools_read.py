@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, audiostate, effects, grade, powergrade, render, workflows
+from .. import api, audiostate, effects, grade, powergrade, render, resolve21, workflows
 from . import __version__, journal
 from .registry import READ, Tool
 from .tools_offline import _abs
@@ -533,6 +533,27 @@ def render_queue_status(args, ctx):
 
 
 # ---------------------------------------------------------------------------
+# job_status
+# ---------------------------------------------------------------------------
+
+def job_status(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        _resolve, project = _open_project(args, ctx)
+        rows = [resolve21.read_job(project, k) for k in args.get("kinds") or resolve21.JOB_CALLS]
+        result = {"project": _project_info(project), "rows": rows}
+
+    def said(s):
+        pct = s.get("CompletionPercentage")
+        return s["JobStatus"] + (f" {pct}%" if pct is not None else "")
+    unread = [r for r in rows if r["status"] is None]
+    result["summary"] = "; ".join(
+        [f"{r['kind']}: {said(r['status'])}" for r in rows if r["status"]] +
+        ([f"{len(unread)} NOT READ (null: a job may be running): " +
+          "; ".join(r["reason"] for r in unread)] if unread else []))
+    return result
+
+
+# ---------------------------------------------------------------------------
 # audio_state
 # ---------------------------------------------------------------------------
 
@@ -741,6 +762,23 @@ def register(registry):
             "rendering": {"type": "boolean"}, "deliver": {"type": "object"},
             "total": {"type": "integer"}, "rows": {"type": "array"}},
             "required": ["summary", "project", "rendering", "rows"]}))
+    registry.add(Tool(
+        "job_status",
+        "Report the jobs Resolve runs on after a call returned, one row per kind: status is "
+        "Resolve's own answer (JobStatus such as Inactive, Analyzing or Complete, with "
+        "CompletionPercentage, EstimatedTimeRemaining, Error and the rest when given). status "
+        "is null with a reason where it was not read, and a job may be running then. Resolve "
+        "names no clip or timeline, and Complete may be an earlier job's. Render queue jobs "
+        "are in render_queue_status. Read-only. Transcription, scene cuts and slate are not "
+        "run live yet.",
+        obj({"kinds": {"type": "array", "minItems": 1, "uniqueItems": True,
+                       "items": {"type": "string", "enum": list(resolve21.JOB_CALLS)},
+                       "description": "Default: every kind."}}),
+        job_status, title="Background job status", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "rows": {"type": "array"}},
+            "required": ["summary", "project", "rows"]}))
     registry.add(Tool(
         "audio_state",
         "Read a timeline's audio state from Resolve: audio tracks, items, Audio* properties, "

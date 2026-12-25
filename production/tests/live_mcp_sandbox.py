@@ -388,6 +388,9 @@ def main():
         v1_media = ((r.get("rows") or [{}])[0].get("media") or {}).get("unique_id")
         check(not c.tool("media_pool", **P, depth=1)[0], "media_pool")
         check(not c.tool("render_queue_status", **P)[0], "render_queue_status")
+        err, r = c.tool("job_status", **P)
+        check(not err and len(r["rows"]) == 6 and all(x["status"] for x in r["rows"]),
+              f"job_status reads all six kinds of background job ({(r or {}).get('rows')})")
 
         # ValidateDCTL on a source that should pass and one that should not.
         for name, source, valid in (

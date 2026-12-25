@@ -60,6 +60,39 @@ def _job_state(status):
     return state[7:] if state.startswith("render ") else state
 
 
+# The calls that report a job Resolve runs on after the scripting call returned, by the kind
+# the job_status tool names. By the 21.2 stub each answers a dict with a JobStatus.
+JOB_CALLS = {"transcription": "GetTranscribeAudioStatus",
+             "scene_cuts": "GetDetectSceneCutsStatus",
+             "smart_reframe": "GetSmartReframeStatus",
+             "subtitles": "GetCreateSubtitlesFromAudioStatus",
+             "slate": "GetAnalyzeForSlateStatus",
+             "quick_export": "GetRenderWithQuickExportStatus"}
+
+
+def read_job(project, kind):
+    """{kind, call, status, reason}: `status` is the call's answer as it came, or None with
+    the `reason` when the build lacks the call, it raised, or its answer names no JobStatus.
+    None is never 'Inactive': a job may be running."""
+    name = JOB_CALLS[kind]
+    row = {"kind": kind, "call": name, "status": None, "reason": None}
+    fn = getattr(project, name, None)
+    if not callable(fn):
+        row["reason"] = f"this build has no Project.{name}"
+        return row
+    try:
+        got = fn()
+    except Exception as e:
+        row["reason"] = f"{name} failed ({type(e).__name__}: {e})"
+        return row
+    if isinstance(got, dict) and isinstance(got.get("JobStatus"), str) and got["JobStatus"].strip():
+        row["status"] = dict(got)
+    else:
+        row["reason"] = (f"{name} answered " + ("nothing" if got is None else
+                         f"a {type(got).__name__}") + " with no JobStatus")
+    return row
+
+
 def _poll_status(project, getter_name, check_cancel=None, timeout_s=300.0, poll_s=0.1):
     """Poll an async Resolve 21.1+ status getter if present, else return None."""
     fn = getattr(project, getter_name, None)

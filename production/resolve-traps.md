@@ -265,6 +265,23 @@ One timeline's items per track: timeline and source frames, media file, input co
 
 The effects on the items of one track of a timeline (`track_type` video or audio, `track`, default 1), per category (`fusion`, `ofx`, `audio`): each effect's `id`, `name`, `enabled` and 1-based `index` within its category, from `TimelineItem.GetEffects` with `Effect.GetInfo`, `GetIsEnabled` and `GetIndex` (Resolve 21.2). `category` limits the read to one category. With `catalog` true it lists what Resolve offers for that `track_type` (`Resolve.GetEffectsList`) as `category`, `id` and `name`, filtered by `name_contains` (a substring of the name, any case) and `category`; no timeline is needed then. A category is null where `GetEffects` answered no list: it was not read, and the item may carry effects; an empty list means the item has none, and the summary counts the lists not read. Both lists are paged with `offset` and `limit`. `index` in an item row is the raw track position, as in `timeline_items`. Reads a timeline without making it current and changes nothing. It is in the full profile only. On Resolve Studio 21.2.2 on 2026-12-25 `GetEffects` listed added effects and effects applied by hand, and ids are paths such as `Resolve FX/Resolve FX Color/Dehaze`, so `name_contains`, which looks at the name, does not find an id's prefix. Whether it lists the effects of an item on a timeline that is not current is not run live (T69).
 
+### `job_status`
+
+How far the jobs are that Resolve runs on after a scripting call has returned, one row per `kind`:
+
+- `transcription`: `Project.GetTranscribeAudioStatus`, for `MediaPoolItem.TranscribeAudio`.
+- `scene_cuts`: `GetDetectSceneCutsStatus`, for `Timeline.DetectSceneCuts`.
+- `smart_reframe`: `GetSmartReframeStatus`.
+- `subtitles`: `GetCreateSubtitlesFromAudioStatus`.
+- `slate`: `GetAnalyzeForSlateStatus`.
+- `quick_export`: `GetRenderWithQuickExportStatus`.
+
+`kinds` picks some of them; the default is all six. `status` is the call's answer as it came: `JobStatus` (by the stub `Inactive`, `Initializing`, `Analyzing`, `Cancelling`, `Cancelled`, `Complete` or `Failed`, and other words for a quick export) with `CompletionPercentage`, `CurrentClipIndex`, `TotalClips`, `AnalysisSpeed`, `EstimatedTimeRemaining` and `Error` where Resolve gives them. When the build lacks the call, the call fails, or its answer names no `JobStatus`, `status` is null and `reason` says which. Null means a job may be running; it is never turned into `Inactive`.
+
+The answer names no clip and no timeline, so it cannot be tied to one call, and a `Complete` may belong to an earlier job. Look at the result itself (the subtitle track, the cuts, the clip's transcription) before relying on it. Jobs in the render queue are in `render_queue_status`. Changes nothing, switches no page and waits for nothing. It is in the full profile only.
+
+Not run live: `transcription`, `scene_cuts` and `slate`, and how long any `Complete` stays before the next job. The live harness reads all six.
+
 ### `list_still_albums`
 
 The albums of the open project's Gallery: every still album, then every PowerGrade album (which all projects in the database share), each with `kind` (`still` or `powergrade`), `name` and how many `stills` it holds, and `current_album`, the name of the album a grabbed still goes to. With `album`, an exact name, only the albums of that name are listed, each with its stills' `labels` in order. `stills` is null where `GetStills` answered no list: the album was not read and may hold stills. When a whole list of albums cannot be read the tool fails. An album has no id the API can read, so two of one name cannot be told apart. Reads without a page switch and changes nothing. It is in the full profile only.

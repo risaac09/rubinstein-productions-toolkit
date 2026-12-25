@@ -46,7 +46,7 @@ Read-only checks also run as `resolve_workflow.py` commands, one module each in 
 
 Call `resolve_status` first; Resolve is edited live by a person, so never assume which project is open.
 
-Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items`, `item_effects`, `media_pool`, `render_queue_status`, `audio_state`, `list_still_albums`, `validate_dctl`.
+Reads, which change nothing: `resolve_status`, `list_timelines`, `timeline_items`, `item_effects`, `media_pool`, `render_queue_status`, `job_status`, `audio_state`, `list_still_albums`, `validate_dctl`.
 
 Offline, which never connect to Resolve and take absolute paths: `detect`, `survey`, `measure`, `endcheck`, `selects`, `reframe_plan`, `deliver_check`, `deliver_captions`, `deliver_fix_loudness`, `card_show`, `card_check`, `card_set`, `sheets`, `sync_measure`, `trim_review`, `shoot_table`, `qc`, `pipeline_proof`, `deliver_manifest`, `perceive`, `audio_report`, `overlay_check`, `ograf_template_check`, `edit_methods`, `balance`, `notes`, `shotlist`, `watch`, `music`.
 
