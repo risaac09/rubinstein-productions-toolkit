@@ -17,8 +17,8 @@ The path a pull request touches decides who merges it.
 - `phase-zero/` and `public-kit/` change only through export pull requests (see the guardrail above).
 
 ## Real run before merge, risky paths
-A green CI run did not catch #498, where `offload.sh safe --lite` printed SAFE TO FORMAT for a card with unknown originals. A pull request that changes a tool that can delete, format, copy off a card, or publish gets one real run first.
-- **Risky paths:** `production/offload.sh`; `production/rpresolve/card.py`; the deliver tools (`production/rpresolve/deliver.py`, `delivercheck.py`, `cmd_deliver_*.py`); anything named backup or offsite; any script or command that deletes, overwrites or formats.
+A green CI run did not catch #498, where `offload.sh safe --lite` printed SAFE TO FORMAT for a card with unknown originals. A pull request that changes a tool on a risky path gets one real run first.
+- **Risky paths:** `production/offload.sh`; `production/rpresolve/card.py`; the deliver tools (`production/rpresolve/deliver.py`, `delivercheck.py`, `cmd_deliver_*.py`); anything named backup or offsite; any script or command that formats, or that deletes or overwrites files. A guarded Resolve MCP tool that deletes an object inside a project (an effect, a grade version, a colour group, a still, a render job) is not on this list: its dry run, plan hash, snapshot and journal are its check.
 - **Who runs it:** a fresh agent that did not write the change, on the branch's head, before the merge.
 - **What it runs:** the changed tool on a synthetic card from `production/card-fixture.sh <empty-temp-dir>` (add `--image` on macOS for a mountable image), or on a scratch copy it made itself. It runs the failing side too: the unknown extension, the missing copy, the case the change was written for. The verdict must fail closed there.
 - **Never the only copy.** Nothing is run against a real card, a real archive, a real remote or the only copy of anything. If the check needs real hardware, the pull request says so and waits for the maintainer.
