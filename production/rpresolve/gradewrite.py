@@ -1,6 +1,6 @@
 """
-gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade, color_versions and
-node_set, on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
+gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade, color_versions,
+node_set and auto_color, on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
 write back and compares the grades of every other item using the same media, on other
 timelines and on this track, before and after (a change there is a leak). A timeline whose
 name does not end ' [auto]' is warned and snapshotted first (rpresolve.snapshot).
@@ -18,7 +18,9 @@ src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72
 The plan, guard, journal and read-back are this toolkit's, and so are color_versions'
 create_group, remove_from_group and rename_version (Project.AddColorGroup,
 TimelineItem.RemoveFromColorGroup and RenameVersionByName; they ran and read back on Resolve
-Studio 21.2.2 on 2026-12-25).
+Studio 21.2.2 on 2026-12-25). auto_color's calls (TimelineItem.ApplyAutoColor,
+SetAutoColorEnabled, GetAutoColorEnabled and ClearAutoColor, 21.2) follow the stub and are not
+run live.
 """
 
 import contextlib
@@ -41,6 +43,8 @@ NODE_ACTIONS = {"label": ("SetNodeLabel", "label"), "enable": ("SetNodeEnabled",
 # NodeColor in the 21.2 stub; an empty string clears the colour.
 NODE_COLORS = ("Orange", "Apricot", "Yellow", "Lime", "Olive", "Green", "Teal", "Navy", "Blue",
                "Purple", "Violet", "Pink", "Tan", "Beige", "Brown", "Chocolate", "")
+# auto_color: action -> the state _auto_color must then read
+AUTO_COLOR = {"apply": "enabled", "enable": "enabled", "disable": "disabled", "clear": "none"}
 
 
 def _floats(v, n):
@@ -542,3 +546,111 @@ def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
                   lambda it, t: _node_write(it, setter, t["node"], value, key, want),
                   sig=_node_sig)
+
+
+def _auto_color(item):
+    """'enabled' or 'disabled' as TimelineItem.GetAutoColorEnabled answers True or False,
+    'none' for the None it answers when the item has no auto colour, and 'unread' when the
+    build lacks the call, it raised, it answered something else, or the item answers nothing
+    at all any more (a lost Resolve gives None to every call)."""
+    get = getattr(item, "GetAutoColorEnabled", None)
+    try:
+        got = get() if get else "missing"
+    except Exception:
+        got = "failed"
+    if got is None and api._safe_call(item, "GetUniqueId"):
+        return "none"
+    return {True: "enabled", False: "disabled"}[got] if isinstance(got, bool) else "unread"
+
+
+def _frame_rule(tl, item):
+    """The frame ApplyAutoColor analyses for `item` by the stub's rule: the playhead's when
+    the item is the timeline's current one, else the item's first."""
+    cur = api._safe_call(tl, "GetCurrentVideoItem")
+    if not cur:
+        return "unknown: GetCurrentVideoItem answered no item"
+    if api._safe_call(cur, "GetUniqueId") == item.GetUniqueId():
+        return f"the playhead's, {api._safe_call(tl, 'GetCurrentTimecode')}"
+    return "the first of the item"
+
+
+def auto_color(resolve, project_name, timeline, action, items, track=1, dry_run=False,
+               project_id=None, check_cancel=None, expect_sha=None):
+    """One of, on named items of one video track: apply (TimelineItem.ApplyAutoColor, which
+    analyses one frame and replaces an auto colour the item has), enable or disable
+    (SetAutoColorEnabled on the auto colour the item has), clear (ClearAutoColor). Each is
+    read back with GetAutoColorEnabled, and that read decides ok; the call's own answer is
+    `returned` in the detail. A replaced auto colour that was enabled reads the same before
+    and after, so there the call must answer True as well. The timeline is made current for
+    the write, so that the stub's frame rule is known: the item under the playhead is
+    analysed at the playhead frame, every other at its first (`analysed_frame` in the
+    detail); the playhead is part of apply's plan. Refused: an item with no node graph, a
+    remote grade version, a state that cannot be read, enable or disable on an item with no
+    auto colour. An item already in the asked state writes nothing, but for apply."""
+    if action not in AUTO_COLOR:
+        raise Refused(f"action must be one of {', '.join(AUTO_COLOR)}")
+    want = AUTO_COLOR[action]
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            list(items), f"auto colour {action}")
+    policy = snapshot.not_auto(tl.GetName(), "the auto colour change")
+    targets, unchanged, warnings = [], [], []
+    for n in sorted(items):
+        it = all_items[n - 1]
+        g = grade.read_grade(it)
+        if not g:
+            raise Refused(f"item {n}: it has no node graph")
+        if (g.get("version") or {}).get("type") == "remote":
+            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                          "using the clip")
+        now = _auto_color(it)
+        if now == "unread":
+            raise Refused(f"item {n}: this build does not read its auto colour "
+                          "(GetAutoColorEnabled is missing or failed), so no change to it can "
+                          "be planned or read back")
+        row = {"index": n, "name": it.GetName(), "media_id": _media_id(it), "current": now}
+        if action in ("enable", "disable") and now == "none":
+            raise Refused(f"item {n} has no auto colour to {action}; apply makes one")
+        if action != "apply" and now == want:
+            unchanged.append({**row, "why": "it has no auto colour" if want == "none"
+                              else f"its auto colour is already {want}"})
+            continue
+        if action == "apply" and now != "none":
+            warnings.append(f"#{n} {row['name']}: it already has auto colour ({now}), which "
+                            "apply replaces")
+        targets.append(row)
+    playhead = api._safe_call(tl, "GetCurrentTimecode") if action == "apply" else None
+    sha = plan_sha("auto_color", pin.unique_id, tl.GetUniqueId(), track, action, playhead,
+                   [(t["index"], t["name"], t["current"]) for t in targets])
+    out = _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy)
+    out["action"] = action
+    if action == "apply":
+        out["playhead"] = playhead
+    if dry_run or not targets:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        now = _auto_color(it)
+        if now != t["current"]:
+            return False, {"read_back": now, "returned": None, "not_written":
+                           f"with '{tl.GetName()}' current the item's auto colour reads "
+                           f"{now}, and the plan read {t['current']}, so nothing was changed; "
+                           "make the timeline current and run the dry run again"}
+        frame = {"analysed_frame": _frame_rule(tl, it)} if action == "apply" else {}
+        try:
+            said = (it.ApplyAutoColor() if action == "apply" else
+                    it.ClearAutoColor() if action == "clear" else
+                    it.SetAutoColorEnabled(action == "enable"))
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        back = _auto_color(it)
+        ok = back == want
+        if ok and now == want and said is not True:  # a replaced one: the read cannot tell
+            ok = False
+            frame["unsure"] = ("the item had an enabled auto colour before too, and the call "
+                               "did not answer True, so whether it was replaced is unknown")
+        return ok, {"read_back": back, "returned": said, **frame}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
+                  one, sig=lambda it: (_node_sig(it), _auto_color(it)), current=True)

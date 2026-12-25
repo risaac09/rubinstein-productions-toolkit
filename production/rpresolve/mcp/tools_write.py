@@ -697,6 +697,31 @@ def node_set(args, ctx):
         return _go("node_set", args, run, ctx)
 
 
+def auto_color(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action = args["action"]
+        r = gradewrite.auto_color(
+            ctx.session.get(), args["project"], args["timeline"], action, args["items"],
+            track=args["track"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        what = "apply auto colour to" if action == "apply" else f"{action} the auto colour of"
+        r["summary"] = _items_summary(r, what, f"did {what}", "auto colour")
+        if action == "apply":
+            r["summary"] += (
+                f" The item under the playhead ({r['playhead']}) is analysed at that frame, "
+                "every other at its first frame (the stub's rule)." if r["dry_run"] else
+                "".join(f"; #{x['index']} analysed at {x['detail']['analysed_frame']}"
+                        for x in r["results"] if isinstance(x["detail"], dict)
+                        and x["detail"].get("analysed_frame")))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("auto_color", args, run, ctx)
+
+
 def export_frame(args, ctx):
     _require_sha(args)
     path = _abs(args["path"], "path")
@@ -2265,6 +2290,33 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         node_set, title="Label, enable, disable, colour or cache a node",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "auto_color",
+        "One change per call to the automatic colour of named items of one video track "
+        "(Resolve 21.2 TimelineItem calls), each read back with GetAutoColorEnabled (that "
+        "read decides ok; the call's answer is `returned` in the detail): apply "
+        "(ApplyAutoColor analyses one frame of the item and grades it to balance; an auto "
+        "colour the item already has is replaced, and the plan warns), enable or disable "
+        "(SetAutoColorEnabled on the auto colour it has) or clear (ClearAutoColor). The real "
+        "run makes the timeline current and puts the UI back, so by the stub's rule the item "
+        "under the timeline's playhead is analysed at the playhead frame and every other at "
+        "its first frame; the result says which for each item, and a moved playhead makes "
+        "the plan stale. " + WARN + "Refused: an item with no node graph, a remote grade "
+        "version, a state that cannot be read (kept apart from an item with no auto "
+        "colour), enable or disable on an item with none. " + LEAK + "The auto colour state "
+        "is compared too. Automatic colour is a starting point to judge by eye. Not run live "
+        "yet. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(gradewrite.AUTO_COLOR)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        auto_color, title="Apply, switch or clear automatic colour",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",

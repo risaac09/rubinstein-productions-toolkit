@@ -280,6 +280,29 @@ class Item(Thumbnails, Fake):
 
     def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
+    # Auto colour (Resolve 21.2), as the stub describes it and not seen live: None for an item
+    # with none, else whether it is enabled.
+    auto_color = None
+
+    def GetAutoColorEnabled(self): return self.auto_color
+
+    def ApplyAutoColor(self):
+        _log(self, "ApplyAutoColor", self.uid)
+        self.auto_color = True
+        return True
+
+    def SetAutoColorEnabled(self, enabled):
+        _log(self, "SetAutoColorEnabled", self.uid, enabled)
+        if self.auto_color is None:
+            return False
+        self.auto_color = enabled
+        return True
+
+    def ClearAutoColor(self):
+        _log(self, "ClearAutoColor", self.uid)
+        self.auto_color = None
+        return True
+
     def Stabilize(self):
         _log(self, "Stabilize", self.uid)
         hook = self.__dict__.get("on_stabilize")
@@ -352,6 +375,10 @@ class Timeline(Thumbnails, Fake):
         return self.fps if key == "timelineFrameRate" else self.settings.get(key)
 
     def GetCurrentTimecode(self): return self.playhead
+
+    current_item = None  # the item under the playhead; a test sets it
+
+    def GetCurrentVideoItem(self): return self.current_item
 
     def SetCurrentTimecode(self, tc):
         _log(self, "SetCurrentTimecode", tc)

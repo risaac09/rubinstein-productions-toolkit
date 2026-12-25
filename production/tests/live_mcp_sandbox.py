@@ -92,7 +92,8 @@ SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grab
 FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
-             "cdl_apply", "copy_grade", "color_versions", "node_set", "item_effect_set", "export_frame",
+             "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
+             "item_effect_set", "export_frame",
              "export_thumbnails", "apply_effect",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
@@ -477,6 +478,14 @@ def main():
         err, r = c.both("node_set", **P, timeline=dup_name, action="enable", items=[1],
                         node_label=node_label)
         check(items_ok(err, r), "node_set enabled the node named by its label, read back")
+        # Auto colour on item 1 of the copy: applied twice (the second replaces the first and
+        # must say so in its plan), off, on, and cleared, so the copy ends with none.
+        for n, action in enumerate(("apply", "apply", "disable", "enable", "clear")):
+            err, r = c.both("auto_color", **P, timeline=dup_name, action=action, items=[1])
+            check(items_ok(err, r) and any("already has auto colour" in w
+                                           for w in r.get("warnings") or []) == (n == 1),
+                  f"auto_color {action} on item 1, read back, no leak "
+                  f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
         # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
         # the copy with its default settings, is disabled, and both are read with item_effects.
