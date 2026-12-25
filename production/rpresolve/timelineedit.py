@@ -29,6 +29,7 @@ GENERATORS = {"ofx": "InsertOFXGeneratorIntoTimeline", "fusion": "InsertFusionGe
               "standard": "InsertGeneratorIntoTimeline"}
 MAX_CHANGES = 100  # rows of `changed` in a result; `changed_counts` has them all
 JOB_ENDED = ("inactive", "complete", "cancelled", "failed")
+PARK_TRIES, PARK_PAUSE_S = 10, 0.2
 JOB_START_S, JOB_WAIT_S, JOB_POLL_S = 10.0, 300.0, 0.2
 
 
@@ -125,6 +126,25 @@ def _same_time(a, b):
     return str(a).replace(";", ":") == str(b).replace(";", ":")
 
 
+def _park(tl, timecode, check_cancel):
+    """Put the playhead at `timecode`, where the insert lands. Refused unless two reads
+    PARK_PAUSE_S apart both say it is there. The move is made again up to PARK_TRIES times: one
+    did not read back on 21.2.2 that did in the calls around it (T75)."""
+    now = said = None
+    for _ in range(PARK_TRIES):
+        if check_cancel:
+            check_cancel()
+        said = api._safe_call(tl, "SetCurrentTimecode", timecode)
+        now = api._safe_call(tl, "GetCurrentTimecode")
+        time.sleep(PARK_PAUSE_S)
+        if _same_time(now, timecode):
+            now = api._safe_call(tl, "GetCurrentTimecode")
+            if _same_time(now, timecode):
+                return
+    raise Refused(f"the playhead reads {now} and not {timecode} after {PARK_TRIES} tries (the "
+                  f"last one answered {said}), so nothing was inserted")
+
+
 def insert_generator(resolve, project_name, timeline, kind, name, frame, dry_run=False,
                      project_id=None, check_cancel=None, expect_sha=None):
     """Insert the generator `name` of `kind` (a GENERATORS key) at `frame`, counted from the
@@ -174,11 +194,7 @@ def insert_generator(resolve, project_name, timeline, kind, name, frame, dry_run
         _ready(resolve, pm, pin, tl, before, check_cancel)
         playhead = api._safe_call(tl, "GetCurrentTimecode")
         try:
-            api._safe_call(tl, "SetCurrentTimecode", timecode)
-            now = api._safe_call(tl, "GetCurrentTimecode")
-            if not _same_time(now, timecode):
-                raise Refused(f"the playhead reads {now} and not {timecode}, so nothing was "
-                              "inserted")
+            _park(tl, timecode, check_cancel)
             try:
                 got = getattr(tl, GENERATORS[kind])(name)
             except Exception as e:

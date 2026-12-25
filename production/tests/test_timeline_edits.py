@@ -88,7 +88,8 @@ class Base(tpt.Base):
             return {"JobStatus": word, "CompletionPercentage": 50} if word else None
 
         self.project.GetDetectSceneCutsStatus = status
-        for name, value in (("JOB_START_S", 0.05), ("JOB_WAIT_S", 0.2), ("JOB_POLL_S", 0.001)):
+        for name, value in (("PARK_PAUSE_S", 0), ("JOB_START_S", 0.05), ("JOB_WAIT_S", 0.2),
+                            ("JOB_POLL_S", 0.001)):
             patch = mock.patch.object(timelineedit, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -228,6 +229,28 @@ class TestInsertGenerator(Base):
             _, real = self.run_tool("insert_generator", self.args())
         self.assertEqual((real["leaks"], real["exit_status"]), (["Edit"], 1))
 
+    def test_a_playhead_that_is_slow_or_slips_is_set_again(self):
+        moves, reads = ETimeline.SetCurrentTimecode, ETimeline.GetCurrentTimecode
+        for slips in (False, True):  # the move is dropped twice (T75), or reads right once only
+            tries, late = [], []
+
+            def move(tl, tc):
+                tries.append(tc)
+                return True if len(tries) < 3 and not slips else moves(tl, tc)
+
+            def read(tl):
+                late.append(tl.playhead)
+                if slips and len(tries) == 1 and late.count(tries[0]) == 2:
+                    tl.playhead = "01:00:06:00"
+                return reads(tl)
+            with mock.patch.object(ETimeline, "SetCurrentTimecode", move), \
+                    mock.patch.object(ETimeline, "GetCurrentTimecode", read):
+                dry, real = self.run_tool("insert_generator", self.args())
+            self.assertEqual(real["inserted"]["start"], START + dry["frame"])
+            self.assertEqual(tries[:-1], [dry["timecode"]] * (2 if slips else 3))
+            self.assertEqual((self.inserts()[-1][2][1], real["ui_restore_problems"]),
+                             (dry["timecode"], []))
+
     def test_refusals(self):
         with self.assertRaisesRegex(workflows.Refused, "frame is from 0 to 300"):
             call("insert_generator", self.args(frame=301), self.resolve)
@@ -238,7 +261,7 @@ class TestInsertGenerator(Base):
         with self.assertRaisesRegex(workflows.Refused, "plan changed"):
             call("insert_generator", {**real, "frame": 200}, self.resolve)
         with mock.patch.object(ETimeline, "SetCurrentTimecode", lambda tl, tc: True):
-            with self.assertRaisesRegex(workflows.Refused, "the playhead reads"):
+            with self.assertRaisesRegex(workflows.Refused, "the playhead reads .* answered True"):
                 call("insert_generator", real, self.resolve)
         with mock.patch.object(rf.Resolve, "OpenPage", lambda r, page: False):
             self.resolve.page = "deliver"
