@@ -85,6 +85,8 @@ The production tests run on Homebrew Python 3.14 in a venv outside the repositor
 ~/.venvs/rp-tools/bin/python -m unittest $(ls production/tests/test_*.py | sed 's#/#.#; s#/#.#; s#\.py$##')
 ```
 
+OpenTimelineIO builds from source. If another Homebrew `python3` is first on your `PATH`, it builds for that one and its reader tests skip; the note above `opentimelineio` in `requirements.txt` has the build command.
+
 Off a Homebrew Mac, point the tools at your ffmpeg and skip the one test that compares colour against Homebrew's build:
 
 ```
