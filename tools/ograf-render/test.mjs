@@ -130,6 +130,30 @@ describe("ograf-render", { skip }, () => {
     assert.equal(report("d").checks.determinism.pass, false);
   });
 
+  it("waits for a browser whose port file exists before the port is in it", () => {
+    const slow = join(work, "slow-chrome");
+    writeFileSync(slow, `#!/bin/bash
+for a in "$@"; do case "$a" in --user-data-dir=*) : > "\${a#*=}/DevToolsActivePort";; esac; done
+sleep 0.5
+exec "${chrome}" "$@"
+`, { mode: 0o755 });
+    const r = render("good", "slow", "--no-video", "--chrome", slow);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  });
+
+  it("gives up on a browser that takes the request and never answers", () => {
+    const frozen = join(work, "frozen-chrome");
+    writeFileSync(frozen, `#!/usr/bin/env node
+const dir = process.argv.find((a) => a.startsWith("--user-data-dir=")).split("=")[1];
+require("net").createServer(() => {}).listen(0, "127.0.0.1", function () {
+  require("fs").writeFileSync(dir + "/DevToolsActivePort", this.address().port + "\\n/x");
+});
+`, { mode: 0o755 });
+    const r = render("good", "frozen", "--no-video", "--chrome", frozen);
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stderr, /Chrome opened no page: .*timeout/);
+  });
+
   it("refuses a template without supportsNonRealTime", () => {
     const r = render("nonrt", "e");
     assert.equal(r.status, 2);
