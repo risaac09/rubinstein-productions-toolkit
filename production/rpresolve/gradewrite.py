@@ -1,7 +1,7 @@
 """
 gradewrite: the grade writes behind the MCP tools cdl_apply, copy_grade, color_versions,
-node_set and auto_color, on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
-write back and compares the grades of every other item using the same media, on other
+node_set, auto_color and magic_mask, on items of one video track. Each plans first (plan_sha), refuses bad input, reads every
+write back (but for magic_mask, whose track nothing reads) and compares the grades of every other item using the same media, on other
 timelines and on this track, before and after (a change there is a leak). A timeline whose
 name does not end ' [auto]' is warned and snapshotted first (rpresolve.snapshot).
 
@@ -20,7 +20,8 @@ create_group, remove_from_group and rename_version (Project.AddColorGroup,
 TimelineItem.RemoveFromColorGroup and RenameVersionByName; they ran and read back on Resolve
 Studio 21.2.2 on 2026-12-25). auto_color's calls (TimelineItem.ApplyAutoColor,
 SetAutoColorEnabled, GetAutoColorEnabled and ClearAutoColor, 21.2) follow the stub and are not
-run live.
+run live. magic_mask's TimelineItem.CreateMagicMask has answered False on an item nobody had
+drawn on (T21); a track of a drawn mask and RegenerateMagicMask are not run live.
 """
 
 import contextlib
@@ -45,6 +46,10 @@ NODE_COLORS = ("Orange", "Apricot", "Yellow", "Lime", "Olive", "Green", "Teal", 
                "Purple", "Violet", "Pink", "Tan", "Beige", "Brown", "Chocolate", "")
 # auto_color: action -> the state _auto_color must then read
 AUTO_COLOR = {"apply": "enabled", "enable": "enabled", "disable": "disabled", "clear": "none"}
+# magic_mask: the modes of TimelineItem.CreateMagicMask
+MASK_MODES = {"F": "forward", "B": "backward", "BI": "both ways"}
+MASK_NOTE = ("the call's answer is the only evidence: no scripting call reads a mask's track back, "
+             "so a person must look at the mask over the whole clip")
 
 
 def _floats(v, n):
@@ -654,3 +659,74 @@ def auto_color(resolve, project_name, timeline, action, items, track=1, dry_run=
 
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
                   one, sig=lambda it: (_node_sig(it), _auto_color(it)), current=True)
+
+
+def _on_page(resolve, *pages):
+    """Whether one of `pages` is the open page, the first of them opened when none is. For use
+    inside a UISnapshot, which puts the page back."""
+    if api._safe_call(resolve, "GetCurrentPage") in pages:
+        return True
+    api._safe_call(resolve, "OpenPage", pages[0])
+    return api._safe_call(resolve, "GetCurrentPage") == pages[0]
+
+
+def magic_mask(resolve, project_name, timeline, action, items, track=1, mode=None,
+               dry_run=False, project_id=None, check_cancel=None, expect_sha=None):
+    """One of, on named items of one video track: track (TimelineItem.CreateMagicMask in `mode`,
+    a MASK_MODES key) or regenerate (RegenerateMagicMask). Neither draws: a person draws the
+    mask on screen first, and without a stroke CreateMagicMask answered False (T21).
+
+    Nothing is read back, since no call reads a mask's track. `ok` is that the call answered
+    True, `verified` is false and `note` says who must look. `mask_nodes` are the nodes whose
+    tools list a Magic Mask. That shows the node has the tool; an empty mask is listed too
+    (T19), so it says nothing of a stroke or a track, and an item that lists none is warned.
+    The real run makes the timeline current and opens the Color page, neither of them known to
+    be needed. The timeline's playhead is part of the plan, since whether a track starts from
+    it is not known. Refused: a mode the action does not take or lacks, an item with no node
+    graph, a remote grade version."""
+    if action not in ("track", "regenerate"):
+        raise Refused("action must be track or regenerate")
+    if mode not in (MASK_MODES if action == "track" else (None,)):
+        raise Refused(f"track needs mode, one of {', '.join(MASK_MODES)}; regenerate takes none")
+    pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
+                                            list(items), f"magic mask {action}")
+    policy = snapshot.not_auto(tl.GetName(), "the tracked mask")
+    targets, warnings = [], []
+    for n in sorted(items):
+        it = all_items[n - 1]
+        g = grade.read_grade(it)
+        if not g:
+            raise Refused(f"item {n}: it has no node graph")
+        if (g.get("version") or {}).get("type") == "remote":
+            raise Refused(f"item {n}: its grade version is remote, shared with every timeline "
+                          "using the clip")
+        nodes = [x["index"] for x in g["nodes"]
+                 if any("magic mask" in str(t).lower() for t in x["tools"] or [])]
+        if not nodes:
+            warnings.append(f"#{n} {it.GetName()}: no node of its graph lists a Magic Mask, and "
+                            "CreateMagicMask answers False where nobody has drawn one (T21); a "
+                            "person draws the stroke on the Color page first")
+        targets.append({"index": n, "name": it.GetName(), "media_id": _media_id(it),
+                        "mask_nodes": nodes, "fingerprint": g["fingerprint"]})
+    playhead = api._safe_call(tl, "GetCurrentTimecode")
+    sha = plan_sha("magic_mask", pin.unique_id, tl.GetUniqueId(), track, action, mode, playhead,
+                   [(t["index"], t["name"], t["mask_nodes"], t["fingerprint"]) for t in targets])
+    out = _out(pin, tl, track, [{k: v for k, v in t.items() if k != "fingerprint"}
+                                for t in targets], [], warnings, sha, dry_run, policy)
+    out.update(action=action, mode=mode, playhead=playhead, verified=False, note=MASK_NOTE)
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run; run the dry run again")
+
+    def one(it, t):
+        if not _on_page(resolve, "color"):
+            return False, {"returned": None, "not_called": "the Color page could not be opened"}
+        try:
+            said = it.CreateMagicMask(mode) if action == "track" else it.RegenerateMagicMask()
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        return said is True, {"returned": said, "mask_nodes": t["mask_nodes"]}
+
+    return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
+                  one, current=True)

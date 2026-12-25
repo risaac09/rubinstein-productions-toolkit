@@ -722,6 +722,38 @@ def auto_color(args, ctx):
         return _go("auto_color", args, run, ctx)
 
 
+def magic_mask(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action, mode = args["action"], args.get("mode")
+        r = gradewrite.magic_mask(
+            ctx.session.get(), args["project"], args["timeline"], action, args["items"],
+            track=args["track"], mode=mode, dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        call = f"CreateMagicMask('{mode}')" if action == "track" else "RegenerateMagicMask()"
+        where = f"on '{r['timeline']['name']}' V{r['timeline']['track']}"
+        if r["dry_run"]:
+            r["summary"] = (
+                f"would call {call} on {len(r['targets'])} item(s) {where}"
+                + (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
+                + "; it can take a long time, and nothing will be read back: " + r["note"]
+                + _how(r))
+        else:
+            r["applied"] = sum(1 for x in r["results"] if x["ok"])
+            r["summary"] = (
+                f"{call} answered True for {r['applied']} of {len(r['results'])} item(s) "
+                f"{where}; NOT VERIFIED: {r['note']}"
+                + (f"; THE GRADE CHANGED on {len(r['leaks'])} item(s) elsewhere" if r["leaks"]
+                   else "; no other item's grade changed") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("magic_mask", args, run, ctx)
+
+
 def export_frame(args, ctx):
     _require_sha(args)
     path = _abs(args["path"], "path")
@@ -2342,6 +2374,36 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         auto_color, title="Apply, switch or clear automatic colour",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "magic_mask",
+        "Track, or regenerate, the Magic Mask a person has already drawn on named items of one "
+        "video track: track (TimelineItem.CreateMagicMask with mode F forward, B backward or "
+        "BI both ways) or regenerate (RegenerateMagicMask, no mode). It draws nothing: the "
+        "stroke is a screen step on the Color page, and CreateMagicMask answered False on an "
+        "item nobody had drawn on (T21). NOTHING IS READ BACK: no scripting call reads a "
+        "mask's track, so the call's answer is the only evidence, `verified` is always false "
+        "and a person must look at the mask over the whole clip; a preview of a re-tracked "
+        "mask can be stale (T52). mask_nodes are the nodes that list a Magic Mask tool, which "
+        "an empty mask does too; an item with none is warned. " + WARN + "Refused: a mode "
+        "missing for track or given for regenerate, an item with no node graph, a remote "
+        "grade version. " + LEAK + "Another item's mask cannot be compared. The real run "
+        "makes the timeline current, opens the Color page and puts the UI back. It holds the "
+        "Resolve lock while it tracks, so give few items; a cancel stops before the next one. "
+        "A track of a drawn mask is not run live yet, nor is regenerate. Dry run first; the "
+        "real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": ["track", "regenerate"]},
+            "mode": {"type": "string", "enum": list(gradewrite.MASK_MODES),
+                     "description": "For track: F forward, B backward, BI both ways."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 25,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        magic_mask, title="Track or regenerate a drawn Magic Mask",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",

@@ -312,6 +312,16 @@ class Item(Thumbnails, Fake):
         self.auto_color = None
         return True
 
+    mask_drawn = False  # a person has drawn a Magic Mask stroke on it
+
+    def CreateMagicMask(self, mode):  # False at once where nobody has drawn (T21, seen live)
+        _log(self, "CreateMagicMask", self.uid, mode)
+        return self.mask_drawn
+
+    def RegenerateMagicMask(self):  # what it answers is not seen live
+        _log(self, "RegenerateMagicMask", self.uid)
+        return self.mask_drawn
+
     def Stabilize(self):
         _log(self, "Stabilize", self.uid)
         hook = self.__dict__.get("on_stabilize")

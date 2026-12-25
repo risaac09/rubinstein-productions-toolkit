@@ -150,6 +150,7 @@ class TestDestructiveHint(unittest.TestCase):
                    "transform_apply", "vertical_apply", "apply_grade",
                    "cdl_apply", "copy_grade", "color_versions", "item_effect_set", "node_set",
                    "auto_color",
+                   "magic_mask",
                    "smart_reframe", "normalize_audio"}
         marked = {t.name for t in server.build_registry().list()
                   if t.annotations.get("destructiveHint")}

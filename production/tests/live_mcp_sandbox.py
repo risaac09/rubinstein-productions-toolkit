@@ -93,6 +93,7 @@ FAILS = []
 # Write tools every run calls with no material of its own (copy_grade needs two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
+             "magic_mask",
              "item_effect_set", "export_frame",
              "export_thumbnails", "export_lut", "apply_effect",
              "link_proxies", "relink"}
@@ -499,6 +500,20 @@ def main():
                                            for w in r.get("warnings") or []) == (n == 1),
                   f"auto_color {action} on item 1, read back, no leak "
                   f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+        # Magic Mask on item 1 of the copy. The run cannot draw a stroke, so with no mask in the
+        # node list a track must answer False (T21) and be reported as that, never as verified.
+        # What the calls answer on a mask the copied timeline brought along, and what
+        # regenerate answers without one, is printed and only held to be reported as it came.
+        for action, more in (("track", {"mode": "F"}), ("regenerate", {})):
+            err, r = c.both("magic_mask", **P, timeline=dup_name, action=action, items=[1], **more)
+            row = ((r or {}).get("results") or [{}])[0]
+            said, drawn = (row.get("detail") or {}).get("returned"), (row.get("detail")
+                                                                      or {}).get("mask_nodes")
+            check(not err and r.get("verified") is False and r.get("leaks") == []
+                  and isinstance(said, bool) and row.get("ok") is said
+                  and (said is False or bool(drawn) or action == "regenerate"),
+                  f"magic_mask {action} reported the call's own answer, unverified, no leak "
+                  f"(answered {said}, mask nodes {drawn})")
         # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
         # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
         # the copy with its default settings, is disabled, and both are read with item_effects.
