@@ -9,7 +9,7 @@ Every command in sections 1 to 5 was run in a clean shell (`env -i` with only `H
 ## Before you start
 
 - macOS with `ffmpeg` on `PATH` (Homebrew: `/opt/homebrew/bin`). Stills development needs macOS (Apple's RAW engine).
-- Python: `~/.venvs/rp-tools/bin/python` for `rpstills`, `lutlab` and `vertcut`. The `rpresolve` modules (sound, edit) need only `numpy`; the system `python3` with numpy works, so does the same venv.
+- Python: `~/.venvs/rp-tools/bin/python`, made by the README's [Testing](../README.md#testing) commands. The `rpresolve` modules (sound, edit) need only `numpy`, which a fresh Mac's `python3` does not have, so the blocks below use the venv too.
 - Every command starts from the toolkit's `production/` folder.
 - **Outputs go outside any git tree.** The stills, `lutlab`, `interchange`, `roomtone` and `mixbuild` commands refuse a folder inside a repository, so use `~/media-out/...`, not a path in a clone.
 - Replace the paths in the `export` lines; leave everything else as written.
@@ -55,16 +55,17 @@ Dialogue (`dx.wav`, mono or stereo) plus a music bed, ducked under speech, with 
 
 ### Once: the denoise model
 
-The `boom` and `lav` presets denoise with RNNoise, which needs a model file (the toolkit ships none). Any `.rnnn` model works; the smoke runs used the standard one:
+The `boom` and `lav` presets denoise with RNNoise, which needs a model file (the toolkit ships none). Any `.rnnn` model works. The smoke runs used `std.rnnn` from [richardpl/arnndn-models](https://github.com/richardpl/arnndn-models) (archived, no licence stated). Put a model at this path, or change the path:
 
 ```bash
 export RPRESOLVE_RNNOISE_MODEL=~/.local/share/rp-models/rnnoise/std.rnnn
-test -f "$RPRESOLVE_RNNOISE_MODEL" && echo model ok
+test -f "$RPRESOLVE_RNNOISE_MODEL" && echo model ok || echo "no model at $RPRESOLVE_RNNOISE_MODEL"
 ```
 
 ### The job
 
 ```bash
+export PY=~/.venvs/rp-tools/bin/python
 export JOB=~/media-out/mix-job1          # outside any git tree
 mkdir -p "$JOB/spec"
 cp ~/footage/dx.wav ~/footage/music.wav "$JOB/spec/"
@@ -88,7 +89,7 @@ mix:
     - speechnorm: {key: dialogue, i: -22}
 EOF
 
-python3 -m rpresolve.mixbuild render "$JOB/spec/spec.yaml" --out "$JOB/render" --report
+$PY -m rpresolve.mixbuild render "$JOB/spec/spec.yaml" --out "$JOB/render" --report
 ```
 
 ### The target loudness, and why there is no limiter
@@ -112,7 +113,7 @@ Files: `$JOB/render/mix.wav`, `stems/`, `export/DX.wav` and `MX.wav`, `render.js
 ### Ear check (numbers are not listening)
 
 ```bash
-python3 -m rpresolve.mixbuild ab --out "$JOB/ab" "$JOB/spec/dx.wav" "$JOB/render/stems/dialogue.wav" --start 14 --seconds 20 --seed 1
+$PY -m rpresolve.mixbuild ab --out "$JOB/ab" "$JOB/spec/dx.wav" "$JOB/render/stems/dialogue.wav" --start 14 --seconds 20 --seed 1
 ```
 
 It cuts the same 20 s from each file, matches their loudness, shuffles them to A and B, and seals the key in `$JOB/ab/sealed/key.json`. Listen to `A.wav` and `B.wav`, say which, then open the key. On a noisy outdoor clip the untreated file won once against RNNoise alone, so the preset is a starting chain, not a promise.
@@ -135,12 +136,14 @@ Camera log to a working space, a look on top, a check frame. Details: [lutlab-cs
 ```bash
 export PY=~/.venvs/rp-tools/bin/python
 export C=~/media-out/colour-job1                      # outside any git tree
-export SHOT=~/footage/shot1.MOV                       # a clip, or a folder of frames, in the camera's log
+export SHOT=~/footage/shot1.MOV                       # a clip, or a folder of frames, in camera log
 
 $PY -m lutlab cst --from vlog --to r709 --out "$C/cst"
 $PY -m lutlab lutstats check "$C/cst/vlog-to-r709-65.cube" --from vlog --to r709
 $PY -m lutlab balance "$SHOT" --camera gh7 --frames 6 --out "$C/balance"
 ```
+
+`lutlab` does not overwrite: to run a block again, add `--overwrite` or give a new folder.
 
 `--camera` takes `gh7`, `s5ii` or another house camera; `--space vlog` works for any V-Log camera. `balance` finds the face on each sampled frame and the neutral (a white or grey garment or card below it). A chart or a frame with no face needs both boxes by hand: `--face X Y W H` and `--neutral-box X0 Y0 X1 Y1`, normalised 0..1 from the top left. Note the two differ: the face is origin and size, the neutral is two corners. `--matte vision` (macOS) restricts the neutral to the person, for a shot where a pale wall or someone else's shirt sits in the garment's row, and adds the skin sector to take into Colour Slice; see [lutlab-balance.md](lutlab-balance.md#person-matte).
 
@@ -175,8 +178,6 @@ export SRC=~/footage/interview.mp4                    # a clip with speech
 export E=~/media-out/edit-job1                        # outside any git tree
 mkdir -p "$E"
 
-# `copy` prints the folder name; point SRC at one clip in it
-export SRC="$W/ingest/CAM_A-<id6>/clip.mov"
 $PY resolve_workflow.py transcribe "$SRC" --backend mlx-whisper --out "$E/words.json" --srt "$E/words.srt"
 $PY resolve_workflow.py wordsnap "$E/words.json" "$SRC" --out "$E/snapped.json"
 $PY resolve_workflow.py pacing --words "$E/snapped.json" --captions "$E/words.srt"
@@ -201,8 +202,10 @@ Two candidates in, one lettered sheet out. One decision per message: see [media-
 ```bash
 export PY=~/.venvs/rp-tools/bin/python
 export R=~/media-out/review-job1                      # outside any git tree
+export CUBE_A=~/media-out/colour-job1/cst/vlog-to-r709-65.cube      # two cubes to compare, here the ones section 3 writes
+export CUBE_B=~/media-out/colour-job1/balance/shot1.cube
 
-$PY -m lutlab apply look-a.cube look-b.cube --frame ~/footage/frame.jpg --width 1000 --out "$R/cand"
+$PY -m lutlab apply "$CUBE_A" "$CUBE_B" --frame ~/footage/frame.jpg --width 1000 --out "$R/cand"
 $PY -m rpstills absheet "$R"/cand/frame*.png --out "$R/look-01" --seed 7 --title "Look 01"
 ```
 
@@ -225,7 +228,13 @@ mkdir -p "$W/ingest" "$W/reel" "$W/out"
 
 ```bash
 ./offload.sh id "$CARD"
-./offload.sh copy "$CARD" "$W/ingest" --cam CAM_A
+./offload.sh copy "$CARD" "$W/ingest" --cam CAMA
+```
+
+Set `SRC` to one clip in the folder `copy` printed (it keeps the card's own folders), then transcribe:
+
+```bash
+export SRC="$W/ingest/CAMA-<id6>/DCIM/<folder>/<clip>.MOV"
 $PY resolve_workflow.py transcribe "$SRC" --backend mlx-whisper --out "$W/reel/words.json" --srt "$W/reel/words.srt"
 ```
 
@@ -285,7 +294,7 @@ The log lands in `$W/review/events.jsonl`. Only the person's own `go` counts; Cl
 One decision per message. For a lettered, blind choice of one clip's crop or hook, render the variants:
 
 ```bash
-../tools/vertcut/vertcut cut "$SRC" "$W/reel/cuts.tsv" --words "$W/reel/words.json" --show SW --episode 999 --guest Test --only 1 --review --variant x=0 --variant x=-0.4 -o "$W/ab"
+../tools/vertcut/vertcut cut "$SRC" "$W/reel/cuts.tsv" --words "$W/reel/words.json" --show SW --episode 999 --guest Test --only r01 --review --variant x=0 --variant x=-0.4 -o "$W/ab"
 ```
 
 For renders you already have (2 to 4 of the same reel):
@@ -300,20 +309,20 @@ Send the sheet alone, read the key (`$W/ab.key`, `$W/ab2.key`) only after the le
 
 ```bash
 cat > "$W/reel/boxes.json" <<'EOF'
-[{"label": "caption", "box": [0.1, 0.55, 0.9, 0.7]}]
+[{"label": "caption", "box": [0.1, 0.55, 0.9, 0.645]}]
 EOF
 F="$W/out/social_9x16/SW999_Test_01_<slug>_9x16.mp4"
 mkdir -p "$W/reel/stubs"
 $PY resolve_workflow.py deliver-check "$F" --dest social_9x16 --boxes "$W/reel/boxes.json" --review-log "$W/review/events.jsonl" --ledger-row "$W/reel/stubs/SW999_Test_01.jsonl"
 $PY resolve_workflow.py qc "$F" --dest social_9x16 --words "$W/reel/words.json"
-$PY resolve_workflow.py release-check "$W/out/social_9x16" --titles "$W/reel/titles.tsv" --review-log "$W/review/events.jsonl" --stubs "$W/reel/stubs"
 ```
 
-`boxes.json` holds each caption's or super's box as fractions of the frame (x0, y0, x1, y1); `captionlint --boxes-out` writes one for you. `--ledger-row` writes one row stub per file (keep one file each in `stubs/`); with the review log it fills the approval field. `release-check` also reads a `SHA256SUMS` file and a `titles.tsv` (`file`, tab, `title`), so write them before it runs:
+`boxes.json` holds each caption's or super's box as fractions of the frame (x0, y0, x1, y1); `captionlint --boxes-out` writes one for you. `--ledger-row` writes one row stub per file (keep one file each in `stubs/`); with the review log it fills the approval field. `release-check` also reads a `SHA256SUMS` file and a `titles.tsv` (`file`, tab, `title`), with a title row and a stub for each file. Write them, then run it:
 
 ```bash
 (cd "$W/out/social_9x16" && shasum -a 256 *.mp4 > SHA256SUMS)
 printf 'SW999_Test_01_<slug>_9x16.mp4\tTest reel one\n' > "$W/reel/titles.tsv"
+$PY resolve_workflow.py release-check "$W/out/social_9x16" --titles "$W/reel/titles.tsv" --review-log "$W/review/events.jsonl" --stubs "$W/reel/stubs"
 ```
 
 The `approval` row WARNs until the log holds a `gate` `approve` or `go` line that names the file and its review copy. The person says yes; you record it, then run `deliver-check` and `release-check` again:
@@ -359,7 +368,8 @@ A hold on the release is logged the same way, with `--choice hold --review-copy 
 | `mixbuild`: arnndn model refused | `RPRESOLVE_RNNOISE_MODEL` unset or not an absolute path | Export it to an existing `.rnnn` file |
 | `interchange` or `pacing`: "audio_lead at a change of source is not supported" | A split edit would take sound from two files | Remove the `audio_lead` or `audio_tail` there. `cut`, `assemble_timeline` and the draft renderer do not build a split edit and do not refuse it: their output names each `audio_lead` and `audio_tail` as not built |
 | `cut`: "UNREFRAMED ... several sources" | A 9:16 or 1:1 is planned for one source | Pass `make_9x16` false; the 16:9 is built from all sources |
-| `lutlab balance`: `no_neutral` or `no_face` | No white or grey reference below a found face, or no face at all (a chart) | Add `--face` and `--neutral-box`, or `--wb-from SHOT` for a shot in the same light |
+| `lutlab balance`: `no_neutral` or `no_face` | No white or grey reference below a found face, or no face at all (a chart) | Add `--face` and `--neutral-box`, or `--wb-from SHOT` for a shot in the same light. Add `--overwrite` if the first run wrote to the same `--out` |
+| `lutlab`: `FileExistsError`, or an error that is only file paths | The outputs exist already, and `lutlab` does not overwrite | Add `--overwrite`, or give a new `--out` |
 | `gate-packet` or `vertcut cut`: stops on the review gate | The batch is over 30 minutes or would replace an output, and no `go` is logged | Send the packet, log the person's `go`, pass `--reviewed` and `--review-log` |
 | `reel-spans`: a FAIL row | A quoted phrase is not in the transcript, or the span is reversed | Read the hint, fix the quote, run again; the row is left out of the worksheet |
 | `vertcut cut`: exit 2 on the hook | The hook text fails `hooklint` (nine words, two lines of 16 characters, no em-dash or emoji) | Shorten it in the person's own words, or pass `--no-hook` |
