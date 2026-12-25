@@ -776,6 +776,30 @@ class TestCommandLine(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(ic.main([mpath, "--format", "edl", "--out", named + ".edl"]), 0)
 
+    def test_out_through_a_missing_folder_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            named, mpath = os.path.join(d, "named.mov"), os.path.join(d, "m.json")
+            with open(named, "wb") as f:
+                f.write(b"camera original")
+            cases = [("named.mov", os.path.join("nodir", "..", "named.mov"))]  # a relative value
+            if os.path.exists(os.path.join(d, "NAMED.MOV")):  # a case-insensitive volume
+                cases.append((named, os.path.join(d, "nodir", "..", "NAMED.MOV")))
+            here = os.getcwd()
+            os.chdir(d)
+            try:
+                for value, out in cases:
+                    with self.subTest(out=out):
+                        with open(mpath, "w", encoding="utf-8") as f:
+                            json.dump(dict(manifest([{"in": 1.0, "out": 2.0}], fps=25), words=value), f)
+                        err = io.StringIO()
+                        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                            code = ic.main([mpath, "--format", "edl", "--out", out])
+                        self.assertEqual(code, 2)
+                        with open(named, "rb") as f:
+                            self.assertEqual(f.read(), b"camera original")
+            finally:
+                os.chdir(here)
+
     def test_out_never_replaces_the_manifest_or_the_source(self):
         src = os.path.join(self.dir, "take.mov")
         with open(src, "wb") as f:

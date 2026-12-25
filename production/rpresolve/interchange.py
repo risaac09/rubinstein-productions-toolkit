@@ -685,16 +685,17 @@ def run(args):
         if problem:
             raise paths.OutputRefused(problem)
         manifest = cutlist.load_manifest(args.manifest, allow_no_speech=True)
+        out = os.path.realpath(args.out)  # what write_report replaces: "missing/.." drops out here
         for key, p in [("", args.manifest), *_strings(manifest)]:  # any key may name a file
-            if p and ((os.path.exists(args.out) and os.path.exists(p) and os.path.samefile(args.out, p))
-                      or (os.path.isabs(p) and os.path.realpath(args.out) == os.path.realpath(p))):
+            if p and ((os.path.exists(out) and os.path.exists(p) and os.path.samefile(out, p))
+                      or (os.path.isabs(p) and out == os.path.realpath(p))):
                 what = f"the manifest's {key}" if key else "the manifest"
                 raise paths.OutputRefused(f"--out {args.out} is {what}; write the "
                                           f"{args.format} elsewhere")
         text, rep = build(manifest, args.format, clip=args.clip, fps=args.fps,
                           media_root=args.media_root, title=args.title)
         from resolve_survey import write_report  # atomic: temp file, then replace
-        write_report(args.out, text)  # a hard link into a git tree keeps its old content
+        write_report(out, text)  # a hard link into a git tree keeps its old content
     except (OSError, ValueError) as e:  # InterchangeError, CutlistError, OutputRefused, bad JSON
         print(f"interchange: {e}", file=sys.stderr)
         return 2
