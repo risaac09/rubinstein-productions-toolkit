@@ -7,17 +7,20 @@ output_blanking sets the black bars of a timeline or of single items, with Timel
 TimelineItem.SetOutputBlanking and GetOutputBlanking and the item's
 SetUseTimelineForOutputBlanking and GetUseTimelineForOutputBlanking (Resolve 21.1).
 
-None of these calls is run live. Two things follow the stub and are guarded here, since they
-decide what a value means:
-- The stub calls each value "blanking in pixels" of its side, so the four are read as the
-  width of four bars. The Resolve window may count Bottom and Right from the top left corner
-  instead. A reading that does not fit as four bars is refused, before any write.
+The setters are not run live. Two things decide what a value means and are guarded here:
+- The stub calls each value "blanking in pixels" of its side, but an untouched 3840x2160
+  timeline read Bottom 2160 and Right 3840 on Resolve Studio 21.2.2 (2026-12-25, T71). So the
+  four are taken as the edges of the picture, counted from the top left corner: the tool takes
+  the size of each bar and _edges turns it into those numbers. A reading that is no such
+  picture area is refused, before any write, and so is an output resolution that is not the
+  timeline's, since which of the two the pixels count in is not known.
 - An item that follows its timeline answers an empty dict. That is a state of its own here,
   apart from a reading that failed (None), which refuses the write.
 
 copy_attributes is the Edit page's Paste Attributes, TimelineItem.CopyAttributes (21.1.2; its
-changelog entry says "on Edit and Cut pages", so one of the two is opened for the call). It is
-not run live. What the scripting API can read of each attribute is in read_attributes, and
+changelog entry says "on Edit and Cut pages", so one of the two is opened for the call). It ran
+on 21.2.2 for a zoom, a grade and an effect; a source with no clip colour left the target's as
+it was (T73). What the scripting API can read of each attribute is in read_attributes, and
 what such a read leaves out is in COVERS; the result keeps what was confirmed, what read the
 same before and what could not be read apart. Left out: LEFT_OUT.
 
@@ -25,13 +28,15 @@ set_properties is the part of transform_apply that writes with TimelineItem.SetP
 of an item's values in one call: by README.md every key and value is checked before any is
 applied, so all of them are set or none is. It also says a value past its range is clipped, so
 a value out of the stub's range is refused here. rotation, zoom, pan and tilt stay with
-workflows.transform_apply and its one SetProperty call per value. SetProperties is not run live.
+workflows.transform_apply and its one SetProperty call per value. SetProperties ran on 21.2.2:
+every key read back as written but AnchorPointY, which read back as another number (T72).
 
-clip_state sets an item's render cache for its colour output (SetColorOutputCache, a bool by the
-stub) and its Fusion output (SetFusionOutputCache, a string by the stub, which names auto,
-enabled and disabled and not how they are spelled), and switches an item on or off
-(SetClipEnabled). None of these setters is run live. The words are sent as the stub writes them,
-and an answer is read by STATE_WORDS; one it does not hold counts as not read, and is shown.
+clip_state sets an item's render cache for its colour output (SetColorOutputCache) and its
+Fusion output (SetFusionOutputCache), and switches an item on or off (SetClipEnabled, which ran
+on 21.2.2). The stub gives the two cache calls a bool and a string; 21.2.2 refused both and
+answered the getters with the cache constants' numbers (T74), so those numbers, README.txt's
+cache_value, are what is sent. That form is not run live. An answer is read by STATE_WORDS; one
+it does not hold counts as not read, and is shown.
 
 The writes keep gradewrite's plan, snapshot, UI restore and leak check, with the blanking or
 the attributes compared as well as the grade.
@@ -102,9 +107,9 @@ COMPOSITE_MODES = (
 # clip_state: state -> (the TimelineItem getter, the setter, {the word asked: what is sent})
 STATES = {
     "color_cache": ("GetIsColorOutputCacheEnabled", "SetColorOutputCache",
-                    {"enabled": True, "disabled": False}),
+                    {"enabled": 1, "disabled": 0}),
     "fusion_cache": ("GetIsFusionOutputCacheEnabled", "SetFusionOutputCache",
-                     {w: w for w in ("auto", "enabled", "disabled")}),
+                     {"auto": -1, "enabled": 1, "disabled": 0}),
     "clip_enabled": ("GetClipEnabled", "SetClipEnabled", {"enabled": True, "disabled": False})}
 CACHE_WORDS = ("auto", "enabled", "disabled")
 # clip_state's actions -> (the state each writes, the word it writes, None for `cache`'s)
@@ -137,19 +142,39 @@ def item_blanking(item):
             "own": read_blanking(item)}
 
 
-def _fits(blanking, size):
-    """Whether the four bars leave a picture inside `size` (an item's empty dict does)."""
-    top, bottom, left, right = (blanking.get(s, 0) for s in SIDES)
-    return (min(top, bottom, left, right) >= 0
-            and left + right < size[0] and top + bottom < size[1])
+def _edges(blanking, size):
+    """Bar sizes as the picture's edges from the top left corner, which is how Resolve counts
+    them (T71). The same sum turns edges back into bar sizes."""
+    return {"Top": blanking["Top"], "Bottom": size[1] - blanking["Bottom"],
+            "Left": blanking["Left"], "Right": size[0] - blanking["Right"]}
 
 
-def _known(name, blanking, size):
-    """Refused where the blanking `name` has now does not fit as four bars."""
-    if not _fits(blanking, size):
-        raise Refused(f"{name} now reads {blanking}, which leaves no picture as four bars in "
-                      f"{size[0]}x{size[1]}: this build may count Bottom and Right from the top "
-                      "left corner, so what a value would do is not known; set it on screen")
+def _fits(edges, size):
+    """Whether the four edges hold a picture inside `size`."""
+    return (0 <= edges["Top"] < edges["Bottom"] <= size[1]
+            and 0 <= edges["Left"] < edges["Right"] <= size[0])
+
+
+def _known(name, edges, size):
+    """Refused where the blanking `name` has now is no picture area in `size` (an item's empty
+    dict, which uses the timeline's, is fine)."""
+    if edges and not _fits(edges, size):
+        raise Refused(f"{name} now reads {edges}, which is no picture area in {size[0]}x"
+                      f"{size[1]} counted from the top left corner, as Resolve 21.2.2 counts "
+                      "it, so what a value would do is not known; set it on screen")
+
+
+def _one_size(project, tl, size):
+    """Refused where the output resolution reads as another than the timeline's: which of the
+    two the blanking counts in is not known, and a wrong guess would read as bars."""
+    if str(api._safe_call(tl, "GetSetting", "timelineOutputResMatchTimelineRes")) == "1":
+        return
+    for key, now in zip(("timelineOutputResolutionWidth", "timelineOutputResolutionHeight"), size):
+        got = api._safe_call(tl, "GetSetting", key) or api._safe_call(project, "GetSetting", key)
+        if got not in (None, "") and api._as_number(got) != now:
+            raise Refused(f"the output resolution of '{tl.GetName()}' is not its own "
+                          f"{size[0]}x{size[1]} ({key} reads {got}); which of the two the "
+                          "blanking counts in is not known, so set it on screen")
 
 
 def output_blanking(resolve, project_name, timeline, action, items=None, blanking=None,
@@ -158,12 +183,15 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
     """One of: set_timeline (the timeline's blanking becomes `blanking`), set_items (each named
     item of one video track gets `blanking` of its own and stops using the timeline's),
     follow_timeline (each named item uses the timeline's again). `blanking` is {Top, Bottom,
-    Left, Right}, the pixels of each bar, 0 for none; all four are needed. Each write is read
-    back through a fresh read, and that read decides ok; the call's own answer is `returned`.
-    An item whose own blanking does not read back is put back to the timeline's when it used
-    that before. Refused: bars that leave no picture in the timeline's resolution, a blanking
-    now that does not fit as bars, a state that cannot be read. A timeline or item already in
-    the asked state writes nothing."""
+    Left, Right}, the pixels of each bar, 0 for none; all four are needed. What Resolve is sent
+    and answers are the picture's edges (_edges): `edges` holds the ones asked for, and
+    `current` and `read_back` are Resolve's numbers as they came, while `blanking` and
+    `timeline_blanking` are bar sizes. Each write is read back through a fresh read, and that
+    read decides ok; the call's own answer is `returned`. An item whose own blanking does not
+    read back is put back to the timeline's when it used that before. Refused: bars that leave
+    no picture in the timeline's resolution, an output resolution of another size, a blanking
+    now that is no picture area, a state that cannot be read. A timeline or item already in the
+    asked state writes nothing."""
     if action not in BLANKING_ACTIONS:
         raise Refused(f"action must be one of {', '.join(BLANKING_ACTIONS)}")
     if (blanking is None) != (action == "follow_timeline"):
@@ -183,7 +211,9 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
     if None in size:
         raise Refused(f"the resolution of '{tl.GetName()}' could not be read, so the bars "
                       "cannot be checked against it")
-    if blanking and not _fits(blanking, size):
+    _one_size(project, tl, size)
+    edges = blanking and _edges(blanking, size)
+    if edges and not _fits(edges, size):
         raise Refused(f"{blanking} leaves no picture in the {size[0]}x{size[1]} of "
                       f"'{tl.GetName()}'")
     now_tl = read_blanking(tl)
@@ -193,10 +223,10 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
                       "planned or read back")
     _known(f"'{tl.GetName()}'", now_tl, size)
     policy = snapshot.not_auto(tl.GetName(), "the output blanking")
-    goal = FOLLOWS if action == "follow_timeline" else {"uses_timeline": False, "own": blanking}
+    goal = FOLLOWS if action == "follow_timeline" else {"uses_timeline": False, "own": edges}
     targets, unchanged = [], []
     if action == "set_timeline":
-        (unchanged if now_tl == blanking else targets).append(
+        (unchanged if now_tl == edges else targets).append(
             {"name": tl.GetName(), "current": now_tl})
     for n in sorted(items or []):
         it = all_items[n - 1]
@@ -211,18 +241,19 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
     sha = plan_sha("output_blanking", pin.unique_id, tl.GetUniqueId(), track, action, blanking,
                    size, now_tl, [(t.get("index"), t["name"], t["current"]) for t in targets])
     out = gradewrite._out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
-    out.update(action=action, blanking=blanking, resolution=list(size), timeline_blanking=now_tl)
+    out.update(action=action, blanking=blanking, edges=edges, resolution=list(size),
+               timeline_blanking=_edges(now_tl, size))
     if action == "set_timeline":
         out["timeline"] = {"name": tl.GetName(), "unique_id": tl.GetUniqueId()}
     if not dry_run:
         gradewrite._recheck(resolve, project, tl, out, lambda x, r: (
-            read_blanking(x) == blanking if x is tl else item_blanking(x) == goal))
+            read_blanking(x) == edges if x is tl else item_blanking(x) == goal))
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again")
     if action == "set_timeline":
-        return _set_timeline(resolve, project, pm, pin, tl, blanking, now_tl, out, policy)
+        return _set_timeline(resolve, project, pm, pin, tl, edges, now_tl, out, policy)
 
     def one(it, t):
         now = item_blanking(it)
@@ -237,7 +268,7 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
                 said["SetUseTimelineForOutputBlanking"] = it.SetUseTimelineForOutputBlanking(
                     action == "follow_timeline")
             if action == "set_items":
-                said["SetOutputBlanking"] = it.SetOutputBlanking(dict(blanking))
+                said["SetOutputBlanking"] = it.SetOutputBlanking(dict(edges))
         except Exception as e:
             said["error"] = f"{type(e).__name__}: {e}"
         back = item_blanking(it)
@@ -254,7 +285,7 @@ def output_blanking(resolve, project_name, timeline, action, items=None, blankin
                              sig=lambda it: (gradewrite._sig(it), item_blanking(it)))
 
 
-def _set_timeline(resolve, project, pm, pin, tl, blanking, now, out, policy):
+def _set_timeline(resolve, project, pm, pin, tl, edges, now, out, policy):
     """output_blanking's set_timeline: the write, its read-back, and what else could change:
     the blanking of every other timeline and of every video item of this one."""
     if policy:
@@ -274,15 +305,15 @@ def _set_timeline(resolve, project, pm, pin, tl, blanking, now, out, policy):
                           "so nothing was changed; make it current and run the dry run again")
         pin.check(pm)
         try:
-            said = tl.SetOutputBlanking(dict(blanking))
+            said = tl.SetOutputBlanking(dict(edges))
         except Exception as e:
             said = f"{type(e).__name__}: {e}"
         back = read_blanking(tl)
-    out["results"] = [{"name": tl.GetName(), "ok": back == blanking,
+    out["results"] = [{"name": tl.GetName(), "ok": back == edges,
                        "detail": {"read_back": back, "returned": said}}]
     out["leaks"] = [label for (label, x, read), b in zip(watched, before) if read(x) != b]
     out["ui_restore_problems"] = out.get("ui_restore_problems", []) + snap.problems
-    out["exit_status"] = 1 if back != blanking or out["leaks"] else 0
+    out["exit_status"] = 1 if back != edges or out["leaks"] else 0
     return out
 
 
@@ -384,7 +415,10 @@ def _paste_warnings(n, name, asked, now, grade_default):
         if a in asked and now[a]:
             out.append(f"#{n} {name}: it carries {len(now[a])} {kind} effect(s) already "
                        f"({', '.join(str(i) for i, _ in now[a])}); whether {a} replaces them "
-                       "or adds to them is not known, so a second run may add copies")
+                       "or adds to them is not known" + (
+                           " for other effects than the source's (the same one pasted twice "
+                           "stayed one on 21.2.2)" if kind == "ofx" else
+                           ", so a second run may add copies"))
     for a in ("flags", "markers"):
         if a in asked and now[a]:
             out.append(f"#{n} {name}: its {len(now[a])} {a} may be replaced or added to "
@@ -408,7 +442,8 @@ def copy_attributes(resolve, project_name, timeline, source, targets, attributes
     changed length is a leak.
 
     Refused: no attribute or a name not in COVERS (LEFT_OUT says why), the source among the
-    targets, a videoPlugins or fusionEffects the source has none of, a LISTS attribute that
+    targets, a videoPlugins, fusionEffects or clipColor the source has none of (a paste does
+    not take the target's colour away, T73), a LISTS attribute that
     cannot be read on the source or a target (a paste may add to it), and for colorCorrection
     an item with no node graph or a target on a remote grade version. A target is written even
     when it reads as the source already, since most reads are partial, unless every named
@@ -445,6 +480,9 @@ def copy_attributes(resolve, project_name, timeline, source, targets, attributes
     none = [a for a in ("videoPlugins", "fusionEffects") if a in asked and not src_now[a]]
     if none:
         raise Refused(f"source item {source} has no effect to copy as {' or '.join(none)}")
+    if "clipColor" in asked and src_now["clipColor"] == "":
+        raise Refused(f"source item {source} has no clip colour, and Resolve 21.2.2 leaves the "
+                      "target's as it is then; leave clipColor out")
     warnings = [f"{a}: not read on the source, so its paste cannot be confirmed"
                 for a in asked if src_now[a] is None]
     if "retimeEffect" in asked:
@@ -576,7 +614,8 @@ def set_properties(resolve, project_name, timeline, items, track=1, dry_run=Fals
     values go to the item in one SetProperties call, with the timeline current, since the crop
     and anchor values are taken to be in the current timeline's pixels as Pan and Tilt are
     (T27). GetProperties before and after decides ok: every value asked reads as asked and
-    nothing else changed. The call's own answer is `returned`. Refused beside _wanted's cases:
+    nothing else changed; `differs` names each value that reads otherwise, as anchor_y did on
+    21.2.2 (T72), which the plan warns of. The call's own answer is `returned`. Refused beside _wanted's cases:
     an entry with rotation, zoom, pan or tilt, a property that cannot be read. An item that
     holds every value already is left alone."""
     mixed = sorted({k for e in items for k in e if k != "index" and k not in PROPERTY_KEYS})
@@ -608,6 +647,10 @@ def set_properties(resolve, project_name, timeline, items, track=1, dry_run=Fals
             if held.get(section) is False and any(p.startswith(prefix) for p in props):
                 warnings.append(f"#{n} {row['name']}: {section} reads False, so the value may "
                                 "not show until that section is switched on in the Inspector")
+        if props.get("AnchorPointY"):
+            warnings.append(f"#{n} {row['name']}: anchor_y -30 read back as -25.3125 on Resolve "
+                            "21.2.2 though the call answered True (T72), so it may land at "
+                            "another value; look at a frame")
         if all(_near(now[p], v) for p, v in props.items()):
             unchanged.append({**row, "why": "the item already carries these values"})
             continue
@@ -638,9 +681,11 @@ def set_properties(resolve, project_name, timeline, items, track=1, dry_run=Fals
         back = _properties(it) or {}
         detail = {"read_back": {p: back.get(p) for p in t["props"]}, "returned": said,
                   "also_changed": {p: back.get(p) for p in {**before, **back}
-                                   if p not in t["props"] and not _near(before.get(p), back.get(p))}}
-        return (all(_is_read(p, back.get(p)) and _near(back[p], v) for p, v in t["props"].items())
-                and not detail["also_changed"]), detail
+                                   if p not in t["props"] and not _near(before.get(p), back.get(p))},
+                  "differs": {p: {"asked": v, "read_back": back.get(p)}
+                              for p, v in t["props"].items()
+                              if not (_is_read(p, back.get(p)) and _near(back[p], v))}}
+        return not (detail["differs"] or detail["also_changed"]), detail
 
     return gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
                              check_cancel, policy, one, current=True,
@@ -716,7 +761,7 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
     leak, and `linked_changed` names it. Each write is made with the timeline current and read back with the
     getter: that read decides ok, with every other state of the item reading as before. The
     detail has the word read, Resolve's own `answer`, what was `sent` and what the setter
-    `returned`. Refused: a word the action does not take, a state that reads as none of the
+    `returned`; `refused` says that the setter answered False and nothing changed. Refused: a word the action does not take, a state that reads as none of the
     words. An item already in the asked state writes nothing."""
     if action not in STATE_ACTIONS:
         raise Refused(f"action must be one of {', '.join(STATE_ACTIONS)}")
@@ -786,7 +831,7 @@ def clip_state(resolve, project_name, timeline, action, items, cache=None, track
         changed = {s: after[s] for s in STATES if s != state and after[s] != before[s]}
         return back == want and not changed, {
             "read_back": back, "answer": answer, "sent": sends[want], "returned": said,
-            "also_changed": changed}
+            "refused": said is False and after == before, "also_changed": changed}
 
     out = gradewrite._write(resolve, project, pm, pin, tl, all_items, targets, out,
                             check_cancel, policy, one, current=True,

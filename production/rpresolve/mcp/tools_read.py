@@ -841,8 +841,9 @@ def register(registry):
         "Check the source text of one .dctl file with Resolve.ValidateDCTL (Resolve 21.2): "
         "valid true, or false with Resolve's error text. Fails, and never says valid, when "
         "the call is missing, fails, or reports no error for a text that is no DCTL. Only the "
-        "text is sent, so an #include may not be found. Read-only; needs Resolve running and "
-        "no project. Not run live yet.",
+        "text is sent, so an #include may not be found. Resolve 21.2.2 said of a function with "
+        "its whole body on one line that it has no return value: put the return on a line of its "
+        "own before trusting that error. Read-only; needs Resolve running and no project.",
         {"type": "object", "properties": {
             "path": {"type": "string", "minLength": 1,
                      "description": f"Absolute .dctl path, up to {DCTL_MAX_BYTES} bytes."}},

@@ -5,7 +5,8 @@ compared with the source after the call, and what was confirmed, what read the s
 what could not be read stay apart; a paste that adds effects is told from one that replaces
 them; anything else that changed fails the run.
 
-CopyAttributes is the 21.2 stub's and is not run live.
+CopyAttributes ran on Resolve Studio 21.2.2 for framing, a grade and an effect; a source with no
+clip colour left the target's as it was there (T73), as the fake does.
 
 Run: /usr/bin/python3 -m unittest tests.test_copy_attributes
 """
@@ -143,8 +144,9 @@ class TestCopyAttributes(Base):
         self.fx(self.items[1], BLUR)
         dry, real, detail = self.paste("videoPlugins")
         self.assertIn(f"#2 B001: it carries 1 ofx effect(s) already ({BLUR}); whether "
-                      "videoPlugins replaces them or adds to them is not known, so a second run "
-                      "may add copies", dry["warnings"])
+                      "videoPlugins replaces them or adds to them is not known for other effects "
+                      "than the source's (the same one pasted twice stayed one on 21.2.2)",
+                      dry["warnings"])
         self.assertEqual((detail["confirmed"], detail["added_to"], real["exit_status"]),
                          (["videoPlugins"], [], 0))
         self.items[0].paste_adds = self.items[1].paste_adds = True
@@ -324,9 +326,15 @@ class TestCopyAttributes(Base):
         self.paste("opacity")
         self.assertNotIn("OpenPage", self.names())
 
+    def test_a_source_with_no_clip_colour_is_refused(self):
+        self.items[1].clip_color = "Blue"
+        with self.assertRaisesRegex(workflows.Refused, "item 1 has no clip colour"):
+            call("copy_attributes", self.args("clipColor", "opacity"), self.resolve)
+        self.assertEqual(self.sent(), [])
+
     def test_a_target_left_out_is_read_again_with_the_timeline_current(self):
-        for source_color, item in (("", self.items[1]), ("Teal", self.items[0])):
-            with mock.patch.object(rf.Item, "GetClipColor", lambda it: source_color if
+        for item in (self.items[1], self.items[0]):
+            with mock.patch.object(rf.Item, "GetClipColor", lambda it: "Teal" if
                                    self.project.current is not self.look or it is not item
                                    else "Orange"):
                 self.assertRaisesRegex(workflows.Refused, "#2 B001 no longer reads",

@@ -5,7 +5,8 @@ current and read back, whatever way a build spells its answer; an answer that is
 known words is not read, and refuses. An item is switched on or off; the plan of a disable says
 that it leaves the picture and the render, and sound that switches along is a leak.
 
-The calls are the 21.2 stub's and are not run live.
+SetClipEnabled ran on Resolve Studio 21.2.2. The cache setters refused the stub's bool and words
+there (T74), as the fakes do; the numbers sent now are not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_clip_state
 """
@@ -53,18 +54,30 @@ class TestCaches(StateBase):
             _, real = self.run_state("color_cache", 1, cache="enabled")
         self.assertEqual((current, self.project.current), ([self.look], self.edit))
         self.assertEqual((real["results"][0]["detail"], real["leaks"], real["exit_status"]),
-                         ({"read_back": "enabled", "answer": True, "sent": True,
-                           "returned": True, "also_changed": {}}, [], 0))
+                         ({"read_back": "enabled", "answer": 1, "sent": 1, "returned": True,
+                           "refused": False, "also_changed": {}}, [], 0))
         self.assertEqual(self.journal(), ["started", "finished"])
-        for word in ("enabled", "disabled", "auto"):
+        for word, number in (("enabled", 1), ("disabled", 0), ("auto", -1)):
             _, real = self.run_state("fusion_cache", 1, 2, cache=word)
             self.assertEqual(([i.fusion_cache for i in self.items], real["exit_status"]),
-                             ([word, word, "auto"], 0))
-        self.assertEqual(self.sets(), [("SetColorOutputCache", True)] + [
-            ("SetFusionOutputCache", w) for w in ("enabled", "disabled", "auto") for _ in "12"])
+                             ([number, number, -1], 0))
+        self.assertEqual(self.sets(), [("SetColorOutputCache", 1)] + [
+            ("SetFusionOutputCache", w) for w in (1, 0, -1) for _ in "12"])
         dry, real = self.run_state("fusion_cache", 1, cache="auto")
         self.assertEqual((dry["targets"], dry["unchanged"][0]["why"], real["results"]),
                          ([], "it already reads auto", []))
+
+    def test_a_call_resolve_refuses_is_said_to_be_refused(self):
+        for action, setter, said, refused in (
+                ("color_cache", "SetColorOutputCache", False, True),
+                ("fusion_cache", "SetFusionOutputCache", False, True),
+                ("fusion_cache", "SetFusionOutputCache", True, False)):
+            with mock.patch.object(rf.Item, setter, lambda it, v: said):
+                _, real = self.run_state(action, 1, cache="enabled")
+            row = real["results"][0]
+            self.assertEqual((row["ok"], row["detail"]["refused"], real["exit_status"],
+                              "RESOLVE REFUSED #1" in real["summary"]),
+                             (False, refused, 1, refused))
 
     def test_an_answer_is_read_however_it_is_spelled_and_shown_as_it_came(self):
         for answer, word in ((True, "enabled"), ("Enabled", "enabled"), (" ON ", "enabled"),
@@ -88,7 +101,7 @@ class TestCaches(StateBase):
             _, real = self.run_state("fusion_cache", 1, cache="enabled")
         self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]["read_back"],
                           real["results"][0]["detail"]["sent"], real["exit_status"]),
-                         (False, "auto", "enabled", 1))
+                         (False, "auto", 1, 1))
         takes = rf.Item.SetFusionOutputCache
         with mock.patch.object(rf.Item, "SetFusionOutputCache",
                                lambda it, v: takes(it, v) and None):
@@ -211,7 +224,7 @@ class TestEnabled(StateBase):
                          ([False, True, False], [], [], 0))
         self.assertEqual(real["results"][0]["detail"], {
             "read_back": "disabled", "answer": False, "sent": False, "returned": True,
-            "also_changed": {}})
+            "refused": False, "also_changed": {}})
         dry, real = self.run_state("enable", 1, 2, 3)
         self.assertEqual(([t["index"] for t in dry["targets"]],
                           [t["index"] for t in dry["unchanged"]]), ([1, 3], [2]))

@@ -580,7 +580,11 @@ def transform_apply(args, ctx):
                                       "transform", what="properties or grade")
         for x in r["results"]:
             if not x["ok"]:
-                r["summary"] += f"; #{x['index']} {x['name']} FAILED: {x['detail']}"
+                d = x["detail"]
+                r["summary"] += f"; #{x['index']} {x['name']} FAILED: " + (", ".join(
+                    f"{p} reads {v['read_back']}, asked {v['asked']}"
+                    for p, v in d["differs"].items()) + " (the rest reads as asked)"
+                    if d.get("differs") and not d["also_changed"] else str(d))
         return r
 
     def run():
@@ -858,6 +862,10 @@ def clip_state(args, ctx):
         what = (f"set the render cache of the {output} output to {r['wanted']} on" if output else
                 args["action"])
         r["summary"] = _items_summary(r, what, f"did {what}", "clip state", what="state")
+        no = [f"#{x['index']}" for x in r["results"] if x["detail"].get("refused")]
+        if no:
+            r["summary"] += (f"; RESOLVE REFUSED {', '.join(no)}: the call answered False and "
+                             "the state reads as before, so set it on screen")
         if args["action"] == "disable" and r["targets"]:
             r["summary"] += ("; a disabled clip is out of the picture and of every render until "
                              "it is enabled")
@@ -2662,8 +2670,9 @@ def register(registry):
         "composite mode instead: all of an item's values in one TimelineItem.SetProperties, "
         "which sets all or none. These cannot share a call with rotation, zoom, pan or tilt. "
         "A value out of range is refused, since Resolve would clip it; a property that cannot "
-        "be read is refused; another property that changed fails the item. SetProperties is "
-        "not run live yet. Dry run first; the real run needs its plan_sha.",
+        "be read is refused; another property that changed fails the item. On Resolve "
+        "21.2.2 anchor_y read back as another number than the one sent, which fails the item "
+        "and is named in `differs`. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
@@ -2855,15 +2864,15 @@ def register(registry):
         "or follow_timeline (the named items use the timeline's again; the plan's `current` "
         "keeps the values they had). An item that uses the timeline's reads as own {}, which "
         "is a state and not a failed read (null). " + WARN + "Refused: bars that leave no "
-        "picture in the timeline's resolution, a blanking now that does not fit as four bars "
-        "(a build that counts Bottom and Right from the top left corner), a state that "
-        "cannot be read. A timeline or item already in that state writes nothing. After the "
+        "picture in the timeline's resolution, an output resolution of another size, a blanking "
+        "now that is no picture area counted from the top left corner (as 21.2.2 counts it: "
+        "`edges`, `current` and `read_back` are such numbers), a state that cannot be read. A timeline or item already in that state writes nothing. After the "
         "real run what else could change is compared with before and a change is reported as "
         "a leak: for set_timeline the blanking of every other timeline and of every video "
         "item of this one; for items the blanking and grade of the other items of the track "
         "and of every item on other timelines using the same media, and this timeline's own. "
-        "The real run makes the timeline current and puts the UI back. Not run live yet. Dry "
-        "run first; the real run needs its plan_sha.",
+        "The real run makes the timeline current and puts the UI back. The setters are "
+        "not run live yet. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(attributes.BLANKING_ACTIONS)},
@@ -2897,14 +2906,14 @@ def register(registry):
         "read_back_covers says what a read leaves out, such as keyframes, effect settings "
         "and most of a grade, so look at the picture. colorCorrection REPLACES the target's "
         "grade and is warned. videoPlugins and fusionEffects may replace the target's effects "
-        "or add to them, which is not known: a target that has some is warned, and a second "
-        "run may add copies. " + WARN + "Refused: an unknown attribute, the source among the "
-        "targets, effects asked of a source with none, effects, flags or markers that cannot "
+        "or add to them, which is known only for one OFX effect pasted twice (it stayed one): a "
+        "target that has some is warned. " + WARN + "Refused: an unknown attribute, the source among the "
+        "targets, effects or a clip colour asked of a source with none, effects, flags or markers that cannot "
         "be read, and for colorCorrection an item with no node graph or a remote grade "
         "version. " + LEAK + "Their attributes are compared too, and any item of the "
         "timeline that moved or changed length is reported. The real run makes the timeline "
-        "current, opens the Edit page unless Edit or Cut is open, and puts the UI back. Not "
-        "run live yet. Dry run first; the real run needs its plan_sha.",
+        "current, opens the Edit page unless Edit or Cut is open, and puts the UI back. Dry "
+        "run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "source": {"type": "integer", "minimum": 1,
@@ -2930,12 +2939,13 @@ def register(registry):
         "the cache itself; or enable or disable (SetClipEnabled on the item). A DISABLED CLIP IS "
         "OUT OF THE PICTURE AND OF EVERY RENDER, and the plan names each. Linked sound is not "
         "switched by the call: every item on every track is compared, and one that switched "
-        "along is a leak, named in `linked_changed`. The stub names the three Fusion words without saying how they are "
-        "spelled, so the detail gives what was `sent`, Resolve's own `answer` and what the call "
-        "`returned`. " + WARN + "Refused: a word the action does not take, a state that reads as "
+        "along is a leak, named in `linked_changed`. Resolve 21.2.2 refused the cache calls with the stub's bool and "
+        "words, so the cache constants' numbers are sent, which is not run live yet; the detail "
+        "gives what was `sent`, Resolve's own `answer`, what the call `returned` and whether "
+        "Resolve `refused` it. " + WARN + "Refused: a word the action does not take, a state that reads as "
         "none of the words. An item already in that state writes nothing. " + LEAK + "The cache "
         "states and whether an item is enabled are compared too. The real run makes the timeline "
-        "current and puts the UI back. Not run live yet. Dry run first; the real run needs its plan_sha.",
+        "current and puts the UI back. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(attributes.STATE_ACTIONS)},

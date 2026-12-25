@@ -6,7 +6,7 @@ read back; values are held to the stub's ranges in the timeline's size; a call t
 with rotation, zoom, pan or tilt is refused; and rotation, zoom, pan and tilt keep their plan_sha,
 calls and results.
 
-SetProperties is the 21.2 stub's and is not run live.
+SetProperties ran on Resolve Studio 21.2.2, where anchor_y read back as another number (T72).
 
 Run: /usr/bin/python3 -m unittest tests.test_item_properties
 """
@@ -85,16 +85,31 @@ class TestSetProperties(Base):
                 "FlipY": False, "AnchorPointX": -15360.0, "AnchorPointY": 8640.0, "Pitch": 1.5,
                 "Yaw": -0.25, "CompositeMode": 5.0}
         dry, real = self.run_tool("transform_apply", self.args(entry, {"index": 2, "yaw": 1}))
-        self.assertEqual((dry["targets"][0]["props"], dry["warnings"]), (want, []))
+        self.assertEqual((dry["targets"][0]["props"], len(dry["warnings"])), (want, 1))
+        self.assertIn("anchor_y -30 read back as -25.3125", dry["warnings"][0])
         self.assertEqual(dry["targets"][0]["asked"]["composite_mode"], "screen")
         self.assertEqual(self.sets(), [want, {"Yaw": 1.0}])
         self.assertNotIn("SetProperty", self.names())
         self.assertEqual(real["results"][0]["detail"],
-                         {"read_back": want, "returned": True, "also_changed": {}})
+                         {"read_back": want, "returned": True, "also_changed": {}, "differs": {}})
         self.assertEqual((real["leaks"], real["exit_status"], real["applied"]), ([], 0, 2))
         self.assertEqual(self.journal(), ["started", "finished"])
         again = call("transform_apply", self.args(entry), self.resolve)
         self.assertEqual((again["targets"], len(again["unchanged"])), ([], 1))
+
+    def test_a_value_that_reads_otherwise_is_named(self):
+        takes = rf.Item.SetProperties
+
+        def scaled(it, p):  # what 21.2.2 did with anchor_y (T72)
+            return takes(it, {k: v * 0.84375 if k == "AnchorPointY" else v for k, v in p.items()})
+        with mock.patch.object(rf.Item, "SetProperties", scaled):
+            _, real = self.run_tool("transform_apply", self.args(
+                {"index": 1, "anchor_x": 20, "anchor_y": -30, "opacity": 80}))
+        row = real["results"][0]
+        self.assertEqual((row["ok"], row["detail"]["differs"], real["exit_status"]), (
+            False, {"AnchorPointY": {"asked": -30.0, "read_back": -25.3125}}, 1))
+        self.assertIn("FAILED: AnchorPointY reads -25.3125, asked -30.0 (the rest reads as asked)",
+                      real["summary"])
 
     def test_the_timeline_is_current_for_the_write_and_pixels_are_unknown_without_it(self):
         self.project.current = self.edit

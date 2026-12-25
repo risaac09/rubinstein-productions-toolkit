@@ -5,7 +5,8 @@ back; an item that uses its timeline's (an empty dict) is kept apart from one th
 read; bars are checked against the timeline's resolution, and so is what is there now; the
 leak check sees blanking on other timelines and items.
 
-The calls are the 21.2 stub's and are not run live.
+Resolve counts the four as the picture's edges from the top left corner (an untouched timeline
+read so on 21.2.2, T71), and the tool takes bar sizes. The setters are not run live.
 
 Run: /usr/bin/python3 -m unittest tests.test_output_blanking
 """
@@ -26,7 +27,7 @@ from rpresolve import snapshot, workflows  # noqa: E402
 
 CALLS = ("SetOutputBlanking", "SetUseTimelineForOutputBlanking")
 BARS = {"top": 276, "bottom": 276, "left": 0, "right": 0}
-SET = {"Top": 276, "Bottom": 276, "Left": 0, "Right": 0}
+SET = {"Top": 276, "Bottom": 1884, "Left": 0, "Right": 3840}  # BARS as edges of 3840x2160
 FOLLOWS = {"uses_timeline": True, "own": {}}
 OWN = {"uses_timeline": False, "own": SET}
 
@@ -47,6 +48,8 @@ class TestOutputBlanking(Base):
         dry = call("output_blanking", self.args("set_timeline"), self.resolve)
         self.assertEqual((self.sets(), dry["targets"][0]["current"], dry["resolution"]),
                          ([], rf.NO_BLANKING, [3840, 2160]))
+        self.assertEqual((dry["edges"], dry["timeline_blanking"], dry["blanking"]["Bottom"]),
+                         (SET, {"Top": 0, "Bottom": 0, "Left": 0, "Right": 0}, 276))
         self.assertIn("would set the output blanking of 'Look [auto]' to top 276", dry["summary"])
         self.assertNotIn("CHECK THE TRACK", dry["summary"])
         current = []
@@ -118,15 +121,35 @@ class TestOutputBlanking(Base):
             with self.assertRaisesRegex(workflows.Refused, "resolution .* could not be read"):
                 call("output_blanking", self.args("set_timeline"), self.resolve)
 
-    def test_a_reading_that_counts_from_the_corner_is_refused(self):
-        corner = {"Top": 0, "Bottom": 2160, "Left": 0, "Right": 3840}
-        self.own(self.items[0], corner)
+    def test_a_reading_that_is_no_picture_area_is_refused(self):
+        bars = {"Top": 0, "Bottom": 0, "Left": 0, "Right": 0}  # a build that counts bar sizes
+        self.own(self.items[0], bars)
         with self.assertRaisesRegex(workflows.Refused, "item 1 now reads .* top left corner"):
             call("output_blanking", self.args("set_items", 1), self.resolve)
-        self.look.blanking = corner
+        self.look.blanking = bars
         with self.assertRaisesRegex(workflows.Refused, "'Look \\[auto\\]' now reads"):
             call("output_blanking", self.args("set_timeline"), self.resolve)
         self.assertEqual(rf.mutating_calls(), [])
+
+    def test_all_four_sides_are_counted_from_the_corner(self):
+        for key, value in (("timelineResolutionWidth", "1000"), ("timelineResolutionHeight", "500")):
+            self.look.settings[key] = value
+        self.look.blanking = {"Top": 0.0, "Bottom": 500.0, "Left": 0.0, "Right": 1000.0}
+        sides = {"top": 1, "bottom": 2, "left": 3, "right": 4}
+        dry, real = self.run_tool("output_blanking", self.args("set_timeline", blanking=sides))
+        self.assertEqual(self.sets()[0][2], {"Top": 1, "Bottom": 498, "Left": 3, "Right": 996})
+        self.assertEqual((real["exit_status"], dry["unchanged"]), (0, []))
+        again = call("output_blanking", self.args("set_timeline", blanking=sides), self.resolve)
+        self.assertEqual((again["targets"], again["timeline_blanking"]),
+                         ([], {"Top": 1, "Bottom": 2, "Left": 3, "Right": 4}))
+
+    def test_another_output_resolution_is_refused(self):
+        self.look.settings.update(timelineOutputResolutionWidth="3840",
+                                  timelineOutputResolutionHeight="1080")
+        with self.assertRaisesRegex(workflows.Refused, "output resolution of 'Look .auto.'"):
+            call("output_blanking", self.args("set_timeline"), self.resolve)
+        self.look.settings["timelineOutputResMatchTimelineRes"] = "1"  # then the two are stale
+        call("output_blanking", self.args("set_timeline"), self.resolve)
 
     def test_refusals(self):
         cases = [(self.args("set_timeline", 1), "takes no items"),
@@ -229,7 +252,7 @@ class TestOutputBlanking(Base):
                 call("output_blanking", self.args("set_items", 1, dry_run=False,
                                                   plan_sha=dry["plan_sha"], **kw), self.resolve)
         stale(blanking={**BARS, "top": 1})
-        self.look.settings.update(timelineResolutionWidth="1920", timelineResolutionHeight="1080")
+        self.look.settings.update(timelineResolutionWidth="4096", timelineResolutionHeight="2304")
         stale()
         self.look.settings.clear()
         self.look.blanking = {**SET, "Top": 5}

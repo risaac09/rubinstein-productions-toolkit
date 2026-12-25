@@ -510,16 +510,19 @@ def main():
 
         # ValidateDCTL on a source that should pass and one that should not.
         for name, source, valid in (
+                # laid out as Blackmagic's own samples are: with the whole body on one line
+                # 21.2.2 said that the function has no return value
                 ("good", "__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, "
-                 "int p_Y, float p_R, float p_G, float p_B) { return make_float3(p_R, p_G, "
-                 "p_B); }\n", True),
+                 "int p_Y, float p_R, float p_G, float p_B)\n{\n    const float r = p_R;\n\n"
+                 "    return make_float3(r, p_G, p_B);\n}\n", True),
                 ("bad", "__DEVICE__ float3 transform(int p_Width) { return nothing\n", False)):
             dctl = os.path.join(tmp, f"{name}.dctl")
             with open(dctl, "w", encoding="utf-8") as f:
                 f.write(source)
             err, r = c.tool("validate_dctl", path=dctl)
             check(not err and r.get("valid") is valid,
-                  f"validate_dctl calls the {name} source {'valid' if valid else 'not valid'}")
+                  f"validate_dctl calls the {name} source {'valid' if valid else 'not valid'} "
+                  f"({(r.get('error') or '').strip()})")
 
         print("Refusals")
         if plain:
@@ -577,16 +580,25 @@ def main():
         for what, values in (
                 ("other", {"opacity": 80, "crop_left": 10, "crop_right": 12.5, "crop_top": 4,
                            "crop_bottom": 6, "crop_softness": 5, "crop_retain": True,
-                           "flip_x": True, "flip_y": True, "anchor_x": 20, "anchor_y": -30,
+                           "flip_x": True, "flip_y": True, "anchor_x": 20,
                            "pitch": 0.1, "yaw": -0.1, "composite_mode": "screen"}),
+                # On 21.2.2 an anchor_y of -30 among the values above read back as -25.3125
+                # (T72). Alone and twice as large, it shows whether that is a fixed ratio. Either
+                # answer passes when the tool names it.
+                ("anchor_y -30", {"anchor_y": -30}), ("anchor_y -60", {"anchor_y": -60}),
                 ("neutral", {"opacity": 100, "crop_left": 0, "crop_right": 0, "crop_top": 0,
                              "crop_bottom": 0, "crop_softness": 0, "crop_retain": False,
                              "flip_x": False, "flip_y": False, "anchor_x": 0, "anchor_y": 0,
                              "pitch": 0, "yaw": 0, "composite_mode": "normal"})):
             err, r = c.both("transform_apply", **P, timeline=dup_name,
                             items=[{"index": 1, **values}])
-            check(items_ok(err, r), f"transform_apply set {what} values of all its SetProperties "
-                  f"keys, read back, no leak ({[x['detail'] for x in (r or {}).get('results') or []]})")
+            d = ((r.get("results") or [{}])[0].get("detail")) or {}
+            named = (what.startswith("anchor_y") and not err and r.get("leaks") == []
+                     and list(d.get("differs") or {}) == ["AnchorPointY"]
+                     and not d.get("also_changed"))
+            check(items_ok(err, r) or named, f"transform_apply set {what} "
+                  f"{'or named what it reads' if 'anchor' in what else 'values of its SetProperties keys, read back'}"
+                  f", no leak ({d})")
         err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
         check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
         if "save_powergrade" in todo:
@@ -679,8 +691,9 @@ def main():
                   f"magic_mask {action} reported the call's own answer, unverified, no leak "
                   f"(answered {said}, mask nodes {drawn})")
         # Output blanking on the copy: the timeline's, then item 1's own, then item 1 back on the
-        # timeline's, then the timeline's as it was. The first plan's reading of an untouched
-        # timeline shows whether a build counts Bottom and Right as bars (0) or from the top.
+        # timeline's, then the timeline's as it was. Resolve is sent the picture's edges, since
+        # an untouched timeline read Bottom 2160 and Right 3840 on 21.2.2 (T71); this shows
+        # whether the setters count that way too.
         bars, was = {"top": 4, "bottom": 6, "left": 0, "right": 0}, None
         for action, more in (("set_timeline", {"blanking": bars}),
                              ("set_items", {"blanking": {**bars, "left": 2}, "items": [1]}),
@@ -723,13 +736,28 @@ def main():
         # item 2. The effects are pasted twice: the details show whether a paste replaces the
         # effects the target has or adds to them.
         if v1_items >= 2:
-            pastes = [["scaleX", "scaleY", "position", "opacity", "clipColor"],
+            pastes = [["scaleX", "scaleY", "position", "opacity"],
                       ["colorCorrection"]] + [["videoPlugins"]] * 2 * bool(fx)
             for names in pastes:
                 err, r = c.both("copy_attributes", **P, timeline=dup_name, source=1, targets=[2],
                                 attributes=names)
                 check(items_ok(err, r), f"copy_attributes pasted {', '.join(names)}, no leak "
                       f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+            # A clip colour goes from the item that has one to the other; a source with none is
+            # refused, since 21.2.2 left the target's as it was (T73).
+            for source, target in ((1, 2), (2, 1)):
+                err, r = c.tool("copy_attributes", **P, timeline=dup_name, source=source,
+                                targets=[target], attributes=["clipColor"])
+                if err:
+                    check("has no clip colour" in r.get("summary", ""),
+                          f"copy_attributes refuses the clip colour item {source} does not have")
+                    continue
+                err, r = c.both("copy_attributes", **P, timeline=dup_name, source=source,
+                                targets=[target], attributes=["clipColor"])
+                check(items_ok(err, r) or not err and bool(r.get("unchanged")),
+                      f"copy_attributes pasted item {source}'s clip colour, no leak "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+                break
         else:
             print("  skip  copy_attributes: the timeline has one item on V1")
         if fx:  # the run's own effect comes off item 1 again
@@ -807,15 +835,19 @@ def main():
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
         # The render cache of item 1 of the copy (it holds the comp above by now), each word in
-        # turn, ending on the ones a new item is thought to have. `answer` in the details shows
-        # how this build spells them. An item that reads as asked already writes nothing.
+        # turn, ending on the ones a new item has. 21.2.2 refused the stub's bool and words
+        # (T74), so the constants' numbers are sent now; when Resolve refuses those too, the tool
+        # must say so, and the line below shows it. An item that reads as asked writes nothing.
         for action, word in (("color_cache", "enabled"), ("color_cache", "disabled"),
                              ("fusion_cache", "enabled"), ("fusion_cache", "disabled"),
                              ("fusion_cache", "auto")):
             err, r = c.both("clip_state", **P, timeline=dup_name, action=action, items=[1],
                             cache=word)
-            check(items_ok(err, r) or not err and bool(r.get("unchanged")),
-                  f"clip_state {action} {word} on item 1, read back, no leak "
+            no = "RESOLVE REFUSED" in r.get("summary", "")
+            check(items_ok(err, r) or not err and (bool(r.get("unchanged"))
+                                                   or no and r.get("leaks") == []),
+                  f"clip_state {action} {word} on item 1, "
+                  f"{'REFUSED BY RESOLVE and said so' if no else 'read back'}, no leak "
                   f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         # Item 1 of the copy off, then on again. Its linked sound must not follow: when it does,
         # the run fails here and linked_changed says so.

@@ -201,7 +201,9 @@ class Clip(Thumbnails, Fake):
 
 
 _ITEM_IDS = itertools.count(1)
-NO_BLANKING = {"Top": 0, "Bottom": 0, "Left": 0, "Right": 0}
+# An untouched 3840x2160 timeline's output blanking as Resolve Studio 21.2.2 answered it on
+# 2026-12-25: the picture's edges from the top left corner (T71).
+NO_BLANKING = {"Top": 0, "Bottom": 2160, "Left": 0, "Right": 3840}
 # What Item.CopyAttributes copies for a few of the stub's option names.
 PASTED_PROPERTIES = {"position": ("Pan", "Tilt"), "opacity": ("Opacity",), "scaleX": ("ZoomX",),
                      "scaleY": ("ZoomY",), "flipH": ("FlipX",), "flipV": ("FlipY",)}
@@ -327,7 +329,7 @@ class Item(Thumbnails, Fake):
 
     def GetProperties(self): return dict(self.props)
 
-    def SetProperties(self, properties):  # README.md: all are set or none is; not seen live
+    def SetProperties(self, properties):  # README.md: all are set or none is
         _log(self, "SetProperties", self.uid, dict(properties))
         if not set(properties) <= set(self.props):
             return False
@@ -350,7 +352,8 @@ class Item(Thumbnails, Fake):
                     t.props = {**t.props, key: self.props.get(key)}
             for name, attr in (("clipColor", "clip_color"), ("flags", "flags"),
                                ("markers", "item_markers"), ("retimeEffect", "speed")):
-                if name in options:
+                # no colour on the source leaves the target's as it was (T73, seen live)
+                if name in options and not (name == "clipColor" and not self.clip_color):
                     setattr(t, attr, getattr(self, attr))
             for name, category in (("videoPlugins", "ofx"), ("fusionEffects", "fusion")):
                 if name in options:
@@ -383,21 +386,24 @@ class Item(Thumbnails, Fake):
         self.own_blanking = dict(blanking)
         return True
 
-    # The render cache of an item's two outputs, answered as the stub says (a bool, a string) and
-    # not seen live.
-    color_cache, fusion_cache = False, "auto"
+    # The render cache of an item's two outputs. Seen on 21.2.2: the getters answer the cache
+    # constants' numbers, and the setters refuse the stub's bool and words (T74). That they take
+    # the numbers is not seen live.
+    color_cache, fusion_cache = 0, -1
 
     def GetIsColorOutputCacheEnabled(self): return self.color_cache
     def GetIsFusionOutputCacheEnabled(self): return self.fusion_cache
 
     def SetColorOutputCache(self, enabled):
         _log(self, "SetColorOutputCache", self.uid, enabled)
+        if isinstance(enabled, bool) or enabled not in (0, 1):
+            return False
         self.color_cache = enabled
         return True
 
     def SetFusionOutputCache(self, value):
         _log(self, "SetFusionOutputCache", self.uid, value)
-        if value not in ("auto", "enabled", "disabled"):
+        if isinstance(value, bool) or value not in (-1, 0, 1):
             return False
         self.fusion_cache = value
         return True
