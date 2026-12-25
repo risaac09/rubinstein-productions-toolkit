@@ -711,6 +711,50 @@ def output_blanking(args, ctx):
         return _go("output_blanking", args, run, ctx)
 
 
+def copy_attributes(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = attributes.copy_attributes(
+            ctx.session.get(), args["project"], args["timeline"], args["source"],
+            args["targets"], args["attributes"], track=args["track"],
+            source_track=args.get("source_track"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        src = r["source"]
+        what = (f"{', '.join(r['attributes'])} of V{src['track']} #{src['index']} "
+                f"{src['name']}")
+        if r["dry_run"] or not r["results"]:
+            r["summary"] = _items_summary(r, f"paste {what} onto", "", "")
+            return r
+        r["applied"] = sum(1 for x in r["results"] if x["ok"])
+        r["summary"] = (f"pasted {what} onto {r['applied']} of {len(r['results'])} item(s) on "
+                        f"'{r['timeline']['name']}' V{r['timeline']['track']}")
+        for key, text in (("confirmed", "reads as the source's now"),
+                          ("already_matched", "read the same before, so the read cannot tell"),
+                          ("unread", "COULD NOT BE READ BACK"),
+                          ("differs", "READS DIFFERENTLY FROM THE SOURCE"),
+                          ("also_changed", "CHANGED UNASKED"),
+                          ("source_changed", "THE SOURCE ITEM CHANGED"),
+                          ("not_written", "NOTHING PASTED"),
+                          ("before_any_retry", "EFFECTS WERE OR MAY HAVE BEEN ADDED; look at "
+                                               "the item in Resolve before any retry")):
+            hit = {}
+            for x in r["results"]:
+                got = x["detail"].get(key) if isinstance(x["detail"], dict) else None
+                for a in [""] if got is True or isinstance(got, str) else got or []:
+                    hit.setdefault(a, []).append(f"#{x['index']}")
+            for a, on in hit.items():
+                r["summary"] += f"; {a + ' ' if a else ''}{text} ({', '.join(on)})"
+        r["summary"] += (f"; ATTRIBUTES LEAKED to, or moved, {len(r['leaks'])} item(s)"
+                         if r["leaks"] else "; no other item changed") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("copy_attributes", args, run, ctx)
+
+
 def node_set(args, ctx):
     _require_sha(args)
 
@@ -2388,6 +2432,44 @@ def register(registry):
          "required": ["project", "timeline", "action"],
          "additionalProperties": False},
         output_blanking, title="Set output blanking (black bars)",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "copy_attributes",
+        "Paste named attributes of one item (source) onto other items (targets) of the same "
+        "timeline: the Edit page's Paste Attributes, TimelineItem.CopyAttributes, on video "
+        "tracks. attributes is an explicit list; group names (allVideoAttributes and the "
+        "like) and the audio attributes are not taken, and rippleSequence is left out because "
+        "it moves other clips. Each target's attributes are read before and after and "
+        "compared with the source's. The detail lists per attribute: confirmed (reads as the "
+        "source's now and did not before), already_matched (read so before too), unread "
+        "(could not be read back), differs, and also_changed (nobody asked). An item with an "
+        "unread or already_matched one also needs the call to answer True (`returned`). "
+        "read_back_covers says what a read leaves out, such as keyframes, effect settings "
+        "and most of a grade, so look at the picture. colorCorrection REPLACES the target's "
+        "grade and is warned. videoPlugins and fusionEffects may replace the target's effects "
+        "or add to them, which is not known: a target that has some is warned, and a second "
+        "run may add copies. " + WARN + "Refused: an unknown attribute, the source among the "
+        "targets, effects asked of a source with none, effects, flags or markers that cannot "
+        "be read, and for colorCorrection an item with no node graph or a remote grade "
+        "version. " + LEAK + "Their attributes are compared too, and any item of the "
+        "timeline that moved or changed length is reported. The real run makes the timeline "
+        "current, opens the Edit page unless Edit or Cut is open, and puts the UI back. Not "
+        "run live yet. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "source": {"type": "integer", "minimum": 1,
+                       "description": "The item to copy from (raw track position)."},
+            "source_track": {"type": "integer", "minimum": 1,
+                             "description": "The source's video track (default: track)."},
+            "targets": {"type": "array", "minItems": 1, "maxItems": 500,
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "Raw positions on track (timeline_items)."},
+            "attributes": {"type": "array", "minItems": 1, "uniqueItems": True,
+                           "items": {"type": "string", "enum": list(attributes.COVERS)}},
+            **DRY_RUN},
+         "required": ["project", "timeline", "source", "targets", "attributes"],
+         "additionalProperties": False},
+        copy_attributes, title="Paste attributes onto other items",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "node_set",

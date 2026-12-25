@@ -59,9 +59,9 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 77 tools: 8 reads, 29 offline tools
+tool must name that project. There are 78 tools: 8 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 40
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 41
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
@@ -69,7 +69,7 @@ writes.
 `audio_state`, with `item_effects` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 74
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 75
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -143,6 +143,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `auto_color` | write, changes an item | One `action` on the automatic colour of named items of one video track, each read back with `GetAutoColorEnabled` (Resolve 21.2): `apply` (`TimelineItem.ApplyAutoColor`; it replaces an auto colour the item has, and the plan says so), `enable` or `disable` (`SetAutoColorEnabled`) or `clear` (`ClearAutoColor`). The result says which frame each item was analysed at. Makes the timeline current for the write and puts the UI back. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#auto_color). |
 | `magic_mask` | write, changes an item | Track (`track` with `mode` `F`, `B` or `BI`, `TimelineItem.CreateMagicMask`) or `regenerate` (`RegenerateMagicMask`) the Magic Mask a person has already drawn on named items of one video track. It draws nothing: without a stroke the call answers False (T21). Nothing reads a mask's track back, so the result gives the call's answer, `verified` is false, and a person must look. Full profile only; a track of a drawn mask is not run live yet. More: [tool notes](resolve-traps.md#magic_mask). |
 | `output_blanking` | write, changes a timeline or an item | Black bars in pixels per side (`blanking`: `top`, `bottom`, `left`, `right`), each read back: `set_timeline` (`Timeline.SetOutputBlanking`), `set_items` (named items of one video track get their own, `TimelineItem.SetOutputBlanking`) or `follow_timeline` (the items use the timeline's again). Checked against the timeline's resolution. An item that uses the timeline's is a state of its own, apart from one that cannot be read. Makes the timeline current for the write and puts the UI back. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#output_blanking). |
+| `copy_attributes` | write, changes an item | Paste named `attributes` of one item (`source`, on `source_track`) onto other items (`targets` on `track`) of the same timeline with `TimelineItem.CopyAttributes`, the Edit page's Paste Attributes. Each target is read before and after and compared with the source, and the result says per attribute what was confirmed, what read the same before and what could not be read back. `colorCorrection` replaces the grade; effects may be added again on a second run. No `rippleSequence`, group names or audio attributes. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#copy_attributes). |
 | `item_effect_set` | write, changes an item | One `action` on named items of one video track, each read back through `TimelineItem.GetEffects`: `add` (`category` and `effect_id`, an id `Resolve.GetEffectsList` lists), `enable` or `disable` (by `effect_id`, or by `category` and 1-based `index`) or `move` (to `to_index`). An added effect has its default settings; its settings are a screen step, and there is no remove. Separate from `apply_effect`. Makes the timeline current for the write and puts the UI back. Full profile only; `enable`, `disable` and `move` are not run live yet (T69). More: [tool notes](resolve-traps.md#item_effect_set). |
 | `export_frame` | write | One frame of a timeline (`frame`, 0-based from its start) to an image file with `Timeline.ExportFrame` (new in Resolve 21.2): the graded picture, or a region (`roi`: `x`, `y`, `width`, `height` as fractions of the frame; jpg and png only), capped to `max_dimension` on the long edge if given. With `compare` it writes an off and on pair in one call: the frame as it is, then with named colour nodes or one item effect switched off, then each switched back on. More: [tool notes](resolve-traps.md#export_frame). |
 | `export_thumbnails` | write | Up to 100 frames of one source as one labelled grid image with `ExportThumbnails` (Resolve 21.2): a `timeline`, one `item` of it (raw position on `track`), or `clip`, a media pool clip whose cells are source frames with no timeline grade claimed. `frames` are 0-based offsets from the source's start, `labels` replace the offsets drawn over the cells, and `max_dimension` caps the whole sheet. Reports width, height, columns and rows. Changes nothing in the project. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#export_thumbnails). |

@@ -202,6 +202,9 @@ class Clip(Thumbnails, Fake):
 
 _ITEM_IDS = itertools.count(1)
 NO_BLANKING = {"Top": 0, "Bottom": 0, "Left": 0, "Right": 0}
+# What Item.CopyAttributes copies for a few of the stub's option names.
+PASTED_PROPERTIES = {"position": ("Pan", "Tilt"), "opacity": ("Opacity",), "scaleX": ("ZoomX",),
+                     "scaleY": ("ZoomY",), "flipH": ("FlipX",), "flipV": ("FlipY",)}
 
 
 class Effect(Fake):
@@ -311,6 +314,41 @@ class Item(Thumbnails, Fake):
     def ClearAutoColor(self):
         _log(self, "ClearAutoColor", self.uid)
         self.auto_color = None
+        return True
+
+    # CopyAttributes (Resolve 21.1.2) and what reads its attributes, as the stub describes them
+    # and not seen live. paste_adds: the effects join the target's instead of replacing them.
+    clip_color, flags, item_markers, speed, paste_adds = "", (), {}, 100.0, False
+
+    def GetProperties(self): return dict(self.props)
+    def GetClipColor(self): return self.clip_color
+    def GetFlagList(self): return list(self.flags)
+    def GetMarkers(self): return dict(self.item_markers)
+    def GetSpeed(self): return {"Percentage": self.speed}
+
+    def CopyAttributes(self, targets, options):
+        _log(self, "CopyAttributes", self.uid, [t.uid for t in targets], dict(options))
+        resolve = self.handed_out_by.project.resolve
+        if resolve.page not in ("edit", "cut"):  # the changelog names these two pages
+            return False
+        for t in targets:
+            for name in options:
+                for key in PASTED_PROPERTIES.get(name, ()):
+                    t.props = {**t.props, key: self.props.get(key)}
+            for name, attr in (("clipColor", "clip_color"), ("flags", "flags"),
+                               ("markers", "item_markers"), ("retimeEffect", "speed")):
+                if name in options:
+                    setattr(t, attr, getattr(self, attr))
+            for name, category in (("videoPlugins", "ofx"), ("fusionEffects", "fusion")):
+                if name in options:
+                    t.effects = [e for e in t.effects
+                                 if self.paste_adds or e.category != category] + [
+                        Effect(t, category, e.id, e.name, e.enabled)
+                        for e in self.effects if e.category == category]
+            if "colorCorrection" in options:
+                t.graph = Graph([tuple(n) for n in self.graph.nodes], self.graph.state)
+                if "cdls" in self.__dict__:
+                    t.cdls = dict(self.cdls)
         return True
 
     # Output blanking (Resolve 21.1), as the stub describes it and not seen live: an item uses

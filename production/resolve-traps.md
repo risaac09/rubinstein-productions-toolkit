@@ -465,6 +465,31 @@ A timeline not ending ` [auto]` gets a WARNING in the dry run and is snapshotted
 
 Not run live: all six calls. That includes how a build counts Bottom and Right, what an untouched timeline reads, whether an item takes values while its flag is on the timeline's, whether the timeline must be current, whether `DuplicateTimeline` copies blanking into the snapshot, and how blanking meets a delivery with another resolution. The live harness has a case for each action and prints what the untouched copy read. Export a frame and look before delivering.
 
+### `copy_attributes`
+
+Paste named attributes of one item onto others: `TimelineItem.CopyAttributes(targets, options)`, by the stub the Edit page's Paste Attributes. `source` is a raw position on `source_track` (default `track`), `targets` are raw positions on `track`, all on video tracks of one timeline. One call is made per target. `attributes` is an explicit list, each name from the stub's `CopyAttributesOptions`:
+
+| Attribute | What a read back covers |
+|---|---|
+| `clipColor`, `flags`, `markers` | all of it |
+| `compositionMode`, `opacity`, `position`, `rotationAngle`, `anchorPoint`, `pitch`, `yaw`, `scaleX`, `scaleY`, `cropLeft`, `cropRight`, `cropTop`, `cropBottom`, `cropSoftness`, `retainImagePosition`, `flipV`, `flipH`, `retimeProcess`, `motionEstimation` | the value `GetProperties` gives; not its keyframes |
+| `retimeEffect` | the speed in percent; not a speed curve |
+| `videoPlugins`, `fusionEffects` | the effects' ids and on or off, from `GetEffects` (`ofx`, `fusion`); not their settings |
+| `colorCorrection` | each node's label, LUT, tool names, on or off and CDL; not its curves, windows, tracks or other settings |
+
+Left out: `rippleSequence`, since it moves other clips; the group names (`allVideoAttributes` and the like), since the list is to say what is copied; the three audio attributes, since the tool works on video items, whose properties held no audio key on 21.2.0.6 (T44); and `keyframeTiming`, so Resolve's default, maintain, is used.
+
+**The result keeps apart what was seen and what was not.** Each target's attributes are read before and after the call. Its detail lists `confirmed` (reads as the source's now and did not before), `already_matched` (read so before too, so the read cannot tell whether the paste took), `unread`, `differs` with both values, `added_to` (effects, flags or markers that joined what the target had), and `also_changed` (an attribute nobody asked for, the grade version or the colour group). An item is ok when nothing differs, nothing else changed and the source is as it was. With an `unread` or `already_matched` attribute the call must also have answered True (`returned`). `read_back_covers` repeats the table for the attributes asked. A match in the table's terms is not a match of the picture, so look at a frame.
+
+- `colorCorrection` replaces the target's grade. A target whose graph is not default is warned; its label, LUT and CDL stay in `current`, nothing more. A target on a remote grade version, or an item with no node graph, is refused. A paste that changes the target's colour group graphs fails (T67).
+- `videoPlugins` and `fusionEffects`: whether a paste replaces the target's effects or adds to them is not known. A target that has some is warned with their ids, since a second run may add copies and nothing here removes one. A paste that fails with more effects on the item carries `before_any_retry`. Refused: a source with none, effects that cannot be read, and a Fusion comp that `GetEffects` does not list.
+- `flags` and `markers` the target has may be replaced or added to; they are warned and kept in `current`.
+- `retimeEffect` may change an item's length. Every item of every track is compared for place and length before and after, and one that moved is in `leaks`.
+
+A second run writes again, since most reads are partial; only a call for nothing but `clipColor`, `flags` and `markers` skips a target that has them all. `position` in the dry run is in the pixels of whichever timeline is current (T27); the real run compares with the target timeline current. The real run opens the Edit page unless Edit or Cut is open, because Blackmagic's changelog says the call works "on Edit and Cut pages", and puts the UI back. A timeline not ending ` [auto]` gets a WARNING in the dry run and is snapshotted first. The leak check compares the grade and every attribute above of the track's other items and of every item on other timelines using the same media. It is in the full profile only.
+
+Not run live: `CopyAttributes` itself, which attributes it takes on which items, whether effects are replaced or added, whether a pasted grade brings its colour group along, whether a pasted speed changes an item's length, and whether `GetProperties` needs the timeline current. The live harness pastes framing, a grade and an effect (twice) onto an item of its own copy.
+
 ### `item_effect_set`
 
 One `action` per call on named items (`items`, raw track positions) of one video track, with the Resolve 21.2 calls `TimelineItem.AddEffect` and the `Effect` class, each change read back through a fresh `TimelineItem.GetEffects`. `add` takes `category` (`fusion`, `ofx` or `audio`) and `effect_id`, and is refused when `Resolve.GetEffectsList('video')` does not list that id in that category (`item_effects` with `catalog` true shows the list); an item that already carries the id is unchanged. `enable` and `disable` name the effect by `effect_id` (every effect with that id on the item, in `category` if given, else in all three) or by `category` and 1-based `index`, and set it with `Effect.SetIsEnabled`. `move` names one effect the same way and puts it at `to_index` within its category with `Effect.SetIndex`. Refused: an effect the item does not carry, a `move` whose `effect_id` matches more than one effect, a `to_index` past the category's count, an index not on the track or given twice, and effects that cannot be read (`GetEffects` answers no list, or an effect reads no id or no index number; with `effect_id` and no `category` all three categories are read). An item already in the asked state writes nothing.

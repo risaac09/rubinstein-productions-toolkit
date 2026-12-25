@@ -90,10 +90,11 @@ RETAG_PROPS = {"Input Color Space", "Data Level"}
 PG_ALBUM = "MCP live harness"
 SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grabs
 FAILS = []
-# Write tools every run calls with no material of its own (copy_grade needs two items on V1).
+# Write tools every run calls with no material of its own (copy_grade and copy_attributes need
+# two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
-             "magic_mask", "output_blanking",
+             "magic_mask", "output_blanking", "copy_attributes",
              "item_effect_set", "export_frame",
              "export_thumbnails", "export_lut", "apply_effect",
              "link_proxies", "relink"}
@@ -555,6 +556,19 @@ def main():
                   f"item_effects reads it on item 1, disabled, with an index ({on_item})")
         else:
             print("  skip  item_effect_set: no 'Resolve FX/' id in the OFX catalog")
+        # CopyAttributes from item 1 of the copy (zoomed, graded and with the effect by now) to
+        # item 2. The effects are pasted twice: the details show whether a paste replaces the
+        # effects the target has or adds to them.
+        if v1_items >= 2:
+            pastes = [["scaleX", "scaleY", "position", "opacity", "clipColor"],
+                      ["colorCorrection"]] + [["videoPlugins"]] * 2 * bool(fx)
+            for names in pastes:
+                err, r = c.both("copy_attributes", **P, timeline=dup_name, source=1, targets=[2],
+                                attributes=names)
+                check(items_ok(err, r), f"copy_attributes pasted {', '.join(names)}, no leak "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+        else:
+            print("  skip  copy_attributes: the timeline has one item on V1")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")

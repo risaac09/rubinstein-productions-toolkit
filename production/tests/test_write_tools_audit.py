@@ -152,6 +152,7 @@ class TestDestructiveHint(unittest.TestCase):
                    "auto_color",
                    "magic_mask",
                    "output_blanking",
+                   "copy_attributes",
                    "smart_reframe", "normalize_audio"}
         marked = {t.name for t in server.build_registry().list()
                   if t.annotations.get("destructiveHint")}
