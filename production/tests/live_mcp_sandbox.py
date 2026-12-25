@@ -97,7 +97,7 @@ EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "
              "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
              "magic_mask", "output_blanking", "copy_attributes",
              "item_effect_set", "export_frame",
-             "export_thumbnails", "export_lut", "still_albums", "apply_effect",
+             "export_thumbnails", "export_lut", "still_albums", "apply_effect", "settings_set",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
@@ -647,6 +647,38 @@ def main():
                   f"list_still_albums reads the album's stills ({r.get('rows')})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
+        # Settings on a second copy, so the framing cases below keep the size and scaling their
+        # plans were made for. The scaling goes to each of two values, so one of the two runs is
+        # a change; the last run gives one good and one bad value, and must keep the good one
+        # and name the bad one. The project's own settings existed before: a dry run only.
+        settings_tl = f"MCP live {stamp} settings [auto]"
+        err, r = c.both("duplicate_timeline_auto", **P, timeline=dup_name, new_name=settings_tl)
+        if check(not err and r.get("mismatches") == [], "a copy for settings_set was made"):
+            scaling = "timelineInputResMismatchBehavior"
+            for values in ({"useCustomSettings": "1", scaling: "scaleToFit"},
+                           {scaling: "scaleToCrop", "timelineResolutionWidth": 1280,
+                            "timelineResolutionHeight": 720}):
+                err, r = c.both("settings_set", **P, scope="timeline", timeline=settings_tl,
+                                settings=values)
+                check(not err and r.get("not_taken") == [] and r.get("leaks") == []
+                      and r.get("exit_status") in (0, 2),
+                      f"settings_set {values} on the copy, read back, nothing else changed "
+                      f"elsewhere (answered {r.get('returned')}, also changed "
+                      f"{r.get('also_changed')})")
+            err, r = c.both("settings_set", **P, scope="timeline", timeline=settings_tl,
+                            settings={scaling: "scaleToFit",
+                                      "timelineOutputResMismatchBehavior": "no such value"})
+            check(not err and r.get("taken") == [scaling] and r.get("not_taken") ==
+                  ["timelineOutputResMismatchBehavior"] and r.get("exit_status") == 1,
+                  "settings_set kept the good value and named the bad one "
+                  f"(answered {r.get('returned')}, {r.get('results')})")
+        err, r = c.tool("settings_set", **P, scope="project",
+                        settings={"timelineSaveThumbsInProject": "1"})
+        check(not err and bool(r.get("plan_sha")), "settings_set planned a project setting")
+        err, r = c.tool("settings_set", **P, scope="project",
+                        settings={"colorScienceMode": "davinciYRGB"})
+        check(err and "set_color_management" in r.get("summary", ""),
+              "settings_set refuses a colour setting and names set_color_management")
         if "stabilize" in todo:
             err, r = c.both("stabilize", **P, timeline=dup_name, items=[1], max_items=1)
             check(not err and r["results"] and r["results"][0]["ok"], "stabilize returned True on item 1")

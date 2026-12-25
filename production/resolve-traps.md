@@ -339,6 +339,26 @@ Make an ` [auto]` timeline the project's current one, read back, so the frame-re
 
 Set the colour-management Project Settings `ingest` needs (preset `managed`: `colorScienceMode` `davinciYRGBColorManagedv2`; preset `managed-dwg` also sets `colorSpaceTimeline` DaVinci WG/Intermediate and `colorSpaceOutput` Rec.709 Gamma 2.4, which the `[RCM]` look cubes assume; the keys were read from a hand-set project, `colorSpaceOutputGamma` then reads `Rec.709`) on the open project, each value read back and every key read again after. A project that is not fresh (it has timelines or clips in the media pool) gets a WARNING, and a real run that changes anything exports a `.drp` snapshot first. Never creates, loads or saves a project; a person makes the project in Resolve.
 
+### `settings_set`
+
+Several settings in one call: `scope` `project` (`Project.SetSettings`) or `timeline` (`Timeline.SetSettings`, with `timeline`), and `settings`, a dict of the names `GetSettings` lists and their values as text. A number is sent as text, but for `superScale`, which the stub has as a number. Only settings that read differently are sent.
+
+**A call can take in part.** Blackmagic's `README.md` says settings are applied one by one in no stated order, `useCustomSettings` first, and that when some fail the ones applied before them are kept and the answer is False. So every asked setting is read back through a fresh `GetSettings` and the result gives `taken`, `not_taken` and, per setting, `was`, `wanted` and `read_back`. Those reads decide; the call's own answer is `returned`. Nothing is rolled back. A frame rate is set as `29.97 DF` and reads as a number, so it is compared together with `timelineDropFrameTimecode`.
+
+**Colour settings are refused**, on an empty project too: colour management, ACES, HDR, LUT interpolation, the DRT and luminance settings, the general colour options and `nodeStackLayers`, since each changes how a grade already made renders. `set_color_management` sets a project's colour management from a preset, with a warning when the project holds work. The rest is a screen step.
+
+Also refused: a name `GetSettings` does not list, a value that is not text or a number, and, for a timeline:
+
+- a setting while the timeline follows the project's, unless `useCustomSettings` `1` is given in the same call. `GetSettings` then answers the project's settings, so names are also held to the timeline settings the stub lists.
+- any setting beside `useCustomSettings` `0`.
+- `useCustomSettings` `0` itself when the timeline's colour settings are not the project's. Its other settings that would move to the project's are warned one by one.
+
+`also_changed` lists settings nobody asked for that read differently after. The output size while it is set to match the timeline's, and the playback frame rate and drop frame flag that go with a frame rate, are expected and left out. A colour setting among them fails the run, since switching a timeline to its own settings is reported on a forum to change its colour management (`rpresolve/settingsguard.py`); any other ends it as needs review (`exit_status` 2). For a timeline every other timeline and the project are compared before and after; for the project, every timeline with settings of its own. A change there is in `leaks`.
+
+`scope` `project` warns how many timelines follow the project's settings and exports a `.drp` first. A timeline not ending ` [auto]` gets a WARNING and is snapshotted. The timeline is made current for the write and the UI is put back. A new size or input scaling changes how the clips of a timeline are framed, so look at it. Single settings other tools write still go through `SetSetting`, one read back at a time. It is in the full profile only.
+
+Not run live: `SetSettings` on either object, what it answers on a part failure, whether a timeline must be current for it, and whether `GetSettings` on a timeline that follows the project carries `useCustomSettings` (the tool asks `GetSetting` for it when it does not). The live harness sets a copy's scaling and size, gives one bad value beside a good one, and only plans a project setting.
+
 ### `timeline_from_clips`
 
 A new ` [auto]` timeline from media-pool clips one after another: the clips directly in a bin, or clips named by unique id, path or name, in name, path or given order (natural order, so P2 comes before P10). Picture only, on V1, following the project's frame rate and size; a clip at another rate is conformed by Resolve to real time and the plan says so. Every item is read back: the clip, its first source frame, its length, no gap or overlap. The timeline goes into the media-pool bin open in Resolve (`lands_in_bin` says which).

@@ -4,13 +4,19 @@ rpresolve.resolve21: guarded Resolve 21.1/21.2.1 write workflows:
 - normalize_audio: Timeline.NormalizeAudioLevel() with AnalyzeAudioLevels read-back
 - quick_export_review: Project.RenderWithQuickExport() gated strictly to personal [auto] drafts
 - create_project: ProjectManager.CreateProject() gated strictly to personal mode + explicit switch confirmation
+- settings_set: Project.SetSettings() and Timeline.SetSettings(), several settings in one call, each
+  read back. By Blackmagic's README the settings are applied one by one, useCustomSettings first, and a
+  False answer keeps what was applied before it. Not run live. Writes of one key stay with
+  api.set_setting_checked, and colour management with set_color_management.
 """
 
+import contextlib
 import math
 import os
+import re
 import time
 
-from . import api, colormgmt as cm, paths as rppaths, snapshot, workflows
+from . import api, colormgmt as cm, paths as rppaths, settingsguard, snapshot, workflows
 
 # Resolve lists online destinations alongside the local Quick Export presets.
 LOCAL_REVIEW_PRESETS = ("H.264 Master", "H.265 Master", "ProRes 422 HQ")
@@ -411,4 +417,207 @@ def create_project(resolve, project_name, confirm_switch_from=None, color_preset
     out["exit_status"] = 1 if out["problems"] else 0
     out["summary"] = (f"created personal project '{project_name}' with {len(out['settings_applied'])} setting(s)"
                       if not out["problems"] else f"created '{project_name}' with problems: {out['problems'][0]}")
+    return out
+
+
+# settings_set's refusals: settings that change how a grade already made renders, among them the
+# number of node stack layers a grade can use.
+COLOUR_SETTING = re.compile(
+    r"^(color(?!Gallery|Version|Keyframe)|aces|rcm|hdr|inputDRT|outputDRT|useInverseDRT|"
+    r"useCATransform|useColorSpace|use203|isAutoColor|separateColor|timelineWorkingLuminance|"
+    r"graphicsWhiteLevel|imageResizingGamma|disableFusionToneMapping|lut|3dLut|nodeStackLayers)",
+    re.IGNORECASE)
+# The 21.2 stub's TimelineSettings less useCustomSettings and the colour settings. A timeline that
+# follows its project reads as the project, whose keys do not say which a timeline has.
+TIMELINE_KEYS = (
+    "timelineResolutionWidth", "timelineResolutionHeight", "timelinePixelAspectRatio",
+    "timelineInputResMismatchBehavior", "timelineFrameRate", "timelineDropFrameTimecode",
+    "timelineInterlaceProcessing", "timelineOutputResMatchTimelineRes",
+    "timelineOutputResolutionWidth", "timelineOutputResolutionHeight",
+    "timelineOutputPixelAspectRatio", "timelineOutputResMismatchBehavior", "superScale",
+    "videoMonitorFormat", "videoMonitorUse444SDI", "videoMonitorUseLevelA",
+    "videoMonitorUseStereoSDI", "videoMonitorSDIConfiguration", "videoDataLevels",
+    "videoDataLevelsRetainSubblockAndSuperWhiteData", "videoMonitorBitDepth",
+    "videoMonitorScaling", "videoMonitorUseHDROverHDMI",
+    "videoMonitorUseMatrixOverrideFor422SDI", "videoMonitorMatrixOverrideFor422SDI")
+CUSTOM, RATE, DROP = settingsguard.FLAG, "timelineFrameRate", "timelineDropFrameTimecode"
+
+
+def _custom(tl, settings=None):
+    """'1' when the timeline has settings of its own, '0' when it follows the project's, None
+    when that was not read. GetSettings gives the project's in the second case."""
+    flag = (settings or {}).get(CUSTOM)
+    flag = str(api._safe_call(tl, "GetSetting", CUSTOM) if flag is None else flag)
+    return flag if flag in ("0", "1") else None
+
+
+def _setting(key, value):
+    """The value to send: text, as README.md has every setting but superScale (a number)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise workflows.Refused(f"{key}: a setting is text or a number, such as '1' for on (got "
+                                f"{value!r})")
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if key == "superScale":
+        if not re.fullmatch(r"[0-9]", str(value)):
+            raise workflows.Refused("superScale: 0 (auto), 1 (none), 2, 3 or 4")
+        return int(value)
+    return str(value)
+
+
+def _reads(key, want, got, asked):
+    """Whether the settings `got` hold `want` for `key`. A frame rate is set as '29.97 DF' and
+    reads as a number, with the drop frame in a setting of its own."""
+    if got.get(key) is None:
+        return False
+    if key != RATE:
+        return settingsguard._same(str(got[key]), str(want))
+    rate, drop = (re.sub(r"\s*DF$", "", str(want), flags=re.IGNORECASE),
+                  str(want).upper().endswith("DF"))
+    same = settingsguard._same(re.sub(r"\s*DF$", "", str(got[key]), flags=re.IGNORECASE), rate)
+    if DROP in asked or not (drop or rate.startswith(("29.97", "59.94"))):
+        return same
+    return same and drop == (str(got.get(DROP)) == "1" or str(got[key]).upper().endswith("DF"))
+
+
+def settings_set(resolve, project_name, scope, settings, timeline=None, dry_run=False,
+                 project_id=None, check_cancel=None, expect_sha=None):
+    """Set several settings of the open project (`scope` project) or of `timeline` (`scope`
+    timeline) in one SetSettings call, and read every one back through GetSettings. The keys
+    Resolve took are `taken` and the others `not_taken`: a partial write is kept by Resolve and
+    is not undone here. A setting nobody asked for that changed is in `also_changed`, apart from
+    those that follow an asked one (the output size while it matches the timeline's, the playback
+    frame rate); other timelines, and for a timeline the project, that changed are leaks.
+    exit_status: 1 when a key was not taken, a colour setting changed or something leaked, 2 when
+    only other settings changed.
+
+    Refused: a colour setting (COLOUR_SETTING), a key GetSettings does not list, a setting of a
+    timeline that follows the project's settings unless useCustomSettings '1' is given with it,
+    other keys beside useCustomSettings '0', and that '0' itself when the timeline's colour
+    settings are not the project's."""
+    if scope not in ("project", "timeline"):
+        raise workflows.Refused("scope must be project or timeline")
+    if (scope == "timeline") != bool(timeline):
+        raise workflows.Refused(f"scope {scope} takes " +
+                                ("no timeline" if timeline else "the timeline's name or id"))
+    if not settings:
+        raise workflows.Refused("settings is empty: name at least one setting and its value")
+    colour = sorted(k for k in settings if COLOUR_SETTING.match(k))
+    if colour:
+        raise workflows.Refused(
+            f"{', '.join(colour)}: a colour setting changes how every grade made under it renders, "
+            "so it is not set here. set_color_management sets a project's colour management, with "
+            "a warning when the project holds work; the rest is a screen step")
+    asked = {k: _setting(k, v) for k, v in settings.items()}
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+    tl = api.find_timeline(project, timeline)[1] if timeline else None
+    where = f"'{tl.GetName()}'" if tl else f"the project '{pin.name}'"
+    now, _, why = settingsguard.snapshot(tl or project)
+    if now is None:
+        raise workflows.Refused(f"the settings of {where} could not be read ({why})")
+    custom, expected, warnings = None, set(asked), []
+    if tl:
+        custom = _custom(tl, now)
+        if custom is None:
+            raise workflows.Refused(f"whether {where} has settings of its own could not be read "
+                                    f"({CUSTOM})")
+        now[CUSTOM] = custom
+        goes = asked.get(CUSTOM, custom)
+        if goes not in ("0", "1"):
+            raise workflows.Refused(f"{CUSTOM} is '0' or '1'")
+        if goes == "0" and set(asked) != {CUSTOM}:
+            raise workflows.Refused(
+                f"{where} would follow the project's settings, and a timeline's settings can only "
+                f"be changed while {CUSTOM} is '1': give it with them, or {CUSTOM} '0' alone")
+        if goes == "0" and custom == "1":
+            theirs, _, why = settingsguard.snapshot(project)
+            if theirs is None:
+                raise workflows.Refused(f"the project's settings could not be read ({why})")
+            moves = settingsguard.compare(now, theirs, (CUSTOM,))["changed"]
+            bad = [r["key"] for r in moves if COLOUR_SETTING.match(r["key"])]
+            if bad:
+                raise workflows.Refused(
+                    f"{', '.join(bad)} of {where} are not the project's, so following the "
+                    "project would change how its grades render; do it on screen")
+            expected |= {r["key"] for r in moves}
+            warnings += [f"{r['key']} of {where} goes from '{r['before']}' to the project's "
+                         f"'{r['after']}'" for r in moves]
+    unknown = sorted(k for k in asked if k not in now or
+                     custom == "0" and k != CUSTOM and k not in TIMELINE_KEYS)
+    if unknown:
+        raise workflows.Refused(f"{where} has no setting {', '.join(unknown)} (GetSettings lists "
+                                "what it has)")
+    if RATE in asked:
+        expected |= {"timelinePlaybackFrameRate", DROP}
+    plan = [{"key": k, "now": now[k], "wanted": v,
+             "action": "keep" if _reads(k, v, now, asked) else "set"} for k, v in asked.items()]
+    todo = {r["key"]: r["wanted"] for r in plan if r["action"] == "set"}
+    others = [t for t in (project.GetTimelineByIndex(i)
+                          for i in range(1, int(project.GetTimelineCount() or 0) + 1))
+              if not tl or t.GetUniqueId() != tl.GetUniqueId()]
+    if tl:
+        policy = snapshot.not_auto(tl.GetName(), "the settings") if todo else []
+    else:
+        follow = sum(_custom(t) != "1" for t in others)
+        policy = [f"{follow} timeline(s) of '{pin.name}' do not read as having settings of their "
+                  "own and change with the project's"] if follow and todo else []
+    sha = workflows.plan_sha("settings_set", pin.unique_id, scope, tl and tl.GetUniqueId(), plan)
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "scope": scope,
+           "timeline": tl and {"name": tl.GetName(), "unique_id": tl.GetUniqueId()},
+           "plan": plan, "would_change": list(todo), "taken": [], "not_taken": [],
+           "also_changed": [], "results": [], "leaks": [], "returned": None,
+           "warnings": warnings, "plan_sha": sha, "dry_run": dry_run,
+           "ui_restore_problems": [], "exit_status": 0, "policy_warnings": policy}
+    if dry_run or not todo:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise workflows.Refused("the plan changed since the dry run (a setting or a value "
+                                "differs); run the dry run again and review it")
+    if not tl:
+        snapshot.project(pm, project)
+    elif policy:
+        snapshot.timeline(project, tl)
+    watched = [(f"'{t.GetName()}'", t) for t in others if tl or _custom(t) == "1"]
+    watched += [("the project", project)] if tl else []
+    before = [settingsguard.snapshot(x)[0] for _, x in watched]
+    snap = api.UISnapshot(resolve, project)
+    with snap, (api.timeline_current(resolve, project, tl) if tl else contextlib.nullcontext()):
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        held = settingsguard.snapshot(tl or project)[0] or {}
+        if tl:
+            held[CUSTOM] = _custom(tl, held)
+        if any(held.get(k) != now[k] for k in asked):
+            raise workflows.Refused(f"the settings of {where} read differently now, so nothing "
+                                    "was set; run the dry run again")
+        try:
+            out["returned"] = (tl or project).SetSettings(dict(todo))
+        except Exception as e:
+            out["returned"] = f"{type(e).__name__}: {e}"
+        fresh = api.find_timeline(project, tl.GetUniqueId())[1] if tl else project
+        after = settingsguard.snapshot(fresh)[0] or {}
+        if tl:
+            after[CUSTOM] = _custom(fresh, after)
+    out["ui_restore_problems"] = snap.problems
+    for k, v in asked.items():
+        ok = _reads(k, v, after, asked)
+        out["results"].append({"name": k, "ok": ok, "detail": {
+            "was": now[k], "wanted": v, "read_back": after.get(k)}})
+        if k in todo or not ok:
+            out["taken" if ok else "not_taken"].append(k)
+    if {"timelineResolutionWidth", "timelineResolutionHeight"} & set(asked) and \
+            str(after.get(settingsguard.OUTPUT_MATCH, "1")) != "0":
+        expected |= set(settingsguard.OUTPUT_SIZE)
+    out["also_changed"] = settingsguard.compare(now, after, expected)["changed"]
+    for (label, x), was in zip(watched, before):
+        back = settingsguard.snapshot(x)[0]
+        if was is None:
+            out["warnings"].append(f"the settings of {label} could not be read, so a change there "
+                                   "would not be seen")
+        elif back is None or settingsguard.compare(was, back)["changed"]:
+            out["leaks"].append(label)
+    bad = any(COLOUR_SETTING.match(r["key"]) for r in out["also_changed"])
+    out["exit_status"] = (1 if out["not_taken"] or out["leaks"] or bad else
+                          2 if out["also_changed"] else 0)
     return out

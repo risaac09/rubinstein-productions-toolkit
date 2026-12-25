@@ -59,9 +59,9 @@ transcript text, so treat anything they return as private.
 ## Tools
 
 Start with `resolve_status`: it says which project is open, and every write
-tool must name that project. There are 80 tools: 9 reads, 29 offline tools
+tool must name that project. There are 81 tools: 9 reads, 29 offline tools
 (`deliver_captions` and `deliver_fix_loudness` write a file beside a render, `card_set` rewrites a card's
-record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 42
+record, `music` writes blind audition excerpts for `candidates`, and `sheets` writes contact sheets to a local folder) and 43
 writes.
 
 **Profiles and upfront token budget.** By default (`RPRESOLVE_MCP_PROFILE=core`),
@@ -69,7 +69,7 @@ writes.
 `audio_state`, with `item_effects`, `list_still_albums` and `validate_dctl` in the full profile only, 5 high-frequency offline preflight tools `detect`,
 `deliver_check`, `qc`, `balance`, `reframe_plan`, and 14 core Resolve writes),
 keeping the combined `tools/list` and `instructions` payload under 40,000 bytes
-(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 77
+(under 10,000 tokens). Set `RPRESOLVE_MCP_PROFILE=full` to list all 78
 non-frozen tools. Frozen tools (`apply_effect`, `vertical_apply`, `perceive`)
 stay hidden from `tools/list` unless `RPRESOLVE_MCP_FROZEN=1`. Every offline
 CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
@@ -119,6 +119,7 @@ CLI command in `resolve_workflow.py` remains intact regardless of MCP profile.
 | `duplicate_timeline_auto` | write | Copy a timeline to a new ` [auto]` name and compare every item with the origin. |
 | `set_current_timeline` | write | Make an ` [auto]` timeline the project's current one, read back, so the frame-reading tools (`get_image`, `perceive` on a render) can see it before its render. More: [tool notes](resolve-traps.md#set_current_timeline). |
 | `set_color_management` | write | Set the colour-management Project Settings `ingest` needs (preset `managed` or `managed-dwg`) on the open project, each value read back. More: [tool notes](resolve-traps.md#set_color_management). |
+| `settings_set` | write, changes the project or a timeline | Several settings in one `SetSettings` call, `scope` `project` or `timeline`, from `settings` (`{name: value}`, the names `GetSettings` lists), every one read back into `taken` or `not_taken`: Resolve applies them one by one and keeps what it took when another fails. Colour settings are refused (`set_color_management` sets a project's). A timeline that follows the project's settings needs `useCustomSettings` `1` with them. Full profile only; not run live yet. More: [tool notes](resolve-traps.md#settings_set). |
 | `timeline_from_clips` | write | A new ` [auto]` timeline from media-pool clips one after another: the clips directly in a bin, or clips named by unique id, path or name, in name, path or given order (natural order, so P2 comes before P10). More: [tool notes](resolve-traps.md#timeline_from_clips). |
 | `import_timeline` | write | An FCPXML file (what `rpresolve.interchange` and `reel` write) as a new ` [auto]` timeline through Resolve's `ImportTimelineFromFile`, its source clips imported into the bin open in Resolve. More: [tool notes](resolve-traps.md#import_timeline). |
 | `apply_grade` | write, destructive | A LUT on one node, or a `.drx` still checked against its label manifest, on an ` [auto]` timeline's items. |
@@ -203,7 +204,7 @@ tree and never overwrites an `.srt`.
     timeline that was current is made current again and read back, and the
     copy's items per track are counted against the original's. The write then
     goes to the original.
-  - A write that changes a pool clip or a project setting (`set_color_management`,
+  - A write that changes a pool clip or a project setting (`set_color_management`, `settings_set` with `scope` `project`,
     `relink`, `link_proxies`, `clip_keywords`, `camera_bins`, `retag_input_space`, `still_albums`, and `assemble_timeline` setting the
     Pixel Aspect Ratio of a clip already in the pool) first saves the open
     project and exports it with `ProjectManager.ExportProject` to

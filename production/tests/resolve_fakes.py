@@ -489,6 +489,26 @@ class Timeline(Thumbnails, Fake):
             got["timelineFrameRate"] = self.fps
         return got
 
+    refuse_settings = ()  # keys SetSettings answers False for
+    set_also = {}  # settings a SetSettings call changes besides
+
+    def SetSettings(self, settings):
+        # As README.md says and not seen live: useCustomSettings first, the others one by one
+        # and only while it is '1', what was applied before a failure kept.
+        _log(self, "SetSettings", dict(settings))
+        ok = True
+        for key in sorted(settings, key=lambda k: k != "useCustomSettings"):
+            if key in self.refuse_settings or (
+                    key != "useCustomSettings" and self.settings.get("useCustomSettings") != "1"):
+                ok = False
+            elif key == "timelineFrameRate":
+                self.fps = float(settings[key].split()[0])
+                self.settings["timelineDropFrameTimecode"] = str(int("DF" in settings[key]))
+            else:
+                self.settings[key] = settings[key]
+        self.settings.update(self.set_also)
+        return ok
+
     def GetItemListInTrack(self, kind, index):
         tracks = self.tracks.get(kind, [])
         if not 1 <= index <= len(tracks):
@@ -852,6 +872,16 @@ class Project(Fake):
             self.settings[key] = str(value)
             self.settings.update(self.reset_on.get(key, {}))
         return True
+
+    refuse_settings = ()  # keys SetSettings answers False for
+
+    def SetSettings(self, settings):  # as Timeline.SetSettings: one by one, not seen live
+        _log(self, "SetSettings", dict(settings))
+        for key, value in settings.items():
+            if key not in self.refuse_settings:
+                self.settings[key] = value
+                self.settings.update(self.reset_on.get(key, {}))
+        return not set(settings) & set(self.refuse_settings)
 
     def GetRenderJobList(self): return [dict(j) for j in self.jobs]
 

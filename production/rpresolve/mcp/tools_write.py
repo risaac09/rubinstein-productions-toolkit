@@ -381,6 +381,44 @@ def set_color_management(args, ctx):
         return _go("set_color_management", args, run, ctx)
 
 
+def settings_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.settings_set(
+            ctx.session.get(), args["project"], args["scope"], args["settings"],
+            timeline=args.get("timeline"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        where = (f"timeline '{r['timeline']['name']}'" if r["timeline"] else
+                 f"project '{r['project']['name']}'")
+        todo = ", ".join(f"{p['key']} '{p['now']}' -> '{p['wanted']}'" for p in r["plan"]
+                         if p["action"] == "set")
+        if not todo:
+            r["summary"] = f"nothing to set: {where} has these settings already"
+        elif r["dry_run"]:
+            r["summary"] = f"would set on {where}: {todo}" + "".join(
+                f"; {w}" for w in r["warnings"]) + _how(r)
+        else:
+            r["applied"] = len(r["taken"])
+            r["summary"] = (f"{where}: {len(r['taken'])} of {len(r['would_change'])} setting(s) "
+                            f"TAKEN ({', '.join(r['taken']) or 'none'})")
+            if r["not_taken"]:
+                r["summary"] += "; NOT TAKEN: " + ", ".join(
+                    f"{x['name']} reads '{x['detail']['read_back']}', wanted "
+                    f"'{x['detail']['wanted']}'" for x in r["results"] if not x["ok"]) + (
+                    f"; Resolve answered {r['returned']}, and what it took stays")
+            if r["also_changed"]:
+                r["summary"] += "; ALSO CHANGED, not asked for: " + ", ".join(
+                    f"{c['key']} '{c['before']}' -> '{c['after']}'" for c in r["also_changed"])
+            r["summary"] += (f"; SETTINGS CHANGED ELSEWHERE: {', '.join(r['leaks'])}"
+                             if r["leaks"] else "; no other settings changed elsewhere") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("settings_set", args, run, ctx)
+
+
 def timeline_from_clips(args, ctx):
     _require_sha(args)
 
@@ -3276,3 +3314,31 @@ def register(registry):
         output_schema={"type": "object", "properties": {
             "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
             "plan_sha": {"type": "string"}}, "required": ["summary", "dry_run"]}))
+    registry.add(Tool(
+        "settings_set",
+        "Set several project settings (scope project) or settings of one timeline (scope "
+        "timeline) in one SetSettings call, under the names GetSettings lists, and read every "
+        "one back. Resolve applies them one by one and keeps what it took when another fails, "
+        "so the result lists `taken` and `not_taken`; the read decides, and the call's answer "
+        "is `returned`. A setting nobody asked for that changed is in also_changed, and "
+        "another timeline (or the project, for scope timeline) that changed is a leak. "
+        "Colour settings (colour management, ACES, HDR, LUT and other settings that change "
+        "how grades render) are refused: set_color_management sets a project's colour "
+        "management. Also refused: a name GetSettings does not list, and a timeline setting "
+        "while the timeline follows the project's, unless useCustomSettings '1' is given "
+        "too. Scope project exports a .drp first; " + WARN + "The real run makes the "
+        "timeline current and puts the UI back. Not run live yet. Dry run first; the real "
+        "run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "scope": {"type": "string", "enum": ["project", "timeline"]},
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "For scope timeline: its name or unique id."},
+            "settings": {"type": "object",
+                         "additionalProperties": {"type": ["string", "number"]},
+                         "description": "{setting: value}, values as text ('1' for on), such as "
+                                        "{\"useCustomSettings\": \"1\", "
+                                        "\"timelineResolutionWidth\": \"1080\"}."},
+            **DRY_RUN},
+         "required": ["project", "scope", "settings"], "additionalProperties": False},
+        settings_set, title="Set project or timeline settings", annotations=DESTRUCTIVE))
