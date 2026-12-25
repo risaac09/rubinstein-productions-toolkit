@@ -5,7 +5,9 @@ TimelineItem.AddEffect and GetEffects, and the Effect class (GetInfo, GetIsEnabl
 SetIsEnabled, GetIndex, SetIndex).
 
 None of these calls has been run live by this toolkit (resolve-traps.md T69): the code
-follows the 21.2 stub and reads every write back through a fresh GetEffects.
+follows the 21.2 stub and reads every write back through a fresh GetEffects. That read
+decides whether a write took; what the call answered is only reported beside it. A list
+that cannot be read is kept apart from an empty one, and no write is planned on it.
 
 Left out on purpose: TimelineItem.DeleteEffects (there is no remove action), and effect
 settings. The Effect class has no setter for an OFX or audio effect's parameters, so an
@@ -26,9 +28,14 @@ ACTIONS = ("add", "enable", "disable", "move")
 
 def _live(item, category):
     """[(Effect, {category, index, id, name, enabled})] as GetEffects(category) lists them;
-    index is Effect.GetIndex, 1-based within the category."""
+    index is Effect.GetIndex, 1-based within the category. None when GetEffects answers no
+    list (the call failed or is missing): the effects were not read, and that is kept apart
+    from an item with none."""
+    got = api._safe_call(item, "GetEffects", category)
+    if not isinstance(got, (list, tuple)):
+        return None
     out = []
-    for e in api._safe_call(item, "GetEffects", category) or []:
+    for e in got:
         info = api._safe_call(e, "GetInfo")
         info = info if isinstance(info, dict) else {}
         out.append((e, {"category": category, "index": api._safe_call(e, "GetIndex"),
@@ -37,10 +44,26 @@ def _live(item, category):
     return out
 
 
+def _readable(item, n, category):
+    """_live for a write, which rests on this read. Refused where GetEffects answers no list
+    or an effect reads no id or no index number: item n could carry an effect this code
+    does not see, and no change could be read back."""
+    live = _live(item, category)
+    if live is None or any(r["id"] is None or not isinstance(r["index"], (int, float))
+                           for _, r in live):
+        raise Refused(f"item {n}: this build does not read its {category} effects (GetEffects "
+                      "answered no list, or an effect reads no id or index), so no change to "
+                      "them can be planned or read back; look at the item in Resolve (a call "
+                      "that names a category reads only that one)")
+    return live
+
+
 def read_effects(item, categories=CATEGORIES):
-    """{category: [{index, id, name, enabled}]} for one timeline item."""
-    return {c: [{k: v for k, v in row.items() if k != "category"} for _, row in _live(item, c)]
-            for c in categories}
+    """{category: [{index, id, name, enabled}]} for one timeline item. A category is None
+    where GetEffects answered no list: not read, where [] is read and empty."""
+    lists = {c: _live(item, c) for c in categories}
+    return {c: live and [{k: v for k, v in row.items() if k != "category"} for _, row in live]
+            for c, live in lists.items()}
 
 
 def catalog(resolve, media_type="video"):
@@ -57,8 +80,10 @@ def _sig(item):
 
 def _select(item, n, category, effect_id, index):
     """[(Effect, row)] the call names on item n: every effect with the id (in one category,
-    or in all three), or the one at a category's index. Refused when there is none."""
-    live = [pair for c in ([category] if category else CATEGORIES) for pair in _live(item, c)]
+    or in all three), or the one at a category's index. Refused when there is none, or
+    when a category it looks in cannot be read."""
+    live = [pair for c in ([category] if category else CATEGORIES)
+            for pair in _readable(item, n, c)]
     if effect_id is not None:
         found = [p for p in live if p[1]["id"] == effect_id]
         missing = f"no {category + ' ' if category else ''}effect with id '{effect_id}'"
@@ -77,9 +102,12 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
     which Resolve.GetEffectsList('video') must list), enable, disable (the effects named by
     `effect_id`, or the one at `category` and `index`), move (that one effect to `to_index`
     within its category). Indexes are 1-based. Each write is read back through a fresh
-    GetEffects. Refused: an id GetEffectsList does not list, an effect the item does not
-    carry, a move that names more than one effect or a to_index past the category's count.
-    An item already in the asked state writes nothing. There is no remove."""
+    GetEffects, and that read decides ok; the call's own answer is in the detail as
+    `returned`. A move is checked against the category's whole id order (`want` in the
+    plan). Refused: an id GetEffectsList does not list, an effect the item does not carry,
+    effects that cannot be read, a move that names more than one effect or a to_index past
+    the category's count. An item already in the asked state writes nothing. There is no
+    remove, so an add that does not read back says to look at the item before any retry."""
     if action not in ACTIONS:
         raise Refused(f"action must be one of {', '.join(ACTIONS)}")
     if action == "add":
@@ -108,7 +136,7 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
         it = all_items[n - 1]
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
         if action == "add":
-            row["current"] = [r["id"] for _, r in _live(it, category)]
+            row["current"] = [r["id"] for _, r in _readable(it, n, category)]
             done, why = effect_id in row["current"], "the item already carries this effect"
         else:
             found = _select(it, n, category, effect_id, index)
@@ -117,10 +145,16 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
                     raise Refused(f"item {n} carries {len(found)} effects with id "
                                   f"'{effect_id}'; name one by category and index")
                 cat = found[0][1]["category"]
-                count = len(_live(it, cat))
+                now = sorted((r for _, r in _readable(it, n, cat)), key=lambda r: r["index"])
+                count = len(now)
                 if to_index > count:
                     raise Refused(f"item {n} has {count} {cat} effect(s); to_index is from 1 "
                                   f"to {count}")
+                # shortcut: the order is compared by id, so two effects with the same id
+                # read the same in either order; compare a setting once the API reads one.
+                row["want"] = [r["id"] for r in now]
+                row["want"].insert(to_index - 1, row["want"].pop(
+                    [r["index"] for r in now].index(found[0][1]["index"])))
                 todo, why = found, "the effect is already at that index"
                 done = found[0][1]["index"] == to_index
             else:
@@ -134,8 +168,8 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
             targets.append(row)
     sha = plan_sha("item_effect_set", pin.unique_id, tl.GetUniqueId(), track, action, category,
                    effect_id, index, to_index,
-                   [(t["index"], t["name"], t.get("current"), t.get("effects"))
-                    for t in targets])
+                   [(t["index"], t["name"], t.get("current"), t.get("effects"),
+                     t.get("want")) for t in targets])
     out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
     out["action"] = action
     if listed:
@@ -147,23 +181,29 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
 
     def one(it, t):
         if action == "add":
-            if not it.AddEffect(category, effect_id):
-                return False, "AddEffect returned nothing"
-            back = [r for _, r in _live(it, category)]
-            ok = (sum(r["id"] == effect_id for r in back) == 1
-                  and len(back) == len(t["current"]) + 1)
-            return ok, {"read_back": back}
-        said = [bool(e.SetIndex(to_index) if action == "move" else e.SetIsEnabled(want))
+            said = bool(it.AddEffect(category, effect_id))
+            back = read_effects(it, [category])[category]
+            grew = None if back is None else len(back) - len(t["current"])
+            ok = grew == 1 and sum(r["id"] == effect_id for r in back) == 1
+            detail = {"read_back": back, "returned": said}
+            if not ok and (said or grew != 0):  # AddEffect is not idempotent, nothing removes
+                detail["before_any_retry"] = (
+                    (f"an effect was added (the category grew by {grew})" if (grew or 0) > 0
+                     else "an effect may have been added") +
+                    f", and '{effect_id}' does not read back once: look at the item in "
+                    "Resolve first, since a retry adds another copy")
+            return ok, detail
+        said = [e.SetIndex(to_index) if action == "move" else e.SetIsEnabled(want)
                 for e in handles[t["index"]]]
-        back = {c: [r for _, r in _live(it, c)] for c in {r["category"] for r in t["effects"]}}
+        back = read_effects(it, sorted({r["category"] for r in t["effects"]}))
         if action == "move":
-            moved = t["effects"][0]
-            ok = any((r["index"], r["id"]) == (to_index, moved["id"])
-                     for r in back[moved["category"]])
+            rows = back[t["effects"][0]["category"]] or []
+            ok = (len(rows) == len(t["want"])
+                  and {r["index"]: r["id"] for r in rows} == dict(enumerate(t["want"], 1)))
         else:
             ok = all(any((r["index"], r["id"], r["enabled"]) == (w["index"], w["id"], want)
-                         for r in back[w["category"]]) for w in t["effects"])
-        return all(said) and ok, {"read_back": back}
+                         for r in back[w["category"]] or []) for w in t["effects"])
+        return ok, {"read_back": back, "returned": said}
 
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
                   one, sig=_sig)

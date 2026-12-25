@@ -45,7 +45,8 @@ def _roi(roi):
 def _switches(item, n, compare):
     """What `compare` names on item n, as (rows, flip, sig). rows are the colour nodes
     [{what, node, label, enabled}] or the one effect [{what, category, index, id, name,
-    enabled}]; flip(row, on) switches one and reads it back; sig is what a leak would change
+    enabled}]; flip(row, on) switches one and answers whether it then reads as asked (the
+    read decides, whatever the setter answered or raised); sig is what a leak would change
     on another item."""
     nodes, effect = compare.get("nodes"), compare.get("effect")
     if bool(nodes) == bool(effect):
@@ -62,9 +63,9 @@ def _switches(item, n, compare):
     e, row = effects._select(item, n, effect["category"], None, effect["index"])[0]
 
     def flip(r, on):
-        return bool(e.SetIsEnabled(on)) and any(
-            (x["index"], x["id"], x["enabled"]) == (r["index"], r["id"], on)
-            for _, x in effects._live(item, r["category"]))
+        api._safe_call(e, "SetIsEnabled", on)
+        return any((x["index"], x["id"], x["enabled"]) == (r["index"], r["id"], on)
+                   for _, x in effects._live(item, r["category"]) or [])
 
     return [{"what": f"{row['category']} effect {row['index']}", **row}], flip, effects._sig
 
@@ -79,9 +80,10 @@ def _shot(tl, frame, opts, path):
 
 
 def _back_on(flip, row):
+    """Whether the node or effect reads as on after switching it back on."""
     try:
         return flip(row, True)
-    except Exception:  # one switch that cannot go back must not stop the others
+    except Exception:  # a read that fails is not on; it must not stop the other switches
         return False
 
 

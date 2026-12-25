@@ -299,7 +299,8 @@ def _groups(project):
 
 def _create_group(resolve, project_name, project_id, group, dry_run, expect_sha):
     """color_versions' create_group: a new, empty colour group in the project, read back
-    from Project.GetColorGroupsList. It changes no timeline, so nothing is snapshotted."""
+    from Project.GetColorGroupsList. That list decides exit_status; whether AddColorGroup
+    answered with a group is `returned`. It changes no timeline, so nothing is snapshotted."""
     pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
     have = sorted(_groups(project))
     if group in have:
@@ -315,9 +316,9 @@ def _create_group(resolve, project_name, project_id, group, dry_run, expect_sha)
     snap = api.UISnapshot(resolve, project)
     with snap:
         pin.check(pm)
-        made = project.AddColorGroup(group)
+        out["returned"] = bool(project.AddColorGroup(group))
     out["groups"] = sorted(_groups(project))
-    out["exit_status"] = 0 if made and group in out["groups"] else 1
+    out["exit_status"] = 0 if group in out["groups"] else 1
     out["ui_restore_problems"] = snap.problems
     return out
 
@@ -459,13 +460,19 @@ def _node(it, n, node, node_label):
 
 def _node_write(it, setter, node, value, key, want):
     """Call the Graph setter on one node and read `key` back from a fresh graph:
-    (ok, detail). node_set uses it, and so does export_frame's compare (framewrite)."""
+    (ok, detail). The read decides ok, also when the setter answers nothing or raises: what
+    a setter answers is not run live (T70), and it is in the detail as `returned`. node_set
+    uses it, and so does export_frame's compare (framewrite)."""
     graph = it.GetNodeGraph()
-    if not graph or not getattr(graph, setter)(node, value):
-        return False, f"{setter} did not return True"
+    if not graph:
+        return False, "the item has no node graph"
+    try:
+        said = getattr(graph, setter)(node, value)
+    except Exception as e:
+        said = f"{type(e).__name__}: {e}"
     back = grade.read_grade(it) or {"nodes": []}
     got = [x[key] for x in back["nodes"] if x["index"] == node]
-    return got == [want], {"read_back": got[0] if got else None}
+    return got == [want], {"read_back": got[0] if got else None, "returned": said}
 
 
 def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
@@ -475,7 +482,8 @@ def node_set(resolve, project_name, timeline, action, items, track=1, node=None,
     label becomes `label`, Graph.SetNodeLabel), enable or disable (SetNodeEnabled), color
     (SetNodeColor to `color`, a NODE_COLORS name, '' for none), cache (SetNodeCacheMode to
     `cache`: auto, off or on). The node is `node` (from 1) or the one node labelled
-    `node_label` on each item. Each write is read back from a fresh graph. Refused: both or
+    `node_label` on each item. Each write is read back from a fresh graph, and that read
+    decides ok (the setter's answer is `returned` in the detail). Refused: both or
     neither of node and node_label, a value the action does not take or lacks, an item with
     no node graph, a node past the graph's count (the API creates no node), a label that
     matches no node or more than one, a remote grade version. An item whose node is already

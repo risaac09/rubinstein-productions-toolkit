@@ -55,7 +55,7 @@ class TestNodeSet(NodeBase):
         self.assertEqual(self.sets(), [("SetNodeLabel", (2, "Face"))])
         self.assertEqual(self.items[0].graph.nodes, [("CST", "", None), ("Face", "", None)])
         self.assertEqual(real["results"], [{"index": 1, "name": "A001", "ok": True,
-                                            "detail": {"read_back": "Face"}}])
+                                            "detail": {"read_back": "Face", "returned": True}}])
         self.assertEqual((real["leaks"], real["exit_status"]), ([], 0))
         self.assertIn("no other item's grade changed", real["summary"])
         self.assertEqual(self.journal(), ["started", "finished"])
@@ -78,9 +78,9 @@ class TestNodeSet(NodeBase):
 
     def test_color_and_cache_write_what_the_api_takes(self):
         _, real = self.run_tool("node_set", self.args("color", node=1, color="Teal"))
-        self.assertEqual(real["results"][0]["detail"], {"read_back": "Teal"})
+        self.assertEqual(real["results"][0]["detail"], {"read_back": "Teal", "returned": True})
         _, real = self.run_tool("node_set", self.args("cache", node=1, cache="on"))
-        self.assertEqual(real["results"][0]["detail"], {"read_back": "on"})
+        self.assertEqual(real["results"][0]["detail"], {"read_back": "on", "returned": True})
         self.assertEqual(self.sets(), [("SetNodeColor", (1, "Teal"))] * 2 +
                          [("SetNodeCacheMode", (1, 1))] * 2)
         dry, real = self.run_tool("node_set", {**self.args("color", node=1, color=""),
@@ -125,11 +125,12 @@ class TestNodeSet(NodeBase):
             _, real = self.run_tool("node_set", off)
         self.assertEqual((real["results"][0], real["exit_status"]),
                          ({"index": 1, "name": "A001", "ok": False,
-                           "detail": "SetNodeEnabled did not return True"}, 1))
+                           "detail": {"read_back": True, "returned": False}}, 1))
         with mock.patch.object(rf.Graph, "SetNodeEnabled", lambda g, i, on: True):  # says yes
             _, real = self.run_tool("node_set", off)
         self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"],
-                          real["exit_status"]), (False, {"read_back": True}, 1))
+                          real["exit_status"]), (False, {"read_back": True, "returned": True}, 1))
+        self.assertIn("did disable node 1 on 0 of 1 item(s)", real["summary"])
 
         def leaky(g, i, color):  # the colour also lands on item 3, which the call did not name
             self.items[2].graph.state["Color", 1] = color
@@ -141,6 +142,27 @@ class TestNodeSet(NodeBase):
         self.assertEqual((real["results"][0]["ok"], real["leaks"]), (True, ["Look [auto] V1 #3"]))
         self.assertIn("NODE CHANGE LEAKED to 1 item(s)", real["summary"])
         self.assertEqual(real["exit_status"], 1)
+
+    def test_the_read_back_decides_whatever_the_setter_answered(self):
+        off = {**self.args("disable", node=1), "items": [1]}
+        takes = rf.Graph.SetNodeEnabled
+        with mock.patch.object(rf.Graph, "SetNodeEnabled",
+                               lambda g, i, on: takes(g, i, on) and None):  # lands, says nothing
+            _, real = self.run_tool("node_set", off)
+        self.assertFalse(self.items[0].graph.GetNodeEnabled(1))
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"],
+                          real["exit_status"]), (True, {"read_back": False, "returned": None}, 0))
+        self.assertIn("did disable node 1 on 1 of 1 item(s)", real["summary"])
+
+        def dies(g, i, on):
+            raise RuntimeError("the call died")
+
+        with mock.patch.object(rf.Graph, "SetNodeEnabled", dies):  # the state is still read
+            _, real = self.run_tool("node_set", {**self.args("enable", node=1), "items": [1]})
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"],
+                          real["exit_status"]),
+                         (False, {"read_back": False, "returned": "RuntimeError: the call died"},
+                          1))
 
     def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
         args = {"timeline": "Edit", "action": "disable", "items": [1], "node": 1}

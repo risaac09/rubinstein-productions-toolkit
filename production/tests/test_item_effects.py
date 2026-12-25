@@ -3,7 +3,9 @@ Tests for the item effect tools, item_effects (read) and item_effect_set (write)
 (rpresolve.effects), through the MCP server against the shared Resolve fakes: the read
 changes nothing and pages the catalog; the write plans first, reads each change back
 through GetEffects, refuses bad input, reports a leak onto another item, and on a timeline
-not ending [auto] warns and snapshots first (a failed snapshot writes nothing).
+not ending [auto] warns and snapshots first (a failed snapshot writes nothing). The read
+back decides each result whatever the call answered, and effects that cannot be read are
+kept apart from none, so nothing is added to an item whose list is unknown.
 
 The fakes stand in for calls no live Resolve has answered here yet (resolve-traps.md T69).
 
@@ -76,6 +78,26 @@ class TestItemEffectsRead(FxBase):
         r = call("item_effects", {"catalog": True, "track_type": "audio"}, self.resolve)
         self.assertEqual(r["rows"], [ECHO])
         self.assertEqual(rf.mutating_calls(), [])
+
+    def test_a_list_that_cannot_be_read_is_null_and_an_empty_one_is_empty(self):
+        self.put(self.items[1], "ofx.blur")
+
+        def no_ofx(it, category):
+            if category == "ofx":
+                raise RuntimeError("the call died")
+            return []
+
+        for answer in (no_ofx, lambda it, category: None if category == "ofx" else []):
+            with mock.patch.object(rf.Item, "GetEffects", answer):
+                r = call("item_effects", {"timeline": "Look [auto]"}, self.resolve)
+            self.assertEqual([row["effects"] for row in r["rows"]],
+                             [{"fusion": [], "ofx": None, "audio": []}] * 3)
+            self.assertIn("0 effect(s) on the 3 returned; 3 LIST(S) NOT READ", r["summary"])
+        with mock.patch.object(rf.Effect, "GetInfo", lambda e: {"name": "Gaussian Blur"}):
+            r = call("item_effects", {"timeline": "Look [auto]", "category": "ofx"}, self.resolve)
+        self.assertEqual(r["rows"][1]["effects"]["ofx"], [  # the row shows what did not read
+            {"index": 1, "id": None, "name": "Gaussian Blur", "enabled": True}])
+        self.assertNotIn("NOT READ", r["summary"])
 
     def test_refusals(self):
         with self.assertRaisesRegex(ValueError, "pass timeline"):
@@ -165,7 +187,8 @@ class TestItemEffectSet(FxBase):
         _, real = self.run_tool("item_effect_set", add)
         self.assertEqual((real["results"][0], real["exit_status"]),
                          ({"index": 1, "name": "A001", "ok": False,
-                           "detail": "AddEffect returned nothing"}, 1))
+                           "detail": {"read_back": [], "returned": False}}, 1))
+        self.assertNotIn("MAY HAVE BEEN ADDED", real["summary"])  # nothing says one landed
         self.items[0].add_effect_returns = True
 
         glow = self.put(self.items[1], "ofx.glow")[0]
@@ -180,6 +203,110 @@ class TestItemEffectSet(FxBase):
         self.assertEqual((real["results"][0]["ok"], real["leaks"]), (True, ["Edit V1 #1"]))
         self.assertIn("EFFECT LEAKED to 1 item(s)", real["summary"])
         self.assertEqual(real["exit_status"], 1)
+
+    def test_effects_that_cannot_be_read_are_never_added_to_or_changed(self):
+        add = {**self.args("add", category="ofx", effect_id="ofx.blur"), "items": [1]}
+
+        def dies(it, category):
+            raise RuntimeError("the call died")
+
+        for answer in (dies, lambda it, category: None, lambda it, category: {}):
+            with mock.patch.object(rf.Item, "GetEffects", answer):
+                for _ in range(3):  # a retry is refused each time, so no copy piles up
+                    with self.assertRaisesRegex(workflows.Refused,
+                                                "item 1: this build does not read its ofx"):
+                        call("item_effect_set", add, self.resolve)
+                with self.assertRaisesRegex(workflows.Refused, "does not read its fusion"):
+                    call("item_effect_set", self.args("disable", effect_id="ofx.blur"),
+                         self.resolve)
+        self.put(self.items[0], "ofx.glow")
+        with mock.patch.object(rf.Effect, "GetIndex", lambda e: 1.0):  # a number is an index
+            call("item_effect_set", add, self.resolve)
+        for unread in ({"GetInfo": lambda e: {"name": "Glow"}}, {"GetIndex": lambda e: None}):
+            with mock.patch.multiple(rf.Effect, **unread):  # no id, or no index, to go by
+                with self.assertRaisesRegex(workflows.Refused, "reads no id or index"):
+                    call("item_effect_set", add, self.resolve)
+                with self.assertRaisesRegex(workflows.Refused, "reads no id or index"):
+                    call("item_effect_set", {**self.args("disable", category="ofx", index=1),
+                                             "items": [1]}, self.resolve)
+        self.assertEqual((rf.mutating_calls(), self.ids(self.items[0])), ([], ["ofx.glow"]))
+
+    def test_an_add_that_lands_and_does_not_read_back_says_to_look_before_a_retry(self):
+        add = {**self.args("add", category="ofx", effect_id="ofx.blur"), "items": [1]}
+        # The effect lands under an id written another way than the catalog's.
+        with mock.patch.object(rf.Effect, "GetInfo", lambda e: {"id": e.id.upper()}):
+            _, real = self.run_tool("item_effect_set", add)
+        detail = real["results"][0]["detail"]
+        self.assertEqual((real["results"][0]["ok"], detail["returned"], real["exit_status"]),
+                         (False, True, 1))
+        self.assertEqual([r["id"] for r in detail["read_back"]], ["OFX.BLUR"])
+        self.assertIn("an effect was added (the category grew by 1), and 'ofx.blur' does not "
+                      "read back once: look at the item in Resolve first",
+                      detail["before_any_retry"])
+        self.assertIn("did add the ofx effect 'ofx.blur' to 0 of 1 item(s)", real["summary"])
+        self.assertIn("AN EFFECT WAS OR MAY HAVE BEEN ADDED TO ITEM(S) [1]", real["summary"])
+        self.assertEqual(len(self.items[0].effects), 1)
+
+        # AddEffect answers with an effect and the list does not show it yet.
+        with mock.patch.object(rf.Item, "AddEffect",
+                               lambda it, category, id: rf.Effect(it, category, id)):
+            _, real = self.run_tool("item_effect_set", {**add, "items": [2]})
+        detail = real["results"][0]["detail"]
+        self.assertEqual((real["results"][0]["ok"], detail["read_back"]), (False, []))
+        self.assertIn("an effect may have been added, and", detail["before_any_retry"])
+        self.assertIn("ADDED TO ITEM(S) [2]", real["summary"])
+
+        # The list reads at the dry run and at the plan, and not after the add.
+        listed = rf.Item.GetEffects
+        rf.CALLS.clear()
+
+        def once_added(it, category):
+            return None if "AddEffect" in self.names() else listed(it, category)
+
+        with mock.patch.object(rf.Item, "GetEffects", once_added):
+            _, real = self.run_tool("item_effect_set", {**add, "items": [3]})
+        detail = real["results"][0]["detail"]
+        self.assertEqual((real["results"][0]["ok"], detail["read_back"]), (False, None))
+        self.assertIn("an effect may have been added", detail["before_any_retry"])
+        self.assertEqual(self.ids(self.items[2]), ["ofx.blur"])
+
+    def test_the_read_back_decides_whatever_the_call_answered(self):
+        add = {**self.args("add", category="ofx", effect_id="ofx.blur"), "items": [1]}
+        lands = rf.Item.AddEffect
+        with mock.patch.object(rf.Item, "AddEffect",
+                               lambda it, category, id: lands(it, category, id) and None):
+            _, real = self.run_tool("item_effect_set", add)
+        detail = real["results"][0]["detail"]
+        self.assertEqual((real["results"][0]["ok"], detail["returned"], real["exit_status"]),
+                         (True, False, 0))
+        self.assertNotIn("before_any_retry", detail)
+        self.assertEqual(self.ids(self.items[0]), ["ofx.blur"])
+
+        takes = rf.Effect.SetIsEnabled
+        with mock.patch.object(rf.Effect, "SetIsEnabled",
+                               lambda e, on: takes(e, on) and None):
+            _, real = self.run_tool("item_effect_set", {**self.args(
+                "disable", effect_id="ofx.blur"), "items": [1]})
+        self.assertEqual((self.items[0].effects[0].enabled, real["results"][0]["ok"],
+                          real["results"][0]["detail"]["returned"], real["exit_status"]),
+                         (False, True, [None], 0))
+        self.assertIn("did disable 'ofx.blur' on 1 of 1 item(s)", real["summary"])
+
+    def test_a_move_is_checked_against_the_whole_order(self):
+        self.put(self.items[0], "ofx.blur", "ofx.glow", "ofx.blur")
+        move = {**self.args("move", category="ofx", index=3, to_index=1), "items": [1]}
+        # SetIndex says yes and moves nothing: the other blur already sits at index 1.
+        with mock.patch.object(rf.Effect, "SetIndex", lambda e, index: True):
+            dry, real = self.run_tool("item_effect_set", move)
+        self.assertEqual(dry["targets"][0]["want"], ["ofx.blur", "ofx.blur", "ofx.glow"])
+        self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+        self.assertEqual(self.ids(self.items[0]), ["ofx.blur", "ofx.glow", "ofx.blur"])
+        moves = rf.Effect.SetIndex
+        with mock.patch.object(rf.Effect, "SetIndex", lambda e, index: moves(e, index) and None):
+            _, real = self.run_tool("item_effect_set", move)  # it moves and answers nothing
+        self.assertEqual((real["results"][0]["ok"], real["results"][0]["detail"]["returned"],
+                          real["exit_status"]), (True, [None], 0))
+        self.assertEqual(self.ids(self.items[0]), ["ofx.blur", "ofx.blur", "ofx.glow"])
 
     def test_a_timeline_a_person_made_is_warned_and_snapshotted_first(self):
         self.put(self.other, "ofx.glow")

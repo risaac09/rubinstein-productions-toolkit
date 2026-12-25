@@ -371,11 +371,32 @@ class TestColorVersions(Base):
                     self.resolve)
         self.assertEqual(real["exit_status"], 1)
         self.assertIn("CREATE_GROUP FAILED", real["summary"])
+        self.assertIn("(AddColorGroup answered nothing)", real["summary"])
         self.items[0].group = rf.ColorGroup("Day")
         self.items[0].RemoveFromColorGroup = lambda: True  # says yes and stays in the group
         _, real = self.run_tool("color_versions", {**self.args("remove_from_group"),
                                                    "items": [1]})
         self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+    def test_the_group_list_decides_whatever_add_color_group_answered(self):
+        make = {"action": "create_group", "group": "Night"}
+        makes = rf.Project.AddColorGroup
+        with mock.patch.object(rf.Project, "AddColorGroup",
+                               lambda p, name: makes(p, name) and None):  # makes it, says nothing
+            _, real = self.run_tool("color_versions", make)
+        self.assertEqual((real["groups"], real["returned"], real["exit_status"]),
+                         (["Night"], False, 0))
+        self.assertIn("created the colour group 'Night'", real["summary"])
+        self.assertIn("(AddColorGroup answered nothing)", real["summary"])
+        make["group"] = "Dusk"
+        with mock.patch.object(rf.Project, "AddColorGroup",
+                               lambda p, name: rf.ColorGroup(name)):  # answers, lists nothing
+            _, real = self.run_tool("color_versions", make)
+        self.assertEqual((real["groups"], real["returned"], real["exit_status"]),
+                         (["Night"], True, 1))
+        self.assertIn("CREATE_GROUP FAILED: the project's group list does not show",
+                      real["summary"])
+        self.assertNotIn("answered nothing", real["summary"])
 
     def test_rename_a_local_version(self):
         args = self.args("rename_version", name="Version 1", new_name="Base")
@@ -555,6 +576,48 @@ class TestExportFramePair(Base):
         _, real = self.run_tool("export_frame", self.args())
         self.assertIn("COULD NOT SWITCH node 2 of item 1 BACK ON", real["summary"])
         self.assertEqual((real["results"][0]["ok"], real["exit_status"]), (False, 1))
+
+    def test_a_switch_is_judged_by_the_state_read_whatever_the_setter_answered(self):
+        takes = rf.Graph.SetNodeEnabled
+        with mock.patch.object(rf.Graph, "SetNodeEnabled",
+                               lambda g, i, on: takes(g, i, on) and None):  # lands, says nothing
+            _, real = self.run_tool("export_frame", self.args())
+        self.assertEqual(self.trace(), ["pair.on.jpg", ("SetNodeEnabled", 2, False),
+                                        "pair.off.jpg", ("SetNodeEnabled", 2, True)])
+        self.assertEqual((real["written"], real["exit_status"], self.graph.GetNodeEnabled(2)),
+                         (True, 0, True))
+        os.remove(real["paths"]["on"]), os.remove(real["paths"]["off"])
+
+        def dies(g, i, on):
+            raise RuntimeError("the call died")
+
+        # A setter that changes nothing fails the pair, and raises no alarm about a node
+        # that never went off.
+        for stuck in (lambda g, i, on: False, dies):
+            with mock.patch.object(rf.Graph, "SetNodeEnabled", stuck):
+                _, real = self.run_tool("export_frame", self.args())
+            self.assertIn("node 2 did not read back as off", real["error"])
+            self.assertNotIn("COULD NOT SWITCH", real["summary"])
+            self.assertEqual((self.graph.GetNodeEnabled(2), real["exit_status"], self.files()),
+                             (True, 1, []))
+
+    def test_an_effect_switch_is_judged_by_the_state_read_too(self):
+        fx = self.items[0].AddEffect("ofx", "blur")
+        pair = self.args({"effect": {"category": "ofx", "index": 1}})
+        takes = rf.Effect.SetIsEnabled
+        with mock.patch.object(rf.Effect, "SetIsEnabled", lambda e, on: takes(e, on) and None):
+            _, real = self.run_tool("export_frame", pair)
+        self.assertEqual((fx.enabled, real["written"], real["exit_status"]), (True, True, 0))
+        os.remove(real["paths"]["on"]), os.remove(real["paths"]["off"])
+        with mock.patch.object(rf.Effect, "SetIsEnabled", lambda e, on: False):  # changes nothing
+            _, real = self.run_tool("export_frame", pair)
+        self.assertIn("ofx effect 1 did not read back as off", real["error"])
+        self.assertNotIn("COULD NOT SWITCH", real["summary"])
+        self.assertEqual((fx.enabled, real["exit_status"]), (True, 1))
+        fx.SetIsEnabled = lambda on: on is False and takes(fx, on)  # goes off, never back on
+        _, real = self.run_tool("export_frame", pair)
+        self.assertIn("COULD NOT SWITCH ofx effect 1 of item 1 BACK ON", real["summary"])
+        self.assertEqual((fx.enabled, real["exit_status"]), (False, 1))
 
     def test_an_identical_pair_is_refused_and_no_file_is_kept(self):
         self.look.picture = lambda: b""  # a stale preview: the switch does not show

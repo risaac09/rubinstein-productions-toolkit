@@ -625,7 +625,8 @@ def color_versions(args, ctx):
                 f"would create the {where}" + _how(r) if r["dry_run"] else
                 (f"CREATE_GROUP FAILED: the project's group list does not show the {where}"
                  if r["exit_status"] else f"created the {where}, read back from its group "
-                 "list") + _ui(r))
+                 "list") + ("" if r["returned"] else " (AddColorGroup answered nothing)")
+                + _ui(r))
             return r
         key = {"select_take": "take", "assign_group": "group",
                "remove_from_group": None}.get(action, "name")
@@ -659,6 +660,12 @@ def item_effect_set(args, ctx):
         if args["action"] == "add" and r["targets"]:
             r["summary"] += ("; an added effect has its default settings, and its settings "
                              "are a screen step")
+        unsure = [x["index"] for x in r["results"] if isinstance(x["detail"], dict)
+                  and x["detail"].get("before_any_retry")]
+        if unsure:
+            r["summary"] += (f"; AN EFFECT WAS OR MAY HAVE BEEN ADDED TO ITEM(S) {unsure} AND "
+                             "DOES NOT READ BACK: look at each in Resolve before any retry, "
+                             "which adds another copy (there is no remove)")
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
@@ -2163,8 +2170,13 @@ def register(registry):
         "has its default settings: the scripting API has no setter for an OFX effect's "
         "parameters, so settings are a screen step. There is no remove action "
         "(DeleteEffects is left out on purpose). Each write is read back through "
-        "GetEffects. " + WARN + "Refused: an id GetEffectsList does not list, an effect the "
-        "item does not carry, a move naming more than one effect, a to_index past the "
+        "GetEffects and that read decides ok (the call's answer is `returned` in the "
+        "detail); a move is checked against the category's whole id order. An add that "
+        "does not read back may still have landed: its detail carries before_any_retry, "
+        "so look at the item in Resolve first, since a retry adds another copy. " + WARN +
+        "Refused: an id GetEffectsList does not list, an effect the item does not carry, "
+        "effects that cannot be read (GetEffects answers no list, or an effect reads no id "
+        "or index), a move naming more than one effect, a to_index past the "
         "count. An item already in that state writes nothing. After the real run the "
         "effect lists of every other item on this track and of every item on other "
         "timelines using the same media are compared with before; a change is reported as "
@@ -2189,7 +2201,8 @@ def register(registry):
     registry.add(Tool(
         "node_set",
         "One change per call to one existing colour node of named items of one video track "
-        "(Resolve 21.2 Graph calls), each read back from a fresh graph: label (the node's "
+        "(Resolve 21.2 Graph calls), each read back from a fresh graph (that read decides "
+        "ok; the setter's answer is `returned` in the detail): label (the node's "
         "label becomes `label`, SetNodeLabel), enable or disable (SetNodeEnabled), color "
         "(SetNodeColor to `color`; an empty string clears it) or cache (SetNodeCacheMode to "
         "`cache`). Name the node by `node` (from 1) or by `node_label`, its current label on "

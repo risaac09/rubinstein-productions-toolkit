@@ -425,10 +425,13 @@ def item_effects(args, ctx):
                               "unique_id": _call(tl, "GetUniqueId"), "track": args["track"],
                               "auto": tl.GetName().endswith(AUTO_SUFFIX)}
         result["track_type"] = kind
-    found = sum(len(v) for r in result["rows"] for v in r["effects"].values())
+    lists = [v for r in result["rows"] for v in r["effects"].values()]
+    unread = sum(v is None for v in lists)
     result["summary"] = (f"{result['total']} {kind} item(s) on '{tl.GetName()}' "
-                         f"{kind[0].upper()}{args['track']}; {found} effect(s) on the "
-                         f"{result['returned']} returned")
+                         f"{kind[0].upper()}{args['track']}; {sum(len(v or []) for v in lists)} "
+                         f"effect(s) on the {result['returned']} returned" +
+                         (f"; {unread} LIST(S) NOT READ (null: GetEffects answered no list, so "
+                          "the item may carry effects)" if unread else ""))
     return result
 
 
@@ -605,8 +608,9 @@ def register(registry):
         "item_effects",
         "List the effects on the items of one track of a timeline, per category (fusion, ofx, "
         "audio): id, name, enabled and 1-based index (Resolve 21.2 TimelineItem.GetEffects "
-        "and the Effect class). With catalog true, list the effects Resolve offers "
-        "(Resolve.GetEffectsList for track_type) instead, filtered by name_contains and "
+        "and the Effect class). A category is null where GetEffects answered no list (not "
+        "read), and [] where the item has none. With catalog true, list the effects Resolve "
+        "offers (Resolve.GetEffectsList for track_type) instead, filtered by name_contains and "
         "category. Read-only; item_effect_set changes them. Not run live yet (T69).",
         obj({"timeline": {"type": "string",
                           "description": "Timeline name or unique id (not needed with catalog)."},
