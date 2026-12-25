@@ -46,6 +46,8 @@ class ResolveSkill(unittest.TestCase):
         self.assertIn("window", body)
         self.assertIn("Magic Mask", body)
         self.assertIn("ui_steps", body)
+        self.assertIn("](../../color-page-tools.md)", body)  # the check names the route doc
+        self.assertTrue((PROD / "color-page-tools.md").is_file())
         self.assertIn("secondaries check", self.text.split("---")[1])  # the description triggers it
 
     def test_cmd_modules_exist(self):
