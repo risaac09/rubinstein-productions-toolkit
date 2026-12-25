@@ -37,7 +37,7 @@ HAND_RESET = {
     "SelectAllFrames": "the render range (In/Out Range or Entire Timeline)",
 }
 # What a render option queue_render set goes back to when its earlier value cannot be read.
-# 0 is resolve.FLAT_PASS_OFF by the 21.2 stub (render.options checks it). Not run live.
+# 0 is resolve.FLAT_PASS_OFF by the 21.2 stub (render.options checks it), and the job after read 0 on 21.2.2.
 OFF = {"FlatPass": 0, "DisableSizingAndBlankingOutput": False}
 
 

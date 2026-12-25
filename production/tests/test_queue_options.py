@@ -5,7 +5,8 @@ from the queued job and switched off on the Deliver page again, also when the qu
 the next job is graded and framed; a size is checked against Resolve's own list only when asked;
 and a call without an option plans, calls and answers what it did before the options existed.
 
-The settings and GetRenderResolutions are the 21.2 stub's and are not run live.
+The settings and GetRenderResolutions are the 21.2 stub's. They ran on Resolve Studio 21.2.2, but no
+flat job was rendered there and no size was refused.
 
 Run: /usr/bin/python3 -m unittest tests.test_queue_options
 """

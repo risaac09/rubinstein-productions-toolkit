@@ -969,7 +969,7 @@ class Project(Fake):
 
     resolutions = ((1920, 1080), (3840, 2160))  # what GetRenderResolutions lists
 
-    def GetRenderResolutions(self, fmt=None, codec=None):  # not seen live
+    def GetRenderResolutions(self, fmt=None, codec=None):
         _log(self, "GetRenderResolutions", fmt, codec)
         return [{"Width": w, "Height": h} for w, h in self.resolutions]
 

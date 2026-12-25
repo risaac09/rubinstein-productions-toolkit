@@ -15,7 +15,7 @@ import os
 
 from . import api
 
-# queue_render's flat_pass values and the 21.2 stub's constants for them. Not run live.
+# queue_render's flat_pass values and the 21.2 stub's constants for them. 'on' read back as 2 on 21.2.2.
 FLAT_PASS = {"off": "FLAT_PASS_OFF", "clip_settings": "FLAT_PASS_WITH_CLIP_SETTINGS",
              "on": "FLAT_PASS_ALWAYS_ON"}
 # The 21.2 render settings no destination sets. The third works in Individual clips mode only,

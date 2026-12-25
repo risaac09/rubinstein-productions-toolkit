@@ -3365,7 +3365,7 @@ def register(registry):
         "that changed since the dry run. The real run exports the project as a .drp first, but "
         "whether that holds the render queue is not known: take the deletion as final, and keep "
         "`job`, the settings to queue it again. The queue is read back: the job is off it and "
-        "every other is as it was. Not run live yet as a tool. Dry run first; the real run needs "
+        "every other is as it was. Ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs "
         "its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
