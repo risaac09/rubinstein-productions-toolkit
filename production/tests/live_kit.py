@@ -15,6 +15,8 @@ ffmpeg's lavfi sources and the toolkit's own offline steps:
                      handler name OBS writes, so detect pins it (rule 10,
                      Rec.709) rather than calling it ffmpeg output (rule 0a),
                      which ingest would skip. Clip a's sound is tone "words".
+                     On a Mac a fourth, "speech", holds two sentences spoken by
+                     the system voice (say), for clip_transcription
     cut/             words.json (those words' times, Whisper-shaped),
                      approved.md and a cut manifest of two spans of clip a
                      (cutlist.build_manifest), passed through endcheck here
@@ -39,6 +41,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -60,6 +63,8 @@ SYNC_OFFSET_S = 2.5
 # Clip a's "speech": one tone per word, at known times, two sentences.
 SENTENCES = (("Morning", "light", "reaches", "the", "harbour", "wall"),
              ("Boats", "return", "before", "evening", "tide"))
+SPOKEN = ("The boats left the harbour before the light came up. "
+          "Nobody on the wall was in a hurry this morning.")
 LEAD_S, WORD_S, GAP_S, SENTENCE_GAP_S = 0.8, 0.36, 0.14, 0.9
 
 
@@ -67,7 +72,7 @@ def names(out, stamp):
     """Every path the kit writes that the command names."""
     out = Path(out)
     return {"ingest": out / "ingest", "clips": [out / "ingest" / f"kit{stamp}-{x}.mov" for x in "abc"],
-            "cam": out / "sync" / f"kit{stamp}-cam.mov", "rec": out / "sync" / f"kit{stamp}-rec.wav",
+            "speech": out / "ingest" / f"kit{stamp}-speech.mov", "cam": out / "sync" / f"kit{stamp}-cam.mov", "rec": out / "sync" / f"kit{stamp}-rec.wav",
             "manifest": out / "cut" / "manifest.json", "method": out / "method" / "manifest.json",
             "fcpxml": out / "kit.fcpxml", "framing": out / "framing.json",
             "crops": out / "vertical" / "crops.json", "renders": out / "renders"}
@@ -113,19 +118,19 @@ def whisper(words):
     return {"text": "".join(s["text"] for s in segs), "language": "en", "segments": segs}
 
 
-def ffmpeg(*args):
+def ffmpeg(*args, cwd=None):
     subprocess.run([cutlist.FFMPEG, "-v", "error", "-y", *args], check=True,
-                   stdin=subprocess.DEVNULL)
+                   stdin=subprocess.DEVNULL, cwd=cwd)
 
 
-def camera_clip(path, video, audio, seconds, stamp):
+def camera_clip(path, video, audio, seconds, stamp, cwd=None):
     """An H.264 and AAC .mov with the OBS handler name, its own stamp in the
     title so no two kits hash alike (cut finds its source by sha256)."""
     ffmpeg("-f", "lavfi", "-i", f"{video}=size={SIZE}:rate={FPS}:duration={seconds}",
            "-f", "lavfi", "-i", audio, "-map", "0:v", "-map", "1:a", "-t", str(seconds),
            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
            "-ar", "48000", "-fflags", "+bitexact", "-metadata", f"title=kit {stamp}",
-           "-metadata:s:v", "handler_name=OBS Video Handler", str(path))
+           "-metadata:s:v", "handler_name=OBS Video Handler", str(path), cwd=cwd)
 
 
 def bed(start, seconds):
@@ -163,6 +168,12 @@ def build(out, stamp):
     camera_clip(a, "testsrc2", f"sine=frequency=220:sample_rate=48000,volume='{gate}':eval=frame", 9, stamp)
     camera_clip(b, "smptehdbars", "sine=frequency=330:sample_rate=48000,volume=0.1", 6, stamp)
     camera_clip(c, "testsrc", "anoisesrc=color=brown:seed=7:amplitude=0.2:sample_rate=48000", 6, stamp)
+    if shutil.which("say"):
+        voice = out / "voice.aiff"
+        subprocess.run(["say", "-o", str(voice), SPOKEN], check=True, stdin=subprocess.DEVNULL)
+        camera_clip(n["speech"], "testsrc2", f"amovie={voice.name},aresample=48000,apad", 9, stamp,
+                    cwd=out)
+        voice.unlink()
     camera_clip(n["cam"], "testsrc2", bed(0, 12), 12, stamp)
     ffmpeg("-f", "lavfi", "-i", bed(SYNC_OFFSET_S, 16), "-c:a", "pcm_s24le", str(n["rec"]))
 
@@ -212,7 +223,8 @@ def build(out, stamp):
 def check(n, plan):
     """What each write tool will need of the kit, measured offline. Raises SystemExit."""
     problems = []
-    rows, _missing = detect.detect_paths([str(p) for p in n["clips"] + [n["cam"]]])
+    rows, _missing = detect.detect_paths(
+        [str(p) for p in n["clips"] + [n["cam"], n["speech"]] if p.exists()])
     problems += [f"detect does not pin {os.path.basename(r['path'])}: {r['note']}"
                  for r in rows if r["rule"] != "10"]
     m = cutlist.load_manifest(str(n["manifest"]))

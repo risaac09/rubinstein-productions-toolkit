@@ -4,11 +4,14 @@ Doc claims that the code can contradict:
 - media-lane-quickstart.md names the commands that write without the git-tree check;
 - resolve-template-spec.md says how apply_grade puts the look on node 8;
 - resolve-traps.md T6 and T17, and fusion-macros.md's dip row, say what the code and config hold;
+- resolve-mcp.md's scripting audit: its version and date are tools_read's, and no call it lists
+  as not called is named in rpresolve/;
 - no shipped method asks one item for two comps; production/ docs and code name no author.
 
 Stdlib only. Run: /usr/bin/python3 -m unittest discover production/tests -v
 """
 
+import ast
 import json
 import os
 import re
@@ -24,6 +27,7 @@ ROOT = PROD.parent
 sys.path.insert(0, str(PROD))
 
 from rpresolve import cmd_effect, drafts, grade, methods, reframe  # noqa: E402
+from rpresolve.mcp import tools_read  # noqa: E402
 
 ENV_READS = [re.compile(r"environ(?:\.get)?\s*[(\[]\s*[\"']([A-Z][A-Z0-9_]+)"),
              re.compile(r"getenv\(\s*[\"']([A-Z][A-Z0-9_]+)"),
@@ -207,6 +211,24 @@ class DocsMatchCode(unittest.TestCase):
         # T25's measured item: 90 frames of 112 source frames
         keys25 = moved(90, 112)
         self.assertIn(f"[{keys25[0]}, 0, {keys25[1]}, \u2026, {keys25[-1]}]", t25)
+
+    def test_the_scripting_audit_names_the_audited_version_and_no_called_call(self):
+        doc = (PROD / "resolve-mcp.md").read_text(encoding="utf-8")
+        self.assertIn(f"{tools_read.SCRIPTING_AUDITED_VERSION} (changelog of "
+                      f"{tools_read.SCRIPTING_AUDITED_DATE})", " ".join(doc.split()))
+        table = doc.split("| Not called | Why |\n", 1)[1].split("\n\n", 1)[0]
+        listed = {n for row in table.splitlines()[1:]
+                  for n in re.findall(r"`(\w+)`", row.split("|")[1])}
+        self.assertGreater(len(listed), 150)
+        called = {}
+        for p in (PROD / "rpresolve").rglob("*.py"):
+            if p.name == "cmd_contract_probe.py":  # it names calls to look for them
+                continue
+            for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+                name = n.attr if isinstance(n, ast.Attribute) else getattr(n, "value", None)
+                if isinstance(name, str) and name in listed:
+                    called[name] = p.name
+        self.assertEqual(called, {})
 
     def test_a_shipped_slot_holds_one_comp(self):
         # apply_effect refuses an item that already has a comp, so a slot's word needs a

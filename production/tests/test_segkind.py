@@ -381,6 +381,7 @@ class TestEveryReaderIsGuarded(unittest.TestCase):
 
     UNGUARDED = {
         "tools/vertcut/lib/segkind.py": "the screen the guard calls",
+        "production/rpresolve/guard.py": "the guard itself",
         "production/rpresolve/transcribe.py": "writes the Whisper JSON; its fake backend copies "
                                               "segments from a file into one",
         "production/rpresolve/wordsnap.py": "moves word times and writes the JSON back as "

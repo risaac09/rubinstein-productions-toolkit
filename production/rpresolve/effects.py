@@ -1,21 +1,25 @@
 """
 effects: the effects on timeline items, behind the MCP tools item_effects (read) and
 item_effect_set (write), with the Resolve 21.2 scripting calls Resolve.GetEffectsList,
-TimelineItem.AddEffect and GetEffects, and the Effect class (GetInfo, GetIsEnabled,
-SetIsEnabled, GetIndex, SetIndex).
+TimelineItem.AddEffect, GetEffects and DeleteEffects, and the Effect class (GetInfo,
+GetIsEnabled, SetIsEnabled, GetIndex, SetIndex).
 
 Measured on Resolve Studio 21.2.2 on 2026-12-25 (resolve-traps.md T69): AddEffect answers
 False and adds nothing on a timeline that is not current; with its timeline current it adds
 the effect, and GetEffects lists it at once. Ids are paths such as
 "Resolve FX/Resolve FX Color/Dehaze", and an effect applied by hand is listed too. So every
-write here makes the timeline current first and puts the UI back. SetIsEnabled and SetIndex
-are not run live, and neither is whether they need it. Every write is read back through a
-fresh GetEffects. That read decides whether a write took; what the call answered is only
-reported beside it. A list that cannot be read is kept apart from an empty one, and no write
-is planned on it.
+write here makes the timeline current first and puts the UI back. SetIsEnabled(False) and
+DeleteEffects ran and read back there on the same day, and GetEffects read an effect on a
+timeline that was not current. SetIsEnabled(True) and SetIndex are not run live, nor is whether
+the three need the timeline current. Every write is read back through a fresh GetEffects. That
+read decides whether a write took; what the call answered is only reported beside it. A list
+that cannot be read is kept apart from an empty one, and no write is planned on it.
 
-Left out on purpose: TimelineItem.DeleteEffects (there is no remove action), and effect
-settings. The Effect class has no setter for an OFX or audio effect's parameters, so an
+remove deletes one named effect per item with its settings, which no call reads. So the timeline is
+duplicated first, an [auto] one too, and the copy must list the same effects
+(gradewrite._way_back).
+
+Left out on purpose: effect settings. The Effect class has no setter for an OFX or audio effect's parameters, so an
 added effect has its default settings and its settings are a screen step. The frozen
 apply_effect tool is a different thing: it builds Fusion macros (cmd_effect).
 
@@ -24,11 +28,12 @@ lists as what is compared.
 """
 
 from rpresolve import api, snapshot
-from rpresolve.gradewrite import _open, _out, _write
+from rpresolve.gradewrite import (WAY_BACK, _open, _out, _recheck, _sig as _grade_sig, _way_back,
+                                  _write)
 from rpresolve.workflows import Refused, _media_id, plan_sha
 
 CATEGORIES = ("fusion", "ofx", "audio")
-ACTIONS = ("add", "enable", "disable", "move")
+ACTIONS = ("add", "enable", "disable", "move", "remove")
 
 
 def _live(item, category):
@@ -100,22 +105,55 @@ def _select(item, n, category, effect_id, index):
     return found
 
 
+def _delete_effects(item, effects):
+    """The one place an effect is deleted: the Effect handles `effects` of one item."""
+    return item.DeleteEffects(effects)
+
+
+def _remove(item, t):
+    """(ok, detail) of deleting the one effect of a target: its category must then read as the
+    others in their order (id, name, enabled), and the other categories and the item's grade as
+    before."""
+    def rows(effects):
+        return effects and [(r["id"], r["name"], r["enabled"]) for r in effects]
+
+    w = t["effects"][0]
+    before, grade_before, live = read_effects(item), _grade_sig(item), _live(item, w["category"])
+    hit = [e for e, r in live or [] if (r["index"], r["id"]) == (w["index"], w["id"])]
+    left = rows([r for _, r in live or [] if r["index"] != w["index"]])
+    if len(hit) != 1 or sorted(r["id"] for _, r in live) != sorted(t["current"]):
+        return False, {"read_back": before, "returned": None, "not_written":
+                       "the item's effects read differently from the plan, so nothing was removed; "
+                       "run the dry run again"}
+    try:
+        said = _delete_effects(item, hit)
+    except Exception as e:
+        said = f"{type(e).__name__}: {e}"
+
+    back = read_effects(item)
+    same = (all(rows(back[c]) == rows(before[c]) for c in CATEGORIES if c != w["category"])
+            and _grade_sig(item) == grade_before)
+    return rows(back[w["category"]]) == left and same, {
+        "read_back": back, "returned": said, "rest_unchanged": same,
+        "not_read": [c for c in CATEGORIES if back[c] is None]}
+
+
 def effect_set(resolve, project_name, timeline, action, items, track=1, category=None,
                effect_id=None, index=None, to_index=None, dry_run=False, project_id=None,
                check_cancel=None, expect_sha=None):
-    """One of, on named items of one video track: add (the effect `effect_id` of `category`,
-    which Resolve.GetEffectsList('video') must list), enable, disable (the effects named by
-    `effect_id`, or the one at `category` and `index`), move (that one effect to `to_index`
-    within its category). Indexes are 1-based. Each write is read back through a fresh
-    GetEffects, and that read decides ok; the call's own answer is in the detail as
-    `returned`. The timeline is made current for the writes and the UI is put back (T69); the
-    item and its effects are fetched again there, and an add is not made on an item whose
-    effects then read differently from the plan. A move is checked against the category's
-    whole id order (`want` in the plan). Refused: an id GetEffectsList does not list, an
-    effect the item does not carry, effects that cannot be read, a move that names more than
-    one effect or a to_index past the category's count. An item already in the asked state
-    writes nothing. There is no remove, so an add that does not read back says to look at the
-    item before any retry."""
+    """One of, on named items of one video track: add (the effect `effect_id` of `category`, which
+    Resolve.GetEffectsList('video') must list), enable, disable (the effects named by `effect_id`,
+    or the one at `category` and `index`), move (that one effect to `to_index` within its
+    category), remove (delete that one effect, after _way_back made a copy). Indexes are 1-based.
+    Each write is read back through a fresh GetEffects, and that read decides ok; the call's own
+    answer is in the detail as `returned`. The timeline is made current for the writes and the UI
+    is put back (T69); the item and its effects are fetched again there, and an add is not made on
+    an item whose effects then read differently from the plan. A move is checked against the
+    category's whole id order (`want` in the plan). Refused: an id GetEffectsList does not list, an
+    effect the item does not carry, effects that cannot be read, a move or a remove that names more
+    than one effect or a to_index past the category's count. An item already in the asked state
+    writes nothing. An add that does not read back says to look at the item before any retry, which
+    adds another copy."""
     if action not in ACTIONS:
         raise Refused(f"action must be one of {', '.join(ACTIONS)}")
     if action == "add":
@@ -129,6 +167,7 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
     pm, project, pin, tl, all_items = _open(resolve, project_name, project_id, timeline, track,
                                             list(items), f"{action} an effect")
     policy = snapshot.not_auto(tl.GetName(), "the effect change")
+    warnings = []
     listed = None
     if action == "add":
         offered = catalog(resolve)
@@ -148,13 +187,21 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
             done, why = effect_id in row["current"], "the item already carries this effect"
         else:
             found = _select(it, n, category, effect_id, index)
-            if action == "move":
+            if action in ("move", "remove"):
                 if len(found) != 1:
                     raise Refused(f"item {n} carries {len(found)} effects with id "
                                   f"'{effect_id}'; name one by category and index")
                 cat = found[0][1]["category"]
                 now = sorted((r for _, r in _readable(it, n, cat)), key=lambda r: r["index"])
                 count = len(now)
+            if action == "remove":
+                row["current"] = [r["id"] for r in now]
+                todo, done, why = found, False, None
+                if row["current"].count(found[0][1]["id"]) > 1:
+                    warnings.append(f"#{n} {row['name']} carries {found[0][1]['id']} more than "
+                                    "once: a read cannot tell which of them went, so look at it "
+                                    "in Resolve after")
+            elif action == "move":
                 if to_index > count:
                     raise Refused(f"item {n} has {count} {cat} effect(s); to_index is from 1 "
                                   f"to {count}")
@@ -177,14 +224,26 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
                    effect_id, index, to_index,
                    [(t["index"], t["name"], t.get("current"), t.get("effects"),
                      t.get("want")) for t in targets])
-    out = _out(pin, tl, track, targets, unchanged, [], sha, dry_run, policy)
+    out = _out(pin, tl, track, targets, unchanged,
+               warnings + [f"the effect's settings are deleted with it; {WAY_BACK}"]
+               if action == "remove" else [], sha, dry_run, policy)
     out["action"] = action
     if listed:
         out["effect"] = listed
+    if not dry_run:
+        _recheck(resolve, project, tl, out, lambda it, r: (
+            effect_id in [x["id"] for _, x in _readable(it, r["index"], category)]
+            if action == "add" else r["effects"] ==
+            [x for _, x in _select(it, r["index"], category, effect_id, index)]))
     if dry_run or not targets:
         return out
     if expect_sha and expect_sha != sha:
         raise Refused("the plan changed since the dry run; run the dry run again")
+
+    if action == "remove":
+        out["way_back"] = _way_back(resolve, pm, project, tl, out, read_effects)
+        return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, [],
+                      _remove, sig=_sig, current=True)
 
     def one(it, t):
         if action == "add":
@@ -199,7 +258,7 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
             grew = None if back is None else len(back) - len(t["current"])
             ok = grew == 1 and sum(r["id"] == effect_id for r in back) == 1
             detail = {"read_back": back, "returned": said}
-            if not ok and (said or grew != 0):  # AddEffect is not idempotent, nothing removes
+            if not ok and (said or grew != 0):  # AddEffect is not idempotent
                 detail["before_any_retry"] = (
                     (f"an effect was added (the category grew by {grew})" if (grew or 0) > 0
                      else "an effect may have been added") +

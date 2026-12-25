@@ -16,6 +16,8 @@ The rules every write tool keeps:
   goes on and named in the result. Input and integrity checks stay refusals.
 - dry_run defaults to true and returns a plan_sha. A real run must pass
   that plan_sha, and is refused when the plan has changed since.
+- A delete takes one named thing, or the few the call lists, and never "all". A copy that
+  holds the thing is made first, and what is beside it is read back too.
 - Every run holds the cross-process lock; a real run is journalled
   (journal.py) before it touches Resolve and after.
 
@@ -30,10 +32,10 @@ import os
 
 from .. import card as rpcard
 from .. import cli
-from .. import api, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, resolve21, settingsguard, syncbuild, workflows
+from .. import api, attributes, cmd_assemble, cmd_effect, cmd_vertical, effects, framewrite, grade, gradewrite, powergrade, deliver, delivercheck, ledgercheck, render, resolve21, settingsguard, syncbuild, timelineedit, workflows
 from .. import detect as rpdetect
 from .. import ingest as rpingest
-from .. import camerabins, clipkeywords, retag
+from .. import camerabins, clipkeywords, cliptranscript, retag
 from .. import overlay_fresh, proxies as rpproxies, relink as rprelink, trimreview
 from . import journal
 from .. import snapshot, traps
@@ -100,7 +102,8 @@ def _journalled(tool, args, run, wid_box=None):
                           {k: result.get(k) for k in ("counts", "would_create", "created",
                                                       "applied", "left_behind", "plan_sha",
                                                       "settings_drift_rows", "relinked", "stabilized", "keywords_written", "moved", "retagged", "queued", "undo",
-                                                      "snapshot", "warnings")
+                                                      "snapshot", "warnings", "way_back",
+                                                      "deleted")
                            if k in result})
     result["journal"] = {"id": wid, "path": journal.path()}
     if warn:
@@ -381,6 +384,45 @@ def set_color_management(args, ctx):
         return _go("set_color_management", args, run, ctx)
 
 
+def settings_set(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.settings_set(
+            ctx.session.get(), args["project"], args["scope"], args["settings"],
+            timeline=args.get("timeline"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        where = (f"timeline '{r['timeline']['name']}'" if r["timeline"] else
+                 f"project '{r['project']['name']}'")
+        todo = ", ".join(f"{p['key']} '{p['now']}' -> '{p['wanted']}'" for p in r["plan"]
+                         if p["action"] == "set")
+        if not todo:
+            r["summary"] = f"nothing to set: {where} has these settings already"
+        elif r["dry_run"]:
+            r["summary"] = f"would set on {where}: {todo}" + "".join(
+                f"; {w}" for w in r["warnings"]) + _how(r)
+        else:
+            r["applied"] = len(r["taken"])
+            r["summary"] = (f"{where}: {len(r['taken'])} of {len(r['would_change'])} setting(s) "
+                            f"TAKEN ({', '.join(r['taken']) or 'none'})")
+            if r["not_taken"]:
+                r["summary"] += "; NOT TAKEN: " + ", ".join(
+                    f"{x['name']} reads '{x['detail']['read_back']}', wanted "
+                    f"'{x['detail']['wanted']}'" for x in r["results"] if not x["ok"]) + (
+                    f"; Resolve answered {r['returned']}, and what it took stays")
+            if r["also_changed"]:
+                r["summary"] += "; ALSO CHANGED, not asked for: " + ", ".join(
+                    f"{c['key']} '{c['before']}' -> '{c['after']}'" for c in r["also_changed"])
+            r["summary"] += (f"; SETTINGS CHANGED ELSEWHERE: {', '.join(r['leaks'])}"
+                             if r["leaks"] else "; no other settings changed elsewhere") + "".join(
+                                 f"; {w}" for w in r["warnings"]) + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("settings_set", args, run, ctx)
+
+
 def timeline_from_clips(args, ctx):
     _require_sha(args)
 
@@ -526,6 +568,27 @@ def reframe_apply(args, ctx):
 
 def transform_apply(args, ctx):
     _require_sha(args)
+    newer = any(k in attributes.PROPERTY_KEYS for e in args["items"] for k in e)
+
+    def run_properties():
+        r = attributes.set_properties(
+            ctx.session.get(), args["project"], args["timeline"], args["items"],
+            track=args["track"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        r["summary"] = _items_summary(r, "set the properties of", "set the properties of",
+                                      "transform", what="properties or grade")
+        for x in r["results"]:
+            if not x["ok"]:
+                d = x["detail"]  # text when the item's colour group moved (T67)
+                short = (isinstance(d, dict) and d.get("returned") is True
+                         and d["differs"] and not d["also_changed"])
+                r["summary"] += f"; #{x['index']} {x['name']} FAILED: " + (", ".join(
+                    f"{p} reads {v['read_back']}, asked {v['asked']}"
+                    for p, v in d["differs"].items()) + (
+                        " (the rest reads as asked)" if len(d["differs"]) < len(d["read_back"])
+                        else "") if short else str(d))
+        return r
 
     def run():
         r = workflows.transform_apply(ctx.session.get(), args["project"], args["timeline"],
@@ -551,7 +614,7 @@ def transform_apply(args, ctx):
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
-        return _go("transform_apply", args, run, ctx)
+        return _go("transform_apply", args, run_properties if newer else run, ctx)
 
 
 def _items_summary(r, doing, done, tool, what="grade"):
@@ -628,11 +691,42 @@ def color_versions(args, ctx):
                  "list") + ("" if r["returned"] else " (AddColorGroup answered nothing)")
                 + _ui(r))
             return r
+        if action == "delete_group":
+            where = f"colour group '{r['group']}' in '{r['project']['name']}'"
+            held = (f"{r['clips']} clip(s)" + "".join(
+                f"{', ' if i else ' ('}{n} on '{t}'" for i, (t, n) in enumerate(
+                    list(r["clips_by_timeline"].items())[:10]))
+                + (")" if r["clips"] else ""))
+            nodes = " and ".join(f"{'UNREAD' if r[k] is None else r[k]} {w}-clip node(s)"
+                                 for k, w in (("pre_clip_nodes", "pre"),
+                                              ("post_clip_nodes", "post")))
+            if r["dry_run"]:
+                r["summary"] = (f"would DELETE the {where}: it ungroups {held}, and its shared "
+                                f"grades ({nodes}) go with it" + _how(r))
+                return r
+            row = r["results"][0]
+            d, dark = row["detail"], r["grades_not_read"]
+            r["applied"] = int(row["ok"])
+            r["summary"] = (
+                (f"deleted the {where}, read back: {held} ungrouped" if row["ok"] else
+                 f"DELETE_GROUP FAILED on the {where}: " + (d.get("unread") or (
+                     "it is still listed" if d["listed"] else
+                     f"still in a group: {', '.join(d['still_grouped'][:10])}"))
+                 + f" (the call answered {d['returned']})")
+                + (f"; ALSO CHANGED: {', '.join(r['leaks'][:10])}" if r["leaks"] else
+                   "" if d.get("unread") else
+                   "; nothing else that was read changed, but the grades of "
+                   f"{dark['clips']} of its clip(s) and of {dark['groups']} other group(s) did "
+                   "NOT READ" if any(dark.values()) else
+                   "; no other group and no clip's own grade changed")
+                + _ui(r))
+            return r
         key = {"select_take": "take", "assign_group": "group",
                "remove_from_group": None}.get(action, "name")
         what = action.replace("_", " ") + (f" '{args.get(key)}'" if key else "") + (
             f" to '{args['new_name']}'" if action == "rename_version" else "")
-        r["summary"] = _items_summary(r, f"{what} on", f"did {what} on", "grade")
+        r["summary"] = _items_summary(r, f"{what} on", f"did {what} on", "grade") + (
+            f"; {r['way_back']}" if r.get("way_back") else "")
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
@@ -654,9 +748,11 @@ def item_effect_set(args, ctx):
         named = (f"'{args['effect_id']}'" if args.get("effect_id") else
                  f"{args.get('category')} effect {args.get('index')}")
         what = {"add": f"add the {args.get('category')} effect {named} to",
+                "remove": f"REMOVE {named} from",
                 "move": f"move {named} to index {args.get('to_index')} on"}.get(
                     args["action"], f"{args['action']} {named} on")
-        r["summary"] = _items_summary(r, what, f"did {what}", "effect", what="effects")
+        r["summary"] = _items_summary(r, what, f"did {what}", "effect", what="effects") + (
+            f"; {r['way_back']}" if r.get("way_back") else "")
         if args["action"] == "add" and r["targets"]:
             r["summary"] += ("; an added effect has its default settings, and its settings "
                              "are a screen step")
@@ -665,11 +761,126 @@ def item_effect_set(args, ctx):
         if unsure:
             r["summary"] += (f"; AN EFFECT WAS OR MAY HAVE BEEN ADDED TO ITEM(S) {unsure} AND "
                              "DOES NOT READ BACK: look at each in Resolve before any retry, "
-                             "which adds another copy (there is no remove)")
+                             "which adds another copy (remove takes one out by category and index)")
         return r
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("item_effect_set", args, run, ctx)
+
+
+def output_blanking(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action, b = args["action"], args.get("blanking")
+        r = attributes.output_blanking(
+            ctx.session.get(), args["project"], args["timeline"], action, args.get("items"),
+            blanking=b and {s: b[s.lower()] for s in attributes.SIDES}, track=args["track"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        bars = b and "top {top}, bottom {bottom}, left {left}, right {right}".format(**b)
+        if action != "set_timeline":
+            what = ("put the timeline's output blanking back on" if b is None else
+                    f"set an output blanking of its own ({bars}) on")
+            r["summary"] = _items_summary(r, what, f"did {what}", "output blanking",
+                                          what="blanking")
+            return r
+        where = f"the output blanking of '{r['timeline']['name']}'"
+        if r["dry_run"]:
+            r["summary"] = (f"{where} is already {bars}" if r["unchanged"] else
+                            f"would set {where} to {bars}, seen on every item that uses the "
+                            "timeline's") + _how(r)
+        elif not r["results"]:
+            r["summary"] = f"nothing to write: {where} is already {bars}"
+        else:
+            r["applied"] = int(r["results"][0]["ok"])
+            r["summary"] = (
+                (f"set {where} to {bars}, read back" if r["applied"] else
+                 f"FAILED to set {where}: the picture's edges from the top left corner read "
+                 f"{r['results'][0]['detail']['read_back']}, asked {r['edges']}")
+                + (f"; BLANKING LEAKED to {len(r['leaks'])} other timeline(s) or item(s)"
+                   if r["leaks"] else "; no other timeline's and no item's own changed")
+                + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("output_blanking", args, run, ctx)
+
+
+def copy_attributes(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = attributes.copy_attributes(
+            ctx.session.get(), args["project"], args["timeline"], args["source"],
+            args["targets"], args["attributes"], track=args["track"],
+            source_track=args.get("source_track"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        src = r["source"]
+        what = (f"{', '.join(r['attributes'])} of V{src['track']} #{src['index']} "
+                f"{src['name']}")
+        if r["dry_run"] or not r["results"]:
+            r["summary"] = _items_summary(r, f"paste {what} onto", "", "")
+            return r
+        r["applied"] = sum(1 for x in r["results"] if x["ok"])
+        r["summary"] = (f"pasted {what} onto {r['applied']} of {len(r['results'])} item(s) on "
+                        f"'{r['timeline']['name']}' V{r['timeline']['track']}")
+        for key, text in (("confirmed", "reads as the source's now"),
+                          ("already_matched", "read the same before, so the read cannot tell"),
+                          ("unread", "COULD NOT BE READ BACK"),
+                          ("differs", "READS DIFFERENTLY FROM THE SOURCE"),
+                          ("also_changed", "CHANGED UNASKED"),
+                          ("source_changed", "THE SOURCE ITEM CHANGED"),
+                          ("not_written", "NOTHING PASTED"),
+                          ("before_any_retry", "EFFECTS WERE OR MAY HAVE BEEN ADDED; look at "
+                                               "the item in Resolve before any retry")):
+            hit = {}
+            for x in r["results"]:
+                got = x["detail"].get(key) if isinstance(x["detail"], dict) else None
+                for a in [""] if got is True or isinstance(got, str) else got or []:
+                    hit.setdefault(a, []).append(f"#{x['index']}")
+            for a, on in hit.items():
+                r["summary"] += f"; {a + ' ' if a else ''}{text} ({', '.join(on)})"
+        r["summary"] += (f"; ATTRIBUTES LEAKED to, or moved, {len(r['leaks'])} item(s)"
+                         if r["leaks"] else "; no other item changed") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("copy_attributes", args, run, ctx)
+
+
+def clip_state(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = attributes.clip_state(
+            ctx.session.get(), args["project"], args["timeline"], args["action"], args["items"],
+            cache=args.get("cache"), track=args["track"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        output = {"color_cache": "colour", "fusion_cache": "Fusion"}.get(args["action"])
+        what = (f"set the render cache of the {output} output to {r['wanted']} on" if output else
+                args["action"])
+        r["summary"] = _items_summary(r, what, f"did {what}", "clip state", what="state")
+        no = [f"#{x['index']}" for x in r["results"]
+              if isinstance(x["detail"], dict) and x["detail"].get("refused")]
+        if no:
+            r["summary"] += (f"; RESOLVE REFUSED {', '.join(no)}: the call answered False and "
+                             "the state reads as before, so set it on screen")
+        if args["action"] == "disable" and r["targets"]:
+            r["summary"] += ("; a disabled clip is out of the picture and of every render until "
+                             "it is enabled")
+        if r.get("linked_changed"):
+            r["summary"] += ("; LINKED ITEMS SWITCHED ALONG: "
+                             + ", ".join(r["linked_changed"][:10]))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("clip_state", args, run, ctx)
 
 
 def node_set(args, ctx):
@@ -695,6 +906,63 @@ def node_set(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("node_set", args, run, ctx)
+
+
+def auto_color(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action = args["action"]
+        r = gradewrite.auto_color(
+            ctx.session.get(), args["project"], args["timeline"], action, args["items"],
+            track=args["track"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        what = "apply auto colour to" if action == "apply" else f"{action} the auto colour of"
+        r["summary"] = _items_summary(r, what, f"did {what}", "auto colour")
+        if action == "apply":
+            r["summary"] += (
+                f" The item under the playhead ({r['playhead']}) is analysed at that frame, "
+                "every other at its first frame (the stub's rule)." if r["dry_run"] else
+                "".join(f"; #{x['index']} analysed at {x['detail']['analysed_frame']}"
+                        for x in r["results"] if isinstance(x["detail"], dict)
+                        and x["detail"].get("analysed_frame")))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("auto_color", args, run, ctx)
+
+
+def magic_mask(args, ctx):
+    _require_sha(args)
+
+    def run():
+        action, mode = args["action"], args.get("mode")
+        r = gradewrite.magic_mask(
+            ctx.session.get(), args["project"], args["timeline"], action, args["items"],
+            track=args["track"], mode=mode, dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        r.setdefault("ui_restore_problems", [])
+        call = f"CreateMagicMask('{mode}')" if action == "track" else "RegenerateMagicMask()"
+        where = f"on '{r['timeline']['name']}' V{r['timeline']['track']}"
+        if r["dry_run"]:
+            r["summary"] = (
+                f"would call {call} on {len(r['targets'])} item(s) {where}"
+                + (f"; {len(r['warnings'])} warning(s), read them" if r["warnings"] else "")
+                + "; it can take a long time, and nothing will be read back: " + r["note"]
+                + _how(r))
+        else:
+            r["applied"] = sum(1 for x in r["results"] if x["ok"])
+            r["summary"] = (
+                f"{call} answered True for {r['applied']} of {len(r['results'])} item(s) "
+                f"{where}; NOT VERIFIED: {r['note']}"
+                + (f"; THE GRADE CHANGED on {len(r['leaks'])} item(s) elsewhere" if r["leaks"]
+                   else "; no other item's grade changed") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("magic_mask", args, run, ctx)
 
 
 def export_frame(args, ctx):
@@ -741,6 +1009,63 @@ def export_frame(args, ctx):
         return _go("export_frame", args, run, ctx)
 
 
+def export_thumbnails(args, ctx):
+    _require_sha(args)
+    path = _abs(args["path"], "path")
+
+    def run():
+        r = framewrite.export_thumbnails(
+            ctx.session.get(), args["project"], path, args["frames"],
+            timeline=args.get("timeline"), item=args.get("item"), track=args.get("track"),
+            clip=args.get("clip"), labels=args.get("labels"),
+            max_dimension=args["max_dimension"], quality=args.get("quality"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            expect_sha=args.get("plan_sha"))
+        s = r["source"]
+        where = {"timeline": f"timeline '{s['name']}'",
+                 "item": f"#{s.get('index')} {s['name']} on '{s.get('timeline')}' "
+                         f"V{s.get('track')}",
+                 "clip": f"media pool clip '{s['name']}' (source frames, no timeline grade)"
+                 }[s["kind"]]
+        what = f"a grid of {len(r['frames'])} frame(s) of {where}"
+        if r["dry_run"]:
+            r["summary"] = f"would export {what} to {r['path']}" + _how(r)
+        elif r.get("error"):
+            r["summary"] = f"FAILED to export {what}: {r['error']}" + _ui(r)
+        else:
+            r["summary"] = (f"exported {what} to {r['path']} ({r['width']}x{r['height']}, "
+                            f"{r['columns']} columns, {r['rows']} rows)" + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("export_thumbnails", args, run, ctx)
+
+
+def export_lut(args, ctx):
+    _require_sha(args)
+    path = _abs(args["path"], "path")
+
+    def run():
+        r = framewrite.export_lut(ctx.session.get(), args["project"], args["timeline"],
+                                  args["item"], path, track=args["track"], kind=args["kind"],
+                                  dry_run=args["dry_run"], project_id=args.get("project_id"),
+                                  expect_sha=args.get("plan_sha"))
+        what = (f"the grade of #{r['item']['index']} {r['item']['name']} on "
+                f"'{r['timeline']['name']}' as {r['kind']}")
+        if r["dry_run"]:
+            r["summary"] = f"would export {what} to {r['path']}; {r['note']}" + _how(r)
+        elif r["written"]:
+            held = (f"{r['cube']['points']} points a side, {r['cube']['rows']} rows, checked"
+                    if r["cube"] else "its inside is not checked")
+            r["summary"] = f"exported {what} to {r['path']} ({held}); {r['note']}" + _ui(r)
+        else:
+            r["summary"] = f"FAILED to export {what}: {r['error']}" + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("export_lut", args, run, ctx)
+
+
 def save_powergrade(args, ctx):
     _require_sha(args)
     out_dir = _abs(args["out_dir"], "out_dir")
@@ -764,6 +1089,54 @@ def save_powergrade(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("save_powergrade", args, run, ctx)
+
+
+def still_albums(args, ctx):
+    _require_sha(args)
+    files = [_abs(p, "files") for p in args.get("files") or []]
+
+    def run():
+        action, album = args["action"], args["album"]
+        r = powergrade.still_albums(
+            ctx.session.get(), args["project"], action, album, files=files,
+            timeline=args.get("timeline"), frame=args.get("frame"), stills=args.get("stills"),
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        what = {"delete_stills": "DELETE " + ", ".join(
+                    f"#{s['index']} '{s['label']}'" for s in r.get("deletes", [])[:20])
+                + (f" and {len(r['deletes']) - 20} more" if len(r.get("deletes", [])) > 20 else "")
+                + f" from '{album}'",
+                "create": f"make the still album '{album}'",
+                "import": f"import {len(files)} still(s) into '{album}'"}.get(action) or (
+            f"grab a still of each of the {r['clips']} clip(s) of '{r['timeline']['name']}' "
+            f"({r['frame']} frame) into '{album}'")
+        if r["dry_run"]:
+            r["summary"] = f"would {what}; {'; '.join(r['warnings'])}" + _how(r)
+            return r
+        row = r["results"][0]
+        d = row["detail"]
+        r["applied"] = int(row["ok"])
+        r["summary"] = ("did " if row["ok"] else "FAILED to ") + what
+        if action != "create":
+            r["summary"] += ((f": {-d['added']} still(s) gone, {d['stills_after']} left"
+                              if action == "delete_stills" else
+                              f": {d['added']} still(s) added") if d["added"] is not None else
+                             ": its stills COULD NOT BE READ BACK")
+        if r["exit_status"] == 2:
+            r["summary"] += (f", and the timeline has {r['clips']} clip(s): look at the album "
+                             "in the Gallery")
+        for k in ("problem", "before_any_retry"):
+            r["summary"] += f"; {d[k]}" if d.get(k) else ""
+        if d.get("left_behind"):
+            r["summary"] += f"; LEFT BEHIND, name or delete it on screen: {d['left_behind']}"
+        if not row["ok"]:
+            r["summary"] += f"; Resolve answered {d['returned']}"
+        r["summary"] += (f"; ANOTHER ALBUM CHANGED: {', '.join(r['leaks'])}" if r["leaks"]
+                         else "; no other album changed") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("still_albums", args, run, ctx)
 
 
 def stabilize(args, ctx):
@@ -1065,25 +1438,60 @@ def queue_render(args, ctx):
     target = _abs(args["target_dir"], "target_dir") if args.get("target_dir") else None
     ctx.check_cancel()
 
+    keys = args.get("destinations") or [args["destination"]]
+    extra = {}
+
+    def queue(fn, **kw):
+        """fn's result. The call's render options go into each destination it names, where
+        the steps and the plan_sha take them from; without any, `config` goes on untouched."""
+        opts = render.options(ctx.session.get(), args.get("flat_pass"),
+                              args.get("disable_sizing"))
+        extra.update({"render_options": opts} if opts else {},
+                     **({"check_size": True} if args.get("check_size") else {}))
+        dests = config.get("destinations") or {}
+        used = {**config, "destinations": {**dests, **{
+            k: {**dests[k], **extra} for k in keys if dests.get(k)}}} if extra else config
+
+        def plan(dry_run):
+            return fn(ctx.session.get(), args["project"], args["timeline"], output_dir=target,
+                      name_parts=args.get("name") or {}, config=used, dry_run=dry_run,
+                      project_id=args.get("project_id"), expect_sha=args.get("plan_sha"),
+                      check_cancel=ctx.check_cancel, **kw)
+        if args.get("check_size"):
+            r = plan(True)
+            project = ctx.session.project()[2]
+            bad = [f"{k}: {p}" for k, job in zip(keys, r.get("jobs") or [r]) for p in
+                   [render.size_problem(project, deliver.destination(used, k),
+                                        job["settings"][0]["settings"]["FormatWidth"],
+                                        job["settings"][0]["settings"]["FormatHeight"])] if p]
+            if bad:
+                raise workflows.Refused("; ".join(bad) + ". Nothing was queued.")
+        return plan(args["dry_run"])
+
+    def summary(r, key):
+        """_queue_summary, with the render options read back from the job and named."""
+        opts = extra.get("render_options")
+        if not opts:
+            return _queue_summary(r, key, config)
+        r["render_options"] = opts
+        r["carried_over"] += [k for k in render.OPTION_KEYS if k not in opts]
+        r["warnings"] += render.option_warnings(opts)
+        differ = render.option_problems(r["job"] or {}, opts)
+        r["readback_problems"] += differ
+        r["exit_status"] = max(r["exit_status"], 1 if differ else 0)
+        _queue_summary(r, key, config)
+        r["summary"] += "".join(f"; {w}" for w in r["warnings"] if any(k in w for k in opts))
+        return r
+
     def one():
-        r = workflows.queue_render(ctx.session.get(), args["project"], args["timeline"],
-                                   output_dir=target, destination=args["destination"],
-                                   name_parts=args.get("name") or {}, config=config,
-                                   dry_run=args["dry_run"], project_id=args.get("project_id"),
-                                   expect_sha=args.get("plan_sha"),
-                                   check_cancel=ctx.check_cancel)
-        return _queue_summary(r, args["destination"], config)
+        return summary(queue(workflows.queue_render, destination=args["destination"]),
+                       args["destination"])
 
     def several():
-        keys = args["destinations"]
-        r = workflows.queue_renders(ctx.session.get(), args["project"], args["timeline"], keys,
-                                    output_dir=target, name_parts=args.get("name") or {},
-                                    config=config, dry_run=args["dry_run"],
-                                    project_id=args.get("project_id"),
-                                    expect_sha=args.get("plan_sha"),
-                                    check_cancel=ctx.check_cancel)
+        r = queue(workflows.queue_renders, destinations=keys)
         for key, job in zip(keys, r["jobs"]):
-            _queue_summary(job, key, config)
+            summary(job, key)
+        r["exit_status"] = max(job["exit_status"] for job in r["jobs"])
         r["warnings"] = [f"{job['destination']['name']}: {w}" for job in r["jobs"]
                          for w in job["warnings"]]
         lines = " | ".join(job["summary"] for job in r["jobs"])
@@ -1103,6 +1511,39 @@ def queue_render(args, ctx):
 # ---------------------------------------------------------------------------
 # create_captions (Resolve) and deliver_captions (offline, a file beside a render)
 # ---------------------------------------------------------------------------
+
+def render_job_delete(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = render.delete_job(
+            ctx.session.get(), args["project"], args["job_id"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        j = r["job"]
+        what = (f"the render job '{j.get('RenderJobName')}' ({j['JobId']}): timeline "
+                f"'{j.get('TimelineName')}' to {j.get('TargetDir')}/{j.get('OutputFilename')}, "
+                f"status {j['JobStatus']}")
+        if r["dry_run"]:
+            r["summary"] = (f"would DELETE {what}; {r['jobs_before'] - 1} other job(s) stay"
+                            + _how(r))
+            return r
+        d = r["results"][0]["detail"]
+        r["applied"] = int(r["results"][0]["ok"])
+        if r["applied"]:
+            r["deleted"] = j
+        r["summary"] = (
+            (f"deleted {what}; {r['jobs_after']} job(s) left, read back" if r["applied"] else
+             f"FAILED to delete {what}: " + ("it is still in the queue" if d["listed"] else
+                                             "the queue could not be read back, look at the "
+                                             "Deliver page")
+             + f" (the call answered {d['returned']})")
+            + (f"; OTHER JOBS CHANGED: {', '.join(r['leaks'])}" if r["leaks"] else "") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("render_job_delete", args, run, ctx)
+
 
 def create_captions(args, ctx):
     _require_sha(args)
@@ -1516,6 +1957,84 @@ def clip_keywords(args, ctx):
         return _go("clip_keywords", args, run, ctx, wid_box)
 
 
+def clip_transcription(args, ctx):
+    _require_sha(args)
+    exporting = args["action"] == "export"
+    given = [k for k in (("speaker_detection", "overwrite") if exporting else ("path",))
+             if args.get(k) not in (None, False)]
+    if given or (exporting and not args.get("path")):
+        raise workflows.Refused("action export takes path, and neither speaker_detection nor "
+                                "overwrite; action transcribe takes those two and no path")
+
+    def run():
+        kw = {"dry_run": args["dry_run"], "project_id": args.get("project_id"),
+              "expect_sha": args.get("plan_sha"), "check_cancel": ctx.check_cancel}
+        if exporting:
+            r = cliptranscript.export(ctx.session.get(), args["project"], args["clip"],
+                                      _abs(args["path"], "path"), **kw)
+            page = _page(r["ranges"], args)
+            r["ranges"] = page.pop("rows")
+            r.update(page)
+            kinds = ", ".join(f"{n} {k}" for k, n in r["counts"].items() if n)
+            told = (f"{kinds} segment(s), {r['withheld_segments']} withheld, "
+                    f"{len(r['speakers'])} speaker(s)")
+            r["summary"] = (
+                f"would write the screened transcript of '{r['clip']['name']}' to {r['path']}: "
+                f"{told}" + _how(r) if r["dry_run"] else
+                f"wrote the screened transcript of '{r['clip']['name']}' to {r['path']}: {told}"
+                if r["written"] else f"NO TRANSCRIPT WRITTEN: {r['error']}")
+            return r
+        r = cliptranscript.transcribe(ctx.session.get(), args["project"], args["clip"],
+                                      speakers=args.get("speaker_detection"),
+                                      overwrite=args["overwrite"], **kw)
+        name = r["clip"]["name"]
+        r["summary"] = (
+            f"would start Resolve's transcription of '{name}'" + _how(r) if r["dry_run"] else {
+                "running": f"started the transcription of '{name}'; it is NOT done: follow it "
+                           "with job_status, then export",
+                "present": f"'{name}' has a new transcription; no transcription job is running",
+                "unconfirmed": f"Resolve answered True for '{name}', but no job and no new "
+                               "transcription shows; look at job_status and the clip",
+                "not started": f"NO TRANSCRIPTION STARTED for '{name}' (Resolve answered "
+                               f"{r['returned']})"}[r["outcome"]] + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("clip_transcription", args, run, ctx)
+
+
+def motion_deblur(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.motion_deblur(
+            ctx.session.get(), args["project"], args["clip"], args["file_name"], args["format"],
+            args["codec"], args["extreme"], args["use_marks"], args["source_resolution"],
+            more_gpu_memory=args["more_gpu_memory"], encoding_profile=args.get("encoding_profile"),
+            encoder=args.get("encoder"), dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        name = r["clip"]["name"]
+        if r["dry_run"]:
+            r["summary"] = (f"would render '{name}' through Motion Deblur to a NEW file named "
+                            f"'{args['file_name']}' ({args['format']}, {args['codec']}) and a new "
+                            "pool clip; the folder is not known and it can take a long time"
+                            + _how(r))
+            return r
+        source = {True: "the source file's size and modification time read the same",
+                  False: "THE SOURCE FILE CHANGED", None: "THE SOURCE FILE WAS NOT READ AGAIN"}[
+                      r["source"] and r["source"]["file_same"]]
+        r["summary"] = (
+            ("CHECKS FAILED: " if r["exit_status"] == 1 else "") + f"Motion Deblur of '{name}' took "
+            f"{r['seconds']} s; new in the pool: {', '.join(r['created']) or 'nothing'}; {source}"
+            + "".join(f"; {p}" for p in r["problems"]) + "".join(f"; LOOK: {p}" for p in r["review"])
+            + (f"; {len(r['leaks'])} OTHER POOL CLIP(S) CHANGED" if r["leaks"] else "") + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("motion_deblur", args, run, ctx)
+
+
 def camera_bins(args, ctx):
     _require_sha(args)
     wid_box = []
@@ -1596,6 +2115,77 @@ def smart_reframe(args, ctx):
         return _go("smart_reframe", args, run, ctx)
 
 
+def insert_generator(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = timelineedit.insert_generator(
+            ctx.session.get(), args["project"], args["timeline"], args["kind"], args["name"],
+            args["frame"], dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        what = (f"the {r['kind']} generator '{r['name']}' at frame {r['frame']} "
+                f"({r['timecode']}) of '{r['timeline']['name']}'")
+        if r["dry_run"]:
+            r["summary"] = (f"would insert {what}: " + (
+                f"{len(r['under'])} item(s) under the frame may be split and {r['later']} later "
+                "one(s) moved" if r["under"] or r["later"] else "nothing lies under or after it")
+                + _how(r))
+            return r
+        got = r["inserted"]
+        r["created"] = [got["name"]] if got else []
+        r["summary"] = (
+            (f"inserted {what}: '{got['name']}' on {got['track']}, {got['frames']} frames, read "
+             "back" if got else f"FAILED to insert {what}: no new item with no media pool clip "
+             f"starts there (the call answered {r['returned']}; a wrong name and a locked "
+             "destination track look the same)")
+            + ("; OTHER ITEMS CHANGED: " + ", ".join(
+                f"{n} {w}" for w, n in r["changed_counts"].items()) + ", see changed"
+               if r["changed"] else "; no other item of the timeline changed")
+            + (f"; {r['before_any_retry']}" if r.get("before_any_retry") else "")
+            + (f"; OTHER TIMELINES CHANGED: {', '.join(r['leaks'])}" if r["leaks"] else "")
+            + _ui(r))
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("insert_generator", args, run, ctx)
+
+
+def scene_cuts(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = timelineedit.scene_cuts(
+            ctx.session.get(), args["project"], args["timeline"], dry_run=args["dry_run"],
+            project_id=args.get("project_id"), check_cancel=ctx.check_cancel,
+            expect_sha=args.get("plan_sha"))
+        tl = f"'{r['timeline']['name']}'"
+        items = ", ".join(f"{t} {n}" for t, n in r["counts"]["before"].items())
+        if r["dry_run"]:
+            r["summary"] = f"would detect scene cuts and cut {tl} at each (items now: {items})" \
+                + _how(r)
+            return r
+        now = (r["job"]["status"] or {}).get("JobStatus") or r["job"]["reason"]
+        r["summary"] = {
+            "complete": f"scene cut detection on {tl} is complete",
+            "running": f"scene cut detection STILL RUNS on {tl} and the counts are not final: "
+                       "follow it with job_status, then read the timeline",
+            "unconfirmed": f"scene cut detection on {tl} is NOT CONFIRMED: the call answered "
+                           f"{r['returned']}, and its job reads {now}, which nothing ties to "
+                           "this run; look at the timeline",
+            "not started": f"NOTHING STARTED on {tl}: the call answered {r['returned']}",
+        }.get(r["outcome"]) or (f"scene cut detection on {tl} {r['outcome'].upper()} "
+                                f"({(r['job']['status'] or {}).get('Error') or 'no reason given'})")
+        if r["added"] is not None:
+            r["summary"] += (f"; {r['added']} item(s) more than before ({items}; after: "
+                             + ", ".join(f"{t} {n}" for t, n in r["counts"]["after"].items()) + ")")
+        r["summary"] += "".join(f"; PROBLEM: {p}" for p in r["problems"]) + (
+            f"; OTHER TIMELINES CHANGED: {', '.join(r['leaks'])}" if r["leaks"] else "") + _ui(r)
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("scene_cuts", args, run, ctx)
+
+
 def normalize_audio(args, ctx):
     _require_sha(args)
 
@@ -1612,6 +2202,46 @@ def normalize_audio(args, ctx):
 
     with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
         return _go("normalize_audio", args, run, ctx)
+
+
+def extras_package(args, ctx):
+    _require_sha(args)
+
+    def run():
+        r = resolve21.extras_package(
+            ctx.session.get(), args["project"], args["action"], args["name"],
+            dry_run=args["dry_run"], project_id=args.get("project_id"),
+            check_cancel=ctx.check_cancel, expect_sha=args.get("plan_sha"))
+        install, name = r["action"] == "install", f"'{r['package']['name']}'"
+        size = resolve21.size_text(r["package"]["download_bytes"])
+        if r["dry_run"]:
+            r["summary"] = (
+                (f"would queue the download and install of the Extras package {name}, {size}, and "
+                 "of what it depends on. ASK A PERSON FIRST: each install needs their yes to this "
+                 "package and size" if install else
+                 f"would queue the removal of the Extras package {name} from the application"
+                 + ("; IT IS DOWNLOADING, and this cancels the download"
+                    if r["package"]["status"] == "downloading" else ""))
+                + _how(r))
+            return r
+        r["summary"] = {
+            "queued": f"queued the install of {name}; it is NOT installed yet: it reads "
+                      f"{r['status_now']}, progress {r['progress_now']}. Follow it with "
+                      "list_extras_packages",
+            "installed": f"{name} reads installed",
+            "not installed": f"{name} reads not installed",
+            "unconfirmed": f"the {r['action']} of {name} is NOT CONFIRMED: the call answered "
+                           f"{r['returned']} and the package reads {r['status_now']}"
+                           + (f" ({r['unread']})" if r.get("unread") else "")
+                           + "; look at list_extras_packages before any retry",
+            "not started": f"NOTHING STARTED: {name} still reads {r['status_now']} (the call "
+                           f"answered {r['returned']})"}[r["outcome"]] + "".join(
+            f"; {x['name']} went from {x['was']} to {x['now']}" for x in r["also_changed"]) + (
+            f"; NOT ASKED FOR: {', '.join(r['leaks'])}" if r["leaks"] else "")
+        return r
+
+    with api.ResolveLock(timeout=WRITE_LOCK_WAIT):
+        return _go("extras_package", args, run, ctx)
 
 
 def quick_export_review(args, ctx):
@@ -2041,7 +2671,13 @@ def register(registry):
         "or given twice, an entry with nothing to set. An entry the item already carries "
         "writes nothing. After the real run every item on other timelines using the same "
         "media, and every other item of the track, is compared and any change is reported "
-        "as a leak. Dry run first; the real run needs its plan_sha.",
+        "as a leak. A call of its own sets opacity, crop, flip, anchor point, pitch, yaw or "
+        "composite mode instead: all of an item's values in one TimelineItem.SetProperties, "
+        "which sets all or none. These cannot share a call with rotation, zoom, pan or tilt. "
+        "A value out of range is refused, since Resolve would clip it; a property that cannot "
+        "be read is refused; another property that changed fails the item. On Resolve "
+        "21.2.2 anchor_y read back as another number than the one sent, which fails the item "
+        "and is named in `differs`. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT,
             "timeline": {"type": "string",
@@ -2062,7 +2698,25 @@ def register(registry):
                                   "description": "Position X in timeline pixels."},
                           "tilt": {"type": "number", "minimum": -100000, "maximum": 100000,
                                    "description": "Position Y in timeline pixels; negative "
-                                                  "moves the picture down."}},
+                                                  "moves the picture down."},
+                          "opacity": {"type": "number", "minimum": 0, "maximum": 100},
+                          **{f"crop_{s}": {"type": "number", "minimum": 0, "maximum": 32768,
+                                           "description": "Pixels, up to the timeline's "
+                                           + ("width." if s in ("left", "right") else "height.")}
+                             for s in ("left", "right", "top", "bottom")},
+                          "crop_softness": {"type": "number", "minimum": -100, "maximum": 100},
+                          "crop_retain": {"type": "boolean",
+                                          "description": "Retain Image Position."},
+                          "flip_x": {"type": "boolean", "description": "Flip horizontally."},
+                          "flip_y": {"type": "boolean", "description": "Flip vertically."},
+                          **{f"anchor_{s}": {"type": "number", "minimum": -131072,
+                                             "maximum": 131072, "description":
+                                             f"Pixels, up to 4 timeline {side} either way."}
+                             for s, side in (("x", "widths"), ("y", "heights"))},
+                          "pitch": {"type": "number", "minimum": -1.5, "maximum": 1.5},
+                          "yaw": {"type": "number", "minimum": -1.5, "maximum": 1.5},
+                          "composite_mode": {"type": "string",
+                                             "enum": list(attributes.COMPOSITE_MODES)}},
                                 "required": ["index"], "additionalProperties": False}},
             **DRY_RUN},
          "required": ["project", "timeline", "items"], "additionalProperties": False},
@@ -2127,16 +2781,21 @@ def register(registry):
         "current), rename_version (the local version `name` becomes `new_name`), select_take "
         "(take `take`, from 1, of a take selector), assign_group (put the items in the "
         "project's existing colour group `group`) or remove_from_group (take the items out "
-        "of their colour group). create_group is the one action on the project: it makes a "
+        "of their colour group). create_group acts on the project: it makes a "
         "new, empty colour group `group`, takes no timeline and no items, snapshots nothing "
         "and is read back from the project's group list. Versions are local only, since a "
-        "remote one is shared with every timeline using the clip. Nothing here deletes: "
-        "DeleteColorGroup and DeleteVersionByName are left out on purpose, so a group or a "
-        "version is removed on screen. " + WARN +
+        "remote one is shared with every timeline using the clip. TWO ACTIONS DELETE, one named "
+        "thing each: delete_version (the local version `name` of each "
+        "item, never its current or its only one; the real run makes the timeline current and "
+        "duplicates it first, an [auto] one too, and `way_back` says what holds the version) and "
+        "delete_group (the project's colour group `group`: it takes no timeline and no items, "
+        "ungroups every clip in it, and its pre-clip and post-clip grades go with it; the dry "
+        "run counts the clips per timeline and the real run exports a .drp first). " + WARN +
         "Refused: a missing name, new_name, take or group, a version the item does not have, "
         "a new_name the item already has, an item that is not a take selector or a take past "
         "its count, a group the project does not have (create_group makes it), a create_group "
-        "name the project already has. An item already in that state writes nothing. " + LEAK +
+        "name the project already has, delete_version of a version that is current or the only "
+        "one. An item already in that state writes nothing. " + LEAK +
         "Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
@@ -2144,15 +2803,15 @@ def register(registry):
             "items": {"type": "array", "minItems": 1, "maxItems": 500,
                       "items": {"type": "integer", "minimum": 1},
                       "description": "Raw track positions (timeline_items). Every action but "
-                                     "create_group needs them, and timeline."},
+                                     "create_group and delete_group needs them, and timeline."},
             "name": {"type": "string", "minLength": 1,
-                     "description": "The version, for add_version, load_version and "
-                                    "rename_version (the name it has now)."},
+                     "description": "The version, for add_version, load_version, "
+                                    "delete_version and rename_version (the name it has now)."},
             "new_name": {"type": "string", "minLength": 1,
                          "description": "For rename_version: the version's new name."},
             "take": {"type": "integer", "minimum": 1, "description": "For select_take."},
             "group": {"type": "string", "minLength": 1,
-                      "description": "For assign_group and create_group."},
+                      "description": "For assign_group, create_group and delete_group."},
             **DRY_RUN},
          "required": ["project", "action"],
          "additionalProperties": False},
@@ -2161,27 +2820,29 @@ def register(registry):
     registry.add(Tool(
         "item_effect_set",
         "One change per call to the effects on named items of one video track (Resolve 21.2 "
-        "TimelineItem.AddEffect and the Effect class; this is separate from apply_effect, "
-        "which builds Fusion macros): add (category and effect_id, an id that "
+        "TimelineItem.AddEffect, DeleteEffects and the Effect class; this is separate from "
+        "apply_effect, which builds Fusion macros): add (category and effect_id, an id that "
         "Resolve.GetEffectsList lists; item_effects with catalog true shows them), enable or "
-        "disable (the effects with effect_id, or the one at category and index), or move "
-        "(that one effect to to_index in its category). Indexes are 1-based. An added effect "
+        "disable (the effects with effect_id, or the one at category and index), move "
+        "(that one effect to to_index in its category) or remove (DELETE that one effect of each "
+        "item, named by effect_id or by category and index, with its settings: the real run "
+        "duplicates the timeline first, an [auto] one too, and `way_back` says what holds it). "
+        "Indexes are 1-based. An added effect "
         "has its default settings: the scripting API has no setter for an OFX effect's "
-        "parameters, so settings are a screen step. There is no remove action "
-        "(DeleteEffects is left out on purpose). Each write is read back through "
+        "parameters, so settings are a screen step. Each write is read back through "
         "GetEffects and that read decides ok (the call's answer is `returned` in the "
         "detail); a move is checked against the category's whole id order. An add that "
         "does not read back may still have landed: its detail carries before_any_retry, "
         "so look at the item in Resolve first, since a retry adds another copy. " + WARN +
         "Refused: an id GetEffectsList does not list, an effect the item does not carry, "
         "effects that cannot be read (GetEffects answers no list, or an effect reads no id "
-        "or index), a move naming more than one effect, a to_index past the "
+        "or index), a move or remove naming more than one effect, a to_index past the "
         "count. An item already in that state writes nothing. After the real run the "
         "effect lists of every other item on this track and of every item on other "
         "timelines using the same media are compared with before; a change is reported as "
         "a leak. The real run makes the timeline current, which AddEffect needs (T69), and "
-        "puts the UI back. enable, disable and move are not run live yet. Dry run first; the "
-        "real run needs its plan_sha.",
+        "puts the UI back. add, disable and remove ran on 21.2.2; enable and move are not run "
+        "live yet. Dry run first; the real run needs its plan_sha.",
         {"type": "object", "properties": {
             **PROJECT, "timeline": tl_field, "track": track_field,
             "action": {"type": "string", "enum": list(effects.ACTIONS)},
@@ -2197,8 +2858,111 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
-        item_effect_set, title="Add, enable, disable or move item effects",
+        item_effect_set, title="Add, enable, disable, move or remove item effects",
         annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "output_blanking",
+        "Black bars with Resolve's output blanking, in pixels per side, each write read back "
+        "(that read decides ok; the call's answer is `returned` in the detail): set_timeline "
+        "(the timeline's blanking, seen on every item that uses it), set_items (the named "
+        "items of one video track get `blanking` of their own and stop using the timeline's) "
+        "or follow_timeline (the named items use the timeline's again; the plan's `current` "
+        "keeps the values they had). An item that uses the timeline's reads as own {}, which "
+        "is a state and not a failed read (null). " + WARN + "Refused: bars that leave no "
+        "picture in the timeline's resolution, an output resolution of another size, a blanking "
+        "now that is no picture area counted from the top left corner (as 21.2.2 counts it: "
+        "`edges`, `current` and `read_back` are such numbers), a state that cannot be read. A timeline or item already in that state writes nothing. After the "
+        "real run what else could change is compared with before and a change is reported as "
+        "a leak: for set_timeline the blanking of every other timeline and of every video "
+        "item of this one; for items the blanking and grade of the other items of the track "
+        "and of every item on other timelines using the same media, and this timeline's own. "
+        "The real run makes the timeline current and puts the UI back. Every action "
+        "ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(attributes.BLANKING_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items), for set_items and "
+                                     "follow_timeline."},
+            "blanking": {"type": "object", "properties": {
+                s.lower(): {"type": "integer", "minimum": 0, "maximum": 32768}
+                for s in attributes.SIDES},
+                "required": [s.lower() for s in attributes.SIDES],
+                "additionalProperties": False,
+                "description": "The height or width of each bar in pixels, 0 for none; for "
+                               "set_timeline and set_items."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action"],
+         "additionalProperties": False},
+        output_blanking, title="Set output blanking (black bars)",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "copy_attributes",
+        "Paste named attributes of one item (source) onto other items (targets) of the same "
+        "timeline: the Edit page's Paste Attributes, TimelineItem.CopyAttributes, on video "
+        "tracks. attributes is an explicit list; group names (allVideoAttributes and the "
+        "like) and the audio attributes are not taken, and rippleSequence is left out because "
+        "it moves other clips. Each target's attributes are read before and after and "
+        "compared with the source's. The detail lists per attribute: confirmed (reads as the "
+        "source's now and did not before), already_matched (read so before too), unread "
+        "(could not be read back), differs, and also_changed (nobody asked). An item with an "
+        "unread or already_matched one also needs the call to answer True (`returned`). "
+        "read_back_covers says what a read leaves out, such as keyframes, effect settings "
+        "and most of a grade, so look at the picture. colorCorrection REPLACES the target's "
+        "grade and is warned. videoPlugins and fusionEffects may replace the target's effects "
+        "or add to them, which is known only for one OFX effect pasted twice (it stayed one): a "
+        "target that has some is warned. " + WARN + "Refused: an unknown attribute, the source among the "
+        "targets, effects or a clip colour asked of a source with none, effects, flags or markers that cannot "
+        "be read, and for colorCorrection an item with no node graph or a remote grade "
+        "version. " + LEAK + "Their attributes are compared too, and any item of the "
+        "timeline that moved or changed length is reported. The real run makes the timeline "
+        "current, opens the Edit page unless Edit or Cut is open, and puts the UI back. Dry "
+        "run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "source": {"type": "integer", "minimum": 1,
+                       "description": "The item to copy from (raw track position)."},
+            "source_track": {"type": "integer", "minimum": 1,
+                             "description": "The source's video track (default: track)."},
+            "targets": {"type": "array", "minItems": 1, "maxItems": 500,
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "Raw positions on track (timeline_items)."},
+            "attributes": {"type": "array", "minItems": 1, "uniqueItems": True,
+                           "items": {"type": "string", "enum": list(attributes.COVERS)}},
+            **DRY_RUN},
+         "required": ["project", "timeline", "source", "targets", "attributes"],
+         "additionalProperties": False},
+        copy_attributes, title="Paste attributes onto other items",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "clip_state",
+        "One change per call to named items of one video track, each read back (that read "
+        "decides ok): color_cache (Resolve's render cache of the item's colour output, `cache` "
+        "enabled or disabled, SetColorOutputCache) or fusion_cache (that of its Fusion output, "
+        "auto as well, SetFusionOutputCache), which only set the choice, since Resolve renders "
+        "the cache itself; or enable or disable (SetClipEnabled on the item). A DISABLED CLIP IS "
+        "OUT OF THE PICTURE AND OF EVERY RENDER, and the plan names each. Linked sound is not "
+        "switched by the call: every item on every track is compared, and one that switched "
+        "along is a leak, named in `linked_changed`. Resolve 21.2.2 refused the cache calls with the stub's bool and "
+        "words, so the cache constants' numbers are sent, which it took; the detail "
+        "gives what was `sent`, Resolve's own `answer`, what the call `returned` and whether "
+        "Resolve `refused` it. " + WARN + "Refused: a word the action does not take, a state that reads as "
+        "none of the words. An item already in that state writes nothing. " + LEAK + "The cache "
+        "states and whether an item is enabled are compared too. The real run makes the timeline "
+        "current and puts the UI back. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(attributes.STATE_ACTIONS)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            "cache": {"type": "string", "enum": list(attributes.CACHE_WORDS),
+                      "description": "For color_cache (not auto) and fusion_cache."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        clip_state, title="Render cache of items, items on or off", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "node_set",
         "One change per call to one existing colour node of named items of one video track "
@@ -2233,6 +2997,63 @@ def register(registry):
          "required": ["project", "timeline", "action", "items"],
          "additionalProperties": False},
         node_set, title="Label, enable, disable, colour or cache a node",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "auto_color",
+        "One change per call to the automatic colour of named items of one video track "
+        "(Resolve 21.2 TimelineItem calls), each read back with GetAutoColorEnabled (that "
+        "read decides ok; the call's answer is `returned` in the detail): apply "
+        "(ApplyAutoColor analyses one frame of the item and grades it to balance; an auto "
+        "colour the item already has is replaced, and the plan warns), enable or disable "
+        "(SetAutoColorEnabled on the auto colour it has) or clear (ClearAutoColor). The real "
+        "run makes the timeline current and puts the UI back, so by the stub's rule the item "
+        "under the timeline's playhead is analysed at the playhead frame and every other at "
+        "its first frame; the result says which for each item, and a moved playhead makes "
+        "the plan stale. " + WARN + "Refused: an item with no node graph, a remote grade "
+        "version, a state that cannot be read (kept apart from an item with no auto "
+        "colour), enable or disable on an item with none. " + LEAK + "The auto colour state "
+        "is compared too. Automatic colour is a starting point to judge by eye. Every "
+        "action ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": list(gradewrite.AUTO_COLOR)},
+            "items": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        auto_color, title="Apply, switch or clear automatic colour",
+        annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "magic_mask",
+        "Track, or regenerate, the Magic Mask a person has already drawn on named items of one "
+        "video track: track (TimelineItem.CreateMagicMask with mode F forward, B backward or "
+        "BI both ways) or regenerate (RegenerateMagicMask, no mode). It draws nothing: the "
+        "stroke is a screen step on the Color page, and both calls answered False on an "
+        "item nobody had drawn on (T21). NOTHING IS READ BACK: no scripting call reads a "
+        "mask's track, so the call's answer is the only evidence, `verified` is always false "
+        "and a person must look at the mask over the whole clip; a preview of a re-tracked "
+        "mask can be stale (T52). mask_nodes are the nodes that list a Magic Mask tool, which "
+        "an empty mask does too; an item with none is warned. " + WARN + "Refused: a mode "
+        "missing for track or given for regenerate, an item with no node graph, a remote "
+        "grade version. " + LEAK + "Another item's mask cannot be compared. The real run "
+        "makes the timeline current, opens the Color page and puts the UI back. It holds the "
+        "Resolve lock while it tracks, so give few items; a cancel stops before the next one. "
+        "Neither is run live yet on a drawn mask. Dry run first; the "
+        "real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, "track": track_field,
+            "action": {"type": "string", "enum": ["track", "regenerate"]},
+            "mode": {"type": "string", "enum": list(gradewrite.MASK_MODES),
+                     "description": "For track: F forward, B backward, BI both ways."},
+            "items": {"type": "array", "minItems": 1, "maxItems": 25,
+                      "items": {"type": "integer", "minimum": 1},
+                      "description": "Raw track positions (timeline_items)."},
+            **DRY_RUN},
+         "required": ["project", "timeline", "action", "items"],
+         "additionalProperties": False},
+        magic_mask, title="Track or regenerate a drawn Magic Mask",
         annotations=DESTRUCTIVE))
     registry.add(Tool(
         "export_frame",
@@ -2297,6 +3118,73 @@ def register(registry):
          "required": ["project", "timeline", "path"], "additionalProperties": False},
         export_frame, title="Export a timeline frame", annotations=WRITE))
     registry.add(Tool(
+        "export_thumbnails",
+        "Write several frames of one source as one labelled grid image with ExportThumbnails "
+        "(Resolve 21.2), for looking over a grade or a cut in one picture. One source per "
+        "call: timeline alone, timeline with item (and track), or clip, a media pool clip "
+        "by unique id or exact name. A clip's cells are its source frames: no timeline grade "
+        "is claimed to show there. frames are 0-based offsets from the source's start, each "
+        f"checked against its length, at most {framewrite.MAX_THUMBNAILS}, drawn left to "
+        "right in the order given; labels (one per frame) replace the offsets drawn over the "
+        "cells. max_dimension caps the long edge of the whole sheet, so more frames make "
+        "smaller cells. The path is absolute, .jpg, .png or .tif, must not exist, and is "
+        "refused inside a git tree or iCloud. Nothing in the project changes; the current "
+        "timeline, page and the timeline's playhead are put back. The file is checked on "
+        "disk, and width, height, columns and rows are reported. All three sources ran on "
+        "21.2.2 on 2026-12-25. Dry run "
+        "first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "track": {"type": "integer", "minimum": 1,
+                      "description": "With item: its video track (default V1)."},
+            "item": {"type": "integer", "minimum": 1,
+                     "description": "With timeline: one item by its raw track position "
+                                    "(timeline_items)."},
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "A media pool clip's unique id or exact name, in place of "
+                                    "timeline."},
+            "frames": {"type": "array", "minItems": 1, "maxItems": framewrite.MAX_THUMBNAILS,
+                       "items": {"type": "integer", "minimum": 0}},
+            "labels": {"type": "array", "minItems": 1, "maxItems": framewrite.MAX_THUMBNAILS,
+                       "items": {"type": "string", "minLength": 1}},
+            "path": {"type": "string", "minLength": 1},
+            "max_dimension": {"type": "integer", "minimum": 16, "maximum": 16384,
+                              "default": framewrite.SHEET_DIMENSION},
+            "quality": {"type": "integer", "minimum": 1, "maximum": 100,
+                        "description": "JPEG quality (default 100)."},
+            **DRY_RUN},
+         "required": ["project", "frames", "path"], "additionalProperties": False},
+        export_thumbnails, title="Export a grid of frames", annotations=WRITE))
+    registry.add(Tool(
+        "export_lut",
+        "Write the grade of one timeline item as a LUT file with TimelineItem.ExportLUT: a "
+        "17, 33 or 65 point .cube, or a Panasonic VLUT (.vlt). A LUT carries only what a LUT "
+        "can hold, one colour in and one colour out: no windows, no tracking, no blur, glow, "
+        "grain or other spatial or temporal effect of the grade. The path is absolute, ends "
+        "in the kind's extension, must not exist, and is refused inside a git tree or "
+        "iCloud. Nothing in the project changes; the real run makes the timeline current and "
+        "puts the UI back. A .cube is read back from disk: it must state the size asked for "
+        "and hold every row, or it is removed and the run fails. The inside of a .vlt is not "
+        "checked. The item's grade is part of the plan, so a change to it makes the plan "
+        "stale. Refused: an item with no node graph. All four kinds ran on 21.2.2 on "
+        "2026-12-25. Dry run first; the "
+        "real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "The timeline's name or unique id."},
+            "track": track_field,
+            "item": {"type": "integer", "minimum": 1,
+                     "description": "The item's raw track position (timeline_items)."},
+            "kind": {"type": "string", "enum": list(framewrite.LUT_KINDS),
+                     "default": "cube33"},
+            "path": {"type": "string", "minLength": 1},
+            **DRY_RUN},
+         "required": ["project", "timeline", "item", "path"], "additionalProperties": False},
+        export_lut, title="Export an item's grade as a LUT", annotations=WRITE))
+    registry.add(Tool(
         "save_powergrade",
         "Save the grade of one video item as a PowerGrade: make the timeline current, open "
         "the Color page, put the playhead on the item, and, only when the item is the one "
@@ -2308,7 +3196,8 @@ def register(registry):
         "still with that label already in the album, a file in out_dir starting <name>_, an "
         "out_dir in a git tree or iCloud. ExportStills writes only while the Gallery panel is "
         "open on the Color page, which no call can open: when it fails, the still stays in the "
-        "album and the result says so (no tool here deletes). A PowerGrade album is shared by every project, so no "
+        "album and the result says so (no tool deletes from a PowerGrade album). "
+        "A PowerGrade album is shared by every project, so no "
         "snapshot is taken; the write only adds, and the dry run warns. The page, current "
         "timeline, current album and the timeline's playhead are put back. The API cannot "
         "add a node or set a Color Space Transform: build the grade first. Dry run first; "
@@ -2330,6 +3219,51 @@ def register(registry):
          "required": ["project", "timeline", "item", "name", "album", "out_dir"],
          "additionalProperties": False},
         save_powergrade, title="Save a grade as a PowerGrade", annotations=WRITE))
+    registry.add(Tool(
+        "still_albums",
+        "Change the project's own still albums in the Gallery, one action per call: create (a "
+        "new, empty album named album), import (files, saved stills, into album), grab_all "
+        "(one still of every clip of a timeline, at its first or middle frame, into album, "
+        "with Timeline.GrabAllStills) or delete_stills (DELETE the named stills from album, each "
+        "given as its index, from 1, and the label list_still_albums shows there; any change to "
+        "an album since makes the plan stale). album is an exact name; all but create need one "
+        "that exists (list_still_albums shows them). The stills of every album are counted "
+        "and their labels read before and after, and that decides ok; the calls' own answers "
+        "are `returned`. A grab that adds another number of stills than the timeline has "
+        "clips is marked for review (exit_status 2). Another album that changed is reported "
+        "as a leak. Refused: a name that is taken (create), missing or shared by two albums, "
+        "an album whose stills cannot be read, a file that is not a .drx or a still image, a "
+        ".drx and its image given together, a still whose label is another than given. The API "
+        "deletes no album, and a PowerGrade album is never written. The real run exports the "
+        "project as a .drp first (the way back for a deleted still), makes the timeline "
+        "current (grab_all), opens the Color page (all but create), and puts the "
+        "current album, page, timeline and playhead back. Every action ran on 21.2.2 on "
+        "2026-12-25. Dry run first; "
+        "the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": list(powergrade.STILL_ACTIONS)},
+            "album": {"type": "string", "minLength": 1,
+                      "description": "The still album's exact name."},
+            "files": {"type": "array", "minItems": 1, "maxItems": 200, "uniqueItems": True,
+                      "items": {"type": "string", "minLength": 1},
+                      "description": "For import: absolute paths to saved stills "
+                                     f"({', '.join(powergrade.STILL_FILES)})."},
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "For grab_all: the timeline's name or unique id."},
+            "frame": {"type": "string", "enum": list(powergrade.STILL_FRAMES),
+                      "description": "For grab_all: which frame of each clip (default first)."},
+            "stills": {"type": "array", "minItems": 1, "maxItems": 200,
+                       "items": {"type": "object", "properties": {
+                           "index": {"type": "integer", "minimum": 1},
+                           "label": {"type": "string"}},
+                           "required": ["index", "label"], "additionalProperties": False},
+                       "description": "For delete_stills: each still's place in the album, from "
+                                      "1, and its label there (may be empty)."},
+            **DRY_RUN},
+         "required": ["project", "action", "album"], "additionalProperties": False},
+        still_albums, title="Make or fill a still album, delete stills",
+        annotations=DESTRUCTIVE))
     registry.add(Tool(
         "stabilize",
         "Call Resolve's TimelineItem.Stabilize() on video items of one track of an ' [auto]' "
@@ -2406,6 +3340,12 @@ def register(registry):
                 "additionalProperties": False,
                 "description": "File-name parts (show/episode/guest/index/slug, or client/slug)."},
             "target_dir": {"type": "string", "description": "Absolute target folder outside git."},
+            "flat_pass": {"type": "string", "enum": ["off", "clip_settings", "on"],
+                          "description": "Leave the grade out: every clip, or flagged clips."},
+            "disable_sizing": {"type": "boolean",
+                               "description": "Leave sizing and output blanking out."},
+            "check_size": {"type": "boolean",
+                           "description": "Refuse a size Resolve does not list for the codec."},
             **DRY_RUN},
          "required": ["project", "timeline"],
          "additionalProperties": False},
@@ -2415,6 +3355,24 @@ def register(registry):
             "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
             "plan_sha": {"type": "string"}, "exit_status": {"type": "integer"}},
             "required": ["summary", "dry_run"]}))
+    registry.add(Tool(
+        "render_job_delete",
+        "Delete ONE job from the render queue by its id (render_queue_status lists them; "
+        "Project.DeleteRenderJob). There is no way to name all jobs. The dry run shows the job as "
+        "Resolve lists it: timeline, folder, file, size and status; the queue does not say who "
+        "made a job, so ask when these tools did not queue it. Refused: while a render runs or "
+        "when that cannot be read, a queue that cannot be read, an id it does not hold, a queue "
+        "that changed since the dry run. The real run exports the project as a .drp first, but "
+        "whether that holds the render queue is not known: take the deletion as final, and keep "
+        "`job`, the settings to queue it again. The queue is read back: the job is off it and "
+        "every other is as it was. Ran on 21.2.2 on 2026-12-25. Dry run first; the real run needs "
+        "its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "job_id": {"type": "string", "minLength": 1, "description": "The job's JobId."},
+            **DRY_RUN},
+         "required": ["project", "job_id"], "additionalProperties": False},
+        render_job_delete, title="Delete one render job", annotations=DESTRUCTIVE))
     registry.add(Tool(
         "create_captions",
         "Run Resolve Studio auto captions on a timeline with no existing subtitle items, sized "
@@ -2630,6 +3588,71 @@ def register(registry):
          "required": ["project", "plan"], "additionalProperties": False},
         clip_keywords, title="Write clip keywords", annotations=WRITE))
     registry.add(Tool(
+        "clip_transcription",
+        "Resolve's own transcription of one media pool clip. action transcribe starts it "
+        "(MediaPoolItem.TranscribeAudio) and returns while it runs: follow it with job_status. "
+        "action export writes a screened copy to path as Whisper-shaped JSON with times in "
+        "seconds and speakers as Speaker 1, 2: singing, music and hallucinations are withheld "
+        "by listening to the clip's own file, and when that screen cannot run nothing is "
+        "written. The result gives ranges, kinds, speakers and counts, never text. A clip that "
+        "has a transcription needs overwrite. transcribe exports a .drp first. Not run live "
+        "yet. Dry run first.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": ["transcribe", "export"]},
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "The pool clip's unique id or exact name."},
+            "speaker_detection": {"type": "boolean",
+                                  "description": "transcribe: on or off (default: the project's "
+                                                 "setting)."},
+            "overwrite": {"type": "boolean", "default": False,
+                          "description": "transcribe: replace the transcription the clip has."},
+            "path": {"type": "string",
+                     "description": "export: an absolute .json that does not exist, outside git "
+                                    "and iCloud."},
+            **PAGING, "limit": _limit(100, 500), **DRY_RUN},
+         "required": ["project", "action", "clip"], "additionalProperties": False},
+        clip_transcription, title="Clip transcription", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "motion_deblur",
+        "Render one media pool clip through Resolve's Motion Deblur to a NEW file, which Resolve "
+        "adds to the pool as a new clip (MediaPoolItem.RemoveMotionBlur). The call takes no "
+        "folder and the stub names none, so where the file lands is only known afterwards: the "
+        "new clip is found by reading the pool before and after, and its file is checked on "
+        "disk. It can take a long time, holds the Resolve lock, and a cancel does not stop it "
+        "once begun; whether it returns before the render is done is not known, so a file that "
+        "still grows is reported. The source's file (size and modification time), marks and "
+        "properties and every other pool clip are compared with before. Each run renders another "
+        "file: look at the result before any retry. A real run exports a .drp first. Refused: a "
+        "clip that is offline or no video, a file_name with a folder or one a pool clip or a "
+        "file beside the source has, a render that is running. Not run live yet. Dry run first; "
+        "the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "clip": {"type": "string", "minLength": 1,
+                     "description": "The pool clip's unique id or exact name."},
+            "file_name": {"type": "string", "minLength": 1,
+                          "description": "The new file's name, no folder; %{Source Name} stands "
+                                         "for the source's name."},
+            "format": {"type": "string", "pattern": "^[A-Za-z0-9]+$",
+                       "description": "Such as mov or mp4."},
+            "codec": {"type": "string", "minLength": 1,
+                      "description": "Such as ProRes422, H264 or H265."},
+            "extreme": {"type": "boolean", "description": "Extreme mode."},
+            "use_marks": {"type": "boolean",
+                          "description": "Only the clip's marked in to out range."},
+            "source_resolution": {"type": "boolean",
+                                  "description": "Render at the source's resolution."},
+            "more_gpu_memory": {"type": "boolean", "default": False},
+            "encoding_profile": {"type": "string", "minLength": 1,
+                                 "description": "H.264 and H.265 only, such as Main10."},
+            "encoder": {"type": "string", "enum": ["Native", "MainConcept"],
+                        "description": "H.265 only."},
+            **DRY_RUN},
+         "required": ["project", "clip", "file_name", "format", "codec", "extreme", "use_marks",
+                      "source_resolution"], "additionalProperties": False},
+        motion_deblur, title="Motion Deblur to a new clip", annotations=WRITE))
+    registry.add(Tool(
         "camera_bins",
         "Sort the clips of one media pool bin (default the root) into a bin per camera, "
         "<parent>/<camera> (parent default Source, as ingest makes them). The camera is the "
@@ -2706,6 +3729,51 @@ def register(registry):
          "required": ["project", "timeline"], "additionalProperties": False},
         smart_reframe, title="Smart Reframe timeline items", annotations=DESTRUCTIVE))
     registry.add(Tool(
+        "insert_generator",
+        "Insert ONE generator into a timeline by its name, at `frame` (0-based from the "
+        "timeline's start; its length is the end): kind ofx (InsertOFXGeneratorIntoTimeline), "
+        "fusion (InsertFusionGeneratorIntoTimeline) or standard (InsertGeneratorIntoTimeline). "
+        "IT CAN CUT AND MOVE OTHER ITEMS: a title inserted this way went onto the Edit page's "
+        "destination track, which no call reads or sets, split the item under the playhead and "
+        "moved every later item of every video track (T53), and a generator did the same on V1. The "
+        "dry run counts what lies under and after the frame. Every track is read before and "
+        "after: `inserted` is the new item found at the frame and decides ok, `changed` lists every other item that moved, was "
+        "cut, is new or is gone (exit_status 2), and another timeline that changed is a leak. No "
+        "call lists the generators, so a wrong name shows only as nothing inserted, and the "
+        "length is Resolve's own (`frames` in the result). " + WARN + "Refused: a frame past the "
+        "end, a track that cannot be read, a playhead that does not read back. The real run "
+        "makes the timeline current, opens the Edit page, sets the playhead, and puts the UI "
+        "back. No tool takes the generator out again. standard and fusion ran on 21.2.2 on "
+        "2026-12-25; the one ofx name tried inserted nothing. Dry run first; the real "
+        "run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field,
+            "kind": {"type": "string", "enum": list(timelineedit.GENERATORS)},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The generator's name as Resolve's Effects panel shows it."},
+            "frame": {"type": "integer", "minimum": 0},
+            **DRY_RUN},
+         "required": ["project", "timeline", "kind", "name", "frame"],
+         "additionalProperties": False},
+        insert_generator, title="Insert a generator", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "scene_cuts",
+        "Have Resolve find the scene changes of a whole timeline and CUT ITS ITEMS THERE "
+        "(Timeline.DetectSceneCuts). The call takes no track, range or threshold, and no tool "
+        "joins the items again, so run it on a copy (duplicate_timeline_auto). The job runs on "
+        "after the call: its status is followed for up to 5 minutes, holding the Resolve lock, "
+        "and `outcome` is complete, failed, cancelled, running (follow it with job_status; the "
+        "counts are not final), not started or unconfirmed (nothing ties the status to this "
+        "run). `counts` has the items per track before and after, and what each track covers "
+        "must be as before. " + WARN + "Refused: a timeline with no video clip, a render under "
+        "way, a job status that cannot be read or shows a job under way. Another timeline that "
+        "changed is a leak. The real run makes the timeline current, opens the Edit page and "
+        "puts the UI back. Not run live yet. Dry run first; the real run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT, "timeline": tl_field, **DRY_RUN},
+         "required": ["project", "timeline"], "additionalProperties": False},
+        scene_cuts, title="Cut a timeline at its scene changes", annotations=DESTRUCTIVE))
+    registry.add(Tool(
         "normalize_audio",
         "Run DaVinci Resolve 21.1+ Timeline.NormalizeAudioLevel() on audio items of a track "
         "and read back levels via AnalyzeAudioLevels when available. On a non-[auto] timeline, "
@@ -2731,6 +3799,29 @@ def register(registry):
             **DRY_RUN},
          "required": ["project", "timeline"], "additionalProperties": False},
         normalize_audio, title="Normalize timeline audio levels", annotations=DESTRUCTIVE))
+    registry.add(Tool(
+        "extras_package",
+        "Queue the install or the uninstall of ONE Extras package (list_extras_packages), the "
+        "optional downloads, mostly AI models, that some functions need. INSTALL IS A DOWNLOAD "
+        "FROM THE INTERNET: show a person the dry run, which names the package and its download "
+        "size, and get their yes to that package before the real run, each time. The packages it "
+        "depends on come with it. Uninstall removes it from the application for every project, "
+        "and cancels a download that is under way. Both calls only queue: the list is read again "
+        "and `outcome` says queued, installed, not installed, unconfirmed or not started; queued "
+        "is never done. The change is to the application and not to the project, which is named "
+        "for the pin and the journal, so no snapshot is taken. Refused: a name the list lacks, an "
+        "install of a package that is installed or on its way, an uninstall of one that is not "
+        "installed or is being installed. Neither call is run live yet. Dry run first; the real run "
+        "needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "action": {"type": "string", "enum": ["install", "uninstall"]},
+            "name": {"type": "string", "minLength": 1,
+                     "description": "The package's exact name, as list_extras_packages gives it."},
+            **DRY_RUN},
+         "required": ["project", "action", "name"], "additionalProperties": False},
+        extras_package, title="Install or remove an Extras package",
+        annotations={**DESTRUCTIVE, "openWorldHint": True}))
     registry.add(Tool(
         "quick_export_review",
         "Personal/scratch mode only: render an [auto] timeline via RenderWithQuickExport into a "
@@ -2770,3 +3861,32 @@ def register(registry):
         output_schema={"type": "object", "properties": {
             "summary": {"type": "string"}, "dry_run": {"type": "boolean"},
             "plan_sha": {"type": "string"}}, "required": ["summary", "dry_run"]}))
+    registry.add(Tool(
+        "settings_set",
+        "Set several project settings (scope project) or settings of one timeline (scope "
+        "timeline) in one SetSettings call, under the names GetSettings lists, and read every "
+        "one back. Resolve applies them one by one and keeps what it took when another fails, "
+        "so the result lists `taken` and `not_taken`; the read decides, and the call's answer "
+        "is `returned`. A setting nobody asked for that changed is in also_changed, and "
+        "another timeline (or the project, for scope timeline) that changed is a leak. "
+        "Colour settings (colour management, ACES, HDR, LUT, broadcast safe and others that "
+        "change how grades render) are refused: set_color_management sets a project's colour "
+        "management. Also refused: a name GetSettings does not list, and a timeline setting "
+        "while the timeline follows the project's, unless useCustomSettings '1' is given "
+        "too. Scope project exports a .drp first; " + WARN + "The real run makes the "
+        "timeline current and puts the UI back. Scope timeline ran on 21.2.2 on 2026-12-25, "
+        "scope project is not run live yet. Dry run first; the real "
+        "run needs its plan_sha.",
+        {"type": "object", "properties": {
+            **PROJECT,
+            "scope": {"type": "string", "enum": ["project", "timeline"]},
+            "timeline": {"type": "string", "minLength": 1,
+                         "description": "For scope timeline: its name or unique id."},
+            "settings": {"type": "object",
+                         "additionalProperties": {"type": ["string", "number"]},
+                         "description": "{setting: value}, values as text ('1' for on), such as "
+                                        "{\"useCustomSettings\": \"1\", "
+                                        "\"timelineResolutionWidth\": \"1080\"}."},
+            **DRY_RUN},
+         "required": ["project", "scope", "settings"], "additionalProperties": False},
+        settings_set, title="Set project or timeline settings", annotations=DESTRUCTIVE))

@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 
-from .. import api, audiostate, effects, grade, render, workflows
+from .. import api, audiostate, effects, grade, powergrade, render, resolve21, workflows
 from . import __version__, journal
 from .registry import READ, Tool
+from .tools_offline import _abs
 
 TOOLKIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 STATUS_LOCK_WAIT = 5.0
@@ -77,7 +78,7 @@ def _server_info():
 SCRIPTING_CHANGELOG = ("/Library/Application Support/Blackmagic Design/DaVinci Resolve/"
                        "Developer/Scripting/CHANGELOG.md")
 # What the toolkit's API knowledge was last audited against; update both after a scripting audit.
-SCRIPTING_AUDITED_DATE, SCRIPTING_AUDITED_VERSION = "27 Nov 2026", "21.2.1"
+SCRIPTING_AUDITED_DATE, SCRIPTING_AUDITED_VERSION = "11 Dec 2026", "21.2.2"
 
 
 def _scripting_info():
@@ -532,6 +533,27 @@ def render_queue_status(args, ctx):
 
 
 # ---------------------------------------------------------------------------
+# job_status
+# ---------------------------------------------------------------------------
+
+def job_status(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        _resolve, project = _open_project(args, ctx)
+        rows = [resolve21.read_job(project, k) for k in args.get("kinds") or resolve21.JOB_CALLS]
+        result = {"project": _project_info(project), "rows": rows}
+
+    def said(s):
+        pct = s.get("CompletionPercentage")
+        return s["JobStatus"] + (f" {pct}%" if pct is not None else "")
+    unread = [r for r in rows if r["status"] is None]
+    result["summary"] = "; ".join(
+        [f"{r['kind']}: {said(r['status'])}" for r in rows if r["status"]] +
+        ([f"{len(unread)} NOT READ (null: a job may be running): " +
+          "; ".join(r["reason"] for r in unread)] if unread else []))
+    return result
+
+
+# ---------------------------------------------------------------------------
 # audio_state
 # ---------------------------------------------------------------------------
 
@@ -550,6 +572,106 @@ def audio_state(args, ctx):
     result["summary"] = (f"audio_state '{state['timeline']}': {len(state['tracks'])} audio track(s), "
                          f"{len(state['items'])} item(s), {n_jobs} queued job(s)")
     return result
+
+
+# ---------------------------------------------------------------------------
+# list_still_albums
+# ---------------------------------------------------------------------------
+
+def list_still_albums(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        _resolve, project = _open_project(args, ctx)
+        gallery = _call(project, "GetGallery")
+        if not gallery:
+            raise ValueError("the project has no gallery the API can read.")
+        name = args.get("album")
+        rows = [r for r in powergrade.read_albums(gallery, labels=bool(name))
+                if not name or r["name"] == name]
+        if name and not rows:
+            raise ValueError(f"no still or PowerGrade album is named '{name}'.")
+        current = _call(gallery, "GetAlbumName", _call(gallery, "GetCurrentStillAlbum"))
+        result = {"project": _project_info(project), "current_album": current}
+    result.update(_page([{k: v for k, v in r.items() if k != "album" and (name or k != "labels")}
+                         for r in rows], args))
+    unread = sum(r["stills"] is None for r in rows)
+    result["summary"] = (
+        f"{sum(r['kind'] == 'still' for r in rows)} still and "
+        f"{sum(r['kind'] == 'powergrade' for r in rows)} PowerGrade album(s)" +
+        (f" named '{name}'" if name else f"; the current one is '{current}'") +
+        (f"; {unread} NOT READ (stills null: the album may hold stills)" if unread else ""))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# validate_dctl
+# ---------------------------------------------------------------------------
+
+DCTL_MAX_BYTES = 1000000
+NOT_A_DCTL = "this is not a dctl"  # the control text: a working ValidateDCTL reports an error
+
+
+def _dctl_error(resolve, source):
+    """Resolve.ValidateDCTL's answer: its error text, or None. Raises ResolveAPIError when
+    the build lacks the call, it raised, or it answered something the stub does not name, so
+    that None is only ever an answer (api._safe_call gives None for all of these)."""
+    check = getattr(resolve, "ValidateDCTL", None)
+    if check is None:
+        raise api.ResolveAPIError("this Resolve has no ValidateDCTL (new in 21.2); the DCTL "
+                                  "was NOT checked")
+    try:
+        got = check(source)
+    except Exception as e:
+        raise api.ResolveAPIError(f"ValidateDCTL failed ({type(e).__name__}: {e}); the DCTL "
+                                  "was NOT checked")
+    if got is not None and not (isinstance(got, str) and got.strip()):
+        raise api.ResolveAPIError(f"ValidateDCTL answered {got!r}, which is neither an error "
+                                  "text nor None; whether the DCTL is valid is unknown")
+    return got
+
+
+def validate_dctl(args, ctx):
+    path = _abs(args["path"], "path")
+    if not path.lower().endswith(".dctl"):
+        raise ValueError("path must be a .dctl file (an encrypted .dctle holds no source text).")
+    if not os.path.isfile(path):
+        raise ValueError(f"path {path} is not a file.")
+    with open(path, "rb") as f:
+        raw = f.read(DCTL_MAX_BYTES + 1)
+    if len(raw) > DCTL_MAX_BYTES:
+        raise ValueError(f"{path} is over {DCTL_MAX_BYTES} bytes; not read as a DCTL.")
+    try:
+        source = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path} is not UTF-8 text ({e}).") from None
+    if not source.strip():
+        raise ValueError(f"{path} is empty.")
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        resolve = ctx.session.get()
+        error = _dctl_error(resolve, source)
+        # None is also what a lost Resolve gives to every call, so None counts as valid only
+        # while the same call still reports an error for a text that is no DCTL.
+        if error is None and _dctl_error(resolve, NOT_A_DCTL) is None:
+            raise api.ResolveAPIError("ValidateDCTL reports no error for a text that is not a "
+                                      "DCTL either, so its answer proves nothing; whether the "
+                                      "DCTL is valid is unknown")
+    return {"path": path, "bytes": len(raw), "valid": error is None, "error": error,
+            "summary": (f"{os.path.basename(path)}: " +
+                        ("valid, ValidateDCTL reports no error" if error is None else
+                         f"NOT VALID: {error}"))}
+
+
+def list_extras_packages(args, ctx):
+    with api.ResolveLock(timeout=READ_LOCK_WAIT):
+        rows = resolve21.read_extras(ctx.session.get())
+    parts = []
+    for status in dict.fromkeys(r["status"] for r in rows):
+        held = [r for r in rows if r["status"] == status]
+        parts.append(f"{len(held)} {status} (" + ", ".join(
+            r["name"] + (f", {resolve21.size_text(r['download_bytes'])} to download"
+                         if status == "notInstalled" else f", progress {r['progress']}"
+                         if status != "installed" else "") for r in held) + ")")
+    return {"total": len(rows), "rows": rows,
+            "summary": f"{len(rows)} Extras package(s): " + ("; ".join(parts) or "none")}
 
 
 def register(registry):
@@ -655,6 +777,23 @@ def register(registry):
             "total": {"type": "integer"}, "rows": {"type": "array"}},
             "required": ["summary", "project", "rendering", "rows"]}))
     registry.add(Tool(
+        "job_status",
+        "Report the jobs Resolve runs on after a call returned, one row per kind: status is "
+        "Resolve's own answer (JobStatus such as Inactive, Analyzing or Complete, with "
+        "CompletionPercentage, EstimatedTimeRemaining, Error and the rest when given). status "
+        "is null with a reason where it was not read, and a job may be running then. Resolve "
+        "names no clip or timeline, and Complete may be an earlier job's. Render queue jobs "
+        "are in render_queue_status. Read-only. Ran on 21.2.2 on 2026-12-25 with no job under "
+        "way: every kind read Inactive.",
+        obj({"kinds": {"type": "array", "minItems": 1, "uniqueItems": True,
+                       "items": {"type": "string", "enum": list(resolve21.JOB_CALLS)},
+                       "description": "Default: every kind."}}),
+        job_status, title="Background job status", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "rows": {"type": "array"}},
+            "required": ["summary", "project", "rows"]}))
+    registry.add(Tool(
         "audio_state",
         "Read a timeline's audio state from Resolve: audio tracks, items, Audio* properties, "
         "Voice Isolation, audio mapping, Deliver format/codec, queued jobs' audio fields, "
@@ -669,3 +808,50 @@ def register(registry):
             "loudness_settings": {"type": "object"}, "unreadable": {"type": "array"},
             "notes": {"type": "array"}},
             "required": ["summary", "project", "timeline", "tracks", "unreadable"]}))
+    registry.add(Tool(
+        "list_still_albums",
+        "List the Gallery's still albums and PowerGrade albums (kind, name, how many stills) "
+        "and the current album's name; with album, only the albums of that name, with their "
+        "stills' labels in order. stills is null where an album was not read. PowerGrade "
+        "albums are shared by every project. Read-only; still_albums changes still albums. "
+        "Ran on 21.2.2 on 2026-12-25.",
+        obj({"album": {"type": "string", "minLength": 1,
+                       "description": "An album's exact name: list its stills' labels."},
+             **paging(100)}),
+        list_still_albums, title="List still albums", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "project": {"type": "object"},
+            "current_album": {"type": ["string", "null"]},
+            "total": {"type": "integer"}, "rows": {"type": "array"}},
+            "required": ["summary", "project", "current_album", "total", "rows"]}))
+    registry.add(Tool(
+        "list_extras_packages",
+        "List the Extras packages Resolve offers on this computer (Resolve.GetExtrasPackages): the "
+        "optional downloads, mostly AI models, that some functions need. Each has its name, status "
+        "(Resolve's word: installed, downloading, installing or notInstalled), progress from 0 to "
+        "1 of the phase the status names, download_bytes, installed_bytes and description. Fails, "
+        "and never says none, when the list cannot be read. They are the application's, so no "
+        "project is needed. Read-only. Ran on 21.2.2 on 2026-12-25.",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        list_extras_packages, title="List Extras packages", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "total": {"type": "integer"},
+            "rows": {"type": "array"}}, "required": ["summary", "total", "rows"]}))
+    registry.add(Tool(
+        "validate_dctl",
+        "Check the source text of one .dctl file with Resolve.ValidateDCTL (Resolve 21.2): "
+        "valid true, or false with Resolve's error text. Fails, and never says valid, when "
+        "the call is missing, fails, or reports no error for a text that is no DCTL. Only the "
+        "text is sent, so an #include may not be found. Resolve 21.2.2 said of a function with "
+        "its whole body on one line that it has no return value: put the return on a line of its "
+        "own before trusting that error. Read-only; needs Resolve running and no project.",
+        {"type": "object", "properties": {
+            "path": {"type": "string", "minLength": 1,
+                     "description": f"Absolute .dctl path, up to {DCTL_MAX_BYTES} bytes."}},
+         "required": ["path"], "additionalProperties": False},
+        validate_dctl, title="Validate a DCTL", annotations=READ,
+        output_schema={"type": "object", "properties": {
+            "summary": {"type": "string"}, "path": {"type": "string"},
+            "bytes": {"type": "integer"}, "valid": {"type": "boolean"},
+            "error": {"type": ["string", "null"]}},
+            "required": ["summary", "path", "valid", "error"]}))

@@ -1,6 +1,7 @@
 """
 rpresolve.render: queue a render job for a delivery destination, and read
-it back. Never starts rendering: that stays a person's decision.
+it back, or delete one job by its id. Never starts rendering: that stays a
+person's decision.
 
 Resolve can set render settings but not read them (there is no
 GetRenderSettings), so queueing overwrites the project's current Deliver
@@ -11,6 +12,73 @@ unverified, and the rendered file is checked instead (delivercheck).
 """
 
 import os
+
+from . import api
+
+# queue_render's flat_pass values and the 21.2 stub's constants for them. 'on' read back as 2 on 21.2.2.
+FLAT_PASS = {"off": "FLAT_PASS_OFF", "clip_settings": "FLAT_PASS_WITH_CLIP_SETTINGS",
+             "on": "FLAT_PASS_ALWAYS_ON"}
+# The 21.2 render settings no destination sets. The third works in Individual clips mode only,
+# by the stub, and a destination job is a Single clip, so no option sets it.
+OPTION_KEYS = ("FlatPass", "DisableSizingAndBlankingOutput", "RenderAtSourceResolution")
+
+
+def options(resolve, flat_pass=None, disable_sizing=None):
+    """The SetRenderSettings keys for queue_render's options, {} for none given. Raises
+    ResolveAPIError when the build lacks the flat pass constants, or counts off as anything
+    but 0, which is what renderguard puts back."""
+    out = {}
+    if flat_pass is not None:
+        value = getattr(resolve, FLAT_PASS[flat_pass], None)
+        if value is None or getattr(resolve, FLAT_PASS["off"], None) != 0:
+            raise api.ResolveAPIError("this build has no resolve.FLAT_PASS_* constants as the "
+                                      "21.2 stub lists them; nothing was queued")
+        out["FlatPass"] = int(value)
+    if disable_sizing is not None:
+        out["DisableSizingAndBlankingOutput"] = disable_sizing
+    return out
+
+
+def option_problems(job, opts):
+    """What a queued job reports differently from `opts`. A key it does not report is not a
+    problem here; the queue lists it as unverified."""
+    return [f"{k}: queued {job[k]!r}, expected {v!r}" for k, v in opts.items()
+            if job.get(k) is not None and not _same(k, job[k], v)]
+
+
+def option_warnings(opts):
+    out = []
+    if opts.get("FlatPass"):
+        out.append("FlatPass is on for this job: by its name the grade is left out, for "
+                   + ("the clips flagged for it" if opts["FlatPass"] == 1 else "every clip")
+                   + ". The file name does not say so (put it in the slug), and deliver_check may "
+                     "fail its log_flat row")
+    if opts.get("DisableSizingAndBlankingOutput"):
+        out.append("DisableSizingAndBlankingOutput is on for this job: by its name sizing "
+                   "(zoom, pan, crops) and output blanking are left out, so a reframed picture is not the one on the "
+                   "timeline")
+    return out
+
+
+def size_problem(project, dest, width, height):
+    """Why width x height is not a size Resolve lists for the destination's format and codec
+    (Project.GetRenderResolutions), or None. A list that cannot be read is a reason too."""
+    _, codec, matched = pick_codec(dest["codec"], dest.get("codec_fallbacks"),
+                                   project.GetRenderCodecs(dest["format"]) or {})
+    where = f"{dest['format']}/{codec if matched else dest['codec']}"
+    try:
+        listed = {(int(r["Width"]), int(r["Height"]))
+                  for r in project.GetRenderResolutions(dest["format"], codec)} if matched else ()
+    except Exception:  # a build without the call answers None, which is not a list either
+        listed = ()
+    if not listed:
+        return (f"the size {width}x{height} could not be checked: GetRenderResolutions gave no "
+                f"sizes for {where}")
+    if (width, height) not in listed:
+        return (f"{width}x{height} is not among the {len(listed)} sizes Resolve lists for {where}. "
+                "The list may leave out custom sizes; queue without check_size when this one is "
+                "meant")
+    return None
 
 
 def pick_codec(preferred_name, fallback_names, codecs_dict):
@@ -172,3 +240,94 @@ def _same(key, got, want):
         return float(got) == float(want)
     except (TypeError, ValueError):
         return str(got) == str(want)
+
+
+def _delete_render_job(project, job_id):
+    """The one place a render job is deleted: the one job with this id."""
+    return project.DeleteRenderJob(job_id)
+
+
+def _queue(project):
+    """The render queue as a list of dicts, each with a JobId. Raises Refused where it was not
+    read: an empty list is an empty queue, any other answer is not."""
+    from .workflows import Refused
+    jobs = project.GetRenderJobList()
+    if not isinstance(jobs, (list, tuple)) or any(
+            not isinstance(j, dict) or not j.get("JobId") for j in jobs):
+        raise Refused("the render queue could not be read (GetRenderJobList answered no list, or "
+                      "a job with no JobId)")
+    return [dict(j) for j in jobs]
+
+
+def delete_job(resolve, project_name, job_id, dry_run=False, project_id=None, check_cancel=None,
+               expect_sha=None):
+    """Delete the one render job `job_id` (Project.DeleteRenderJob). The plan holds the job as
+    Resolve lists it, its status and the rest of the queue. The project is exported as a .drp
+    first; whether a .drp holds the render queue is not known, so `job` keeps the settings a
+    person would need to queue it again. Refused: a render in progress or not readable, a queue
+    that cannot be read, an id it does not hold. The queue read back decides: the job is off it,
+    and every other is on it, in order and with the same settings."""
+    from . import snapshot
+    from .workflows import Refused, plan_sha
+    pm, project, pin = api.pin_for_write(resolve, project_name, project_id)
+
+    def not_rendering():
+        if api._safe_call(project, "IsRenderingInProgress") is not False:
+            raise Refused("a render is running in Resolve, or whether one is could not be read; "
+                          "no job is deleted while one runs")
+
+    not_rendering()
+    jobs = _queue(project)
+    hits = [j for j in jobs if j["JobId"] == job_id]
+    if len(hits) != 1:
+        raise Refused(f"the render queue has {len(hits) or 'no'} job(s) with the id '{job_id}' "
+                      f"among its {len(jobs)}; render_queue_status lists them")
+    status = (api._safe_call(project, "GetRenderJobStatus", job_id) or {}).get("JobStatus")
+    sha = plan_sha("render_job_delete", pin.unique_id, job_id, status, jobs)
+    out = {"project": {"name": pin.name, "id": pin.unique_id}, "job": {**hits[0],
+                                                                       "JobStatus": status},
+           "jobs_before": len(jobs), "jobs_after": None, "results": [], "leaks": [],
+           "warnings": ["the queue does not say who made a job, so a person may have; the stub "
+                        "speaks of the job alone, so a file it rendered should stay. The real run "
+                        "exports the project as a .drp first; whether that holds the render queue "
+                        "is not known, so take the deletion as final and keep `job`"],
+           "ui_restore_problems": [], "plan_sha": sha, "dry_run": dry_run, "exit_status": 0}
+    if dry_run:
+        return out
+    if expect_sha and expect_sha != sha:
+        raise Refused("the plan changed since the dry run (the job or the queue differs); run the "
+                      "dry run again")
+    snapshot.project(pm, project)
+    snap = api.UISnapshot(resolve, project)
+    with snap:
+        if check_cancel:
+            check_cancel()
+        project = pin.check(pm)
+        not_rendering()
+        if _queue(project) != jobs:
+            raise Refused("the render queue changed since the plan, so nothing was deleted; run "
+                          "the dry run again")
+        try:
+            said = _delete_render_job(project, job_id)
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        try:
+            after = _queue(project)
+        except Exception:
+            after = None
+    out["ui_restore_problems"] = snap.problems
+
+    def settings(job):  # the display name may be a running number
+        return {k: v for k, v in job.items() if k != "RenderJobName"}
+
+    gone = after is not None and all(j["JobId"] != job_id for j in after)
+    if after is not None:
+        out["jobs_after"] = len(after)
+        kept = [settings(j) for j in after if j["JobId"] != job_id]
+        want = [settings(j) for j in jobs if j["JobId"] != job_id]
+        if kept != want:
+            out["leaks"] = [j["JobId"] for j in want if j not in kept] or ["the queue's order"]
+    out["results"] = [{"name": job_id, "ok": gone, "detail": {
+        "listed": None if after is None else not gone, "returned": said}}]
+    out["exit_status"] = 0 if gone and not out["leaks"] and not snap.problems else 1
+    return out

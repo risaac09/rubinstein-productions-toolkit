@@ -80,6 +80,25 @@ class Fake:
         return unknown
 
 
+class Thumbnails:
+    """ExportThumbnails, on Timeline, TimelineItem and MediaPoolItem (Resolve 21.2): writes the
+    file and answers a near-square grid. Resolve Studio 21.2.2 keeps the sheet near square, not
+    the grid: three 16:9 frames came as one column of three rows (2026-12-25)."""
+
+    on_thumbnails = None  # on_thumbnails(frames, opts) -> an answer to give in its place
+
+    def ExportThumbnails(self, frames, opts=None):
+        _log(self, "ExportThumbnails", list(frames), dict(opts or {}))
+        if self.on_thumbnails:
+            return self.on_thumbnails(frames, opts)
+        with open(opts["filePath"], "wb") as f:
+            f.write(b"\xff\xd8 sheet" + repr((self.name, frames)).encode())
+        columns = next(n for n in itertools.count(1) if n * n >= len(frames))
+        rows = -(-len(frames) // columns)
+        return {"success": True, "width": 320 * columns, "height": 180 * rows,
+                "columns": columns, "rows": rows, "cellWidth": 320, "cellHeight": 180}
+
+
 class Graph(Fake):
     def __init__(self, nodes, state=None):
         self.nodes = nodes  # [(label, lut, tools)]
@@ -139,7 +158,7 @@ class ColorGroup(Fake):
     def GetPostClipNodeGraph(self): return self.post
 
 
-class Clip(Fake):
+class Clip(Thumbnails, Fake):
     mapping = None  # the track_mapping SetAudioMapping stored
     refuse_mapping = False  # SetAudioMapping answers False and changes nothing
     drift_mapping = False  # the mapping reads back muted, not as it was set
@@ -183,12 +202,18 @@ class Clip(Fake):
 
 
 _ITEM_IDS = itertools.count(1)
+# An untouched 3840x2160 timeline's output blanking as Resolve Studio 21.2.2 answered it on
+# 2026-12-25: the picture's edges from the top left corner (T71).
+NO_BLANKING = {"Top": 0, "Bottom": 2160, "Left": 0, "Right": 3840}
+# What Item.CopyAttributes copies for a few of the stub's option names.
+PASTED_PROPERTIES = {"position": ("Pan", "Tilt"), "opacity": ("Opacity",), "scaleX": ("ZoomX",),
+                     "scaleY": ("ZoomY",), "flipH": ("FlipX",), "flipV": ("FlipY",)}
 
 
 class Effect(Fake):
     """An effect on an item, as TimelineItem.GetEffects answers one (Resolve 21.2). The index
-    is the stub's: the 1-based place among the item's effects of one category. What the two
-    setters do is not seen live."""
+    is the stub's: the 1-based place among the item's effects of one category. On 21.2.2 an
+    effect switched off read as off; switching one on and SetIndex are not seen live."""
 
     def __init__(self, item, category, id, name=None, enabled=True):
         self.item, self.category, self.id = item, category, id
@@ -218,7 +243,7 @@ class Effect(Fake):
         return True
 
 
-class Item(Fake):
+class Item(Thumbnails, Fake):
     def __init__(self, name, start, end, clip=None, nodes=(("", "", None),), props=None,
                  source=(0, None), version=None):
         self.name, self.start, self.end, self.clip = name, start, end, clip
@@ -262,6 +287,139 @@ class Item(Fake):
 
     def GetEffects(self, category): return [e for e in self.effects if e.category == category]
 
+    def DeleteEffects(self, effects):  # seen on 21.2.2: True, and it is gone
+        _log(self, "DeleteEffects", self.uid, [e.id for e in effects])
+        self.effects = [e for e in self.effects if e not in effects]
+        return True
+
+    # Auto colour (Resolve 21.2), as seen on 21.2.2: None for an item whose auto colour was
+    # cleared, else whether it is enabled. The False for an item with none is not seen live.
+    auto_color = None
+
+    def GetAutoColorEnabled(self): return self.auto_color
+
+    def ExportLUT(self, export_type, path):  # 21.2.2 wrote each .cube with all its rows
+        _log(self, "ExportLUT", self.uid, export_type, path)
+        n = {Resolve.EXPORT_LUT_17PTCUBE: 17, Resolve.EXPORT_LUT_33PTCUBE: 33,
+             Resolve.EXPORT_LUT_65PTCUBE: 65}.get(export_type)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'TITLE "fake"\nLUT_3D_SIZE {n}\n\n' + "0.5 0.25 -0.01\n" * n ** 3
+                    if n else "panasonic vlt\n")
+        return True
+
+    def ApplyAutoColor(self):
+        _log(self, "ApplyAutoColor", self.uid)
+        self.auto_color = True
+        return True
+
+    def SetAutoColorEnabled(self, enabled):
+        _log(self, "SetAutoColorEnabled", self.uid, enabled)
+        if self.auto_color is None:
+            return False
+        self.auto_color = enabled
+        return True
+
+    def ClearAutoColor(self):
+        _log(self, "ClearAutoColor", self.uid)
+        self.auto_color = None
+        return True
+
+    # CopyAttributes (Resolve 21.1.2) and what reads its attributes, as the stub describes them.
+    # Seen on 21.2.2: scale, a grade and an OFX effect, which pasted twice stayed one (T73); the
+    # rest is not seen live. paste_adds: the effects join the target's instead of replacing them.
+    clip_color, flags, item_markers, speed, paste_adds = "", (), {}, 100.0, False
+
+    def GetProperties(self): return dict(self.props)
+
+    def SetProperties(self, properties):  # README.md: all are set or none is
+        _log(self, "SetProperties", self.uid, dict(properties))
+        if not set(properties) <= set(self.props):
+            return False
+        self.props = {**self.props, **properties}  # a new dict: a copy made earlier keeps its own
+        return True
+
+    def GetClipColor(self): return self.clip_color
+    def GetFlagList(self): return list(self.flags)
+    def GetMarkers(self): return dict(self.item_markers)
+    def GetSpeed(self): return {"Percentage": self.speed}
+
+    def CopyAttributes(self, targets, options):
+        _log(self, "CopyAttributes", self.uid, [t.uid for t in targets], dict(options))
+        resolve = self.handed_out_by.project.resolve
+        if resolve.page not in ("edit", "cut"):  # the changelog names these two pages
+            return False
+        for t in targets:
+            for name in options:
+                for key in PASTED_PROPERTIES.get(name, ()):
+                    t.props = {**t.props, key: self.props.get(key)}
+            for name, attr in (("clipColor", "clip_color"), ("flags", "flags"),
+                               ("markers", "item_markers"), ("retimeEffect", "speed")):
+                # no colour on the source leaves the target's as it was (T73, seen live)
+                if name in options and not (name == "clipColor" and not self.clip_color):
+                    setattr(t, attr, getattr(self, attr))
+            for name, category in (("videoPlugins", "ofx"), ("fusionEffects", "fusion")):
+                if name in options:
+                    t.effects = [e for e in t.effects
+                                 if self.paste_adds or e.category != category] + [
+                        Effect(t, category, e.id, e.name, e.enabled)
+                        for e in self.effects if e.category == category]
+            if "colorCorrection" in options:
+                t.graph = Graph([tuple(n) for n in self.graph.nodes], self.graph.state)
+                if "cdls" in self.__dict__:
+                    t.cdls = dict(self.cdls)
+        return True
+
+    # Output blanking (Resolve 21.1), as Resolve 21.2.2 answered (T71): an item uses
+    # its timeline's until told otherwise, and answers an empty dict while it does.
+    uses_timeline_blanking, own_blanking = True, None
+
+    def GetUseTimelineForOutputBlanking(self): return self.uses_timeline_blanking
+
+    def GetOutputBlanking(self):
+        return {} if self.uses_timeline_blanking else dict(self.own_blanking or NO_BLANKING)
+
+    def SetUseTimelineForOutputBlanking(self, use):
+        _log(self, "SetUseTimelineForOutputBlanking", self.uid, use)
+        self.uses_timeline_blanking = use
+        return True
+
+    def SetOutputBlanking(self, blanking):
+        _log(self, "SetOutputBlanking", self.uid, dict(blanking))
+        self.own_blanking = dict(blanking)
+        return True
+
+    # The render cache of an item's two outputs. Seen on 21.2.2: the getters answer the cache
+    # constants' numbers, and the setters refuse the stub's bool and words (T74) and
+    # take the numbers.
+    color_cache, fusion_cache = 0, -1
+
+    def GetIsColorOutputCacheEnabled(self): return self.color_cache
+    def GetIsFusionOutputCacheEnabled(self): return self.fusion_cache
+
+    def SetColorOutputCache(self, enabled):
+        _log(self, "SetColorOutputCache", self.uid, enabled)
+        if isinstance(enabled, bool) or enabled not in (0, 1):
+            return False
+        self.color_cache = enabled
+        return True
+
+    def SetFusionOutputCache(self, value):
+        _log(self, "SetFusionOutputCache", self.uid, value)
+        if isinstance(value, bool) or value not in (-1, 0, 1):
+            return False
+        self.fusion_cache = value
+        return True
+
+    mask_drawn = False  # a person has drawn a Magic Mask stroke on it
+
+    def CreateMagicMask(self, mode):  # False at once where nobody has drawn (T21, seen live)
+        _log(self, "CreateMagicMask", self.uid, mode)
+        return self.mask_drawn
+
+    def RegenerateMagicMask(self):  # False with no stroke, seen on 21.2.2; else not seen live
+        _log(self, "RegenerateMagicMask", self.uid)
+        return self.mask_drawn
+
     def Stabilize(self):
         _log(self, "Stabilize", self.uid)
         hook = self.__dict__.get("on_stabilize")
@@ -278,7 +436,17 @@ class Item(Fake):
     def GetLeftOffset(self): return 0
     def GetSourceStartFrame(self): return self.source[0]
     def GetSourceEndFrame(self): return self.source[1]
-    def GetClipEnabled(self): return True
+    clip_enabled = True
+    linked = ()  # the items linked to this one
+
+    def GetClipEnabled(self): return self.clip_enabled
+    def GetLinkedItems(self): return list(self.linked)
+
+    def SetClipEnabled(self, enabled):  # seen on 21.2.2: this item alone
+        _log(self, "SetClipEnabled", self.uid, enabled)
+        self.clip_enabled = enabled
+        return True
+
     def GetMediaPoolItem(self): return self.clip
     def GetProperty(self, key=None): return dict(self.props) if key is None else self.props.get(key)
 
@@ -302,7 +470,7 @@ class Item(Fake):
     def GetCurrentVersion(self): return self.version
 
 
-class Timeline(Fake):
+class Timeline(Thumbnails, Fake):
     def __init__(self, name, uid, fps=25.0, start=86400, end=86400, tracks=None, settings=None):
         self.name, self.uid, self.fps, self.start, self.end = name, uid, fps, start, end
         self.tracks = tracks or {"video": [[]], "audio": [[]]}  # kind -> [track items]
@@ -335,6 +503,18 @@ class Timeline(Fake):
 
     def GetCurrentTimecode(self): return self.playhead
 
+    current_item = None  # the item under the playhead; a test sets it
+    blanking = NO_BLANKING
+
+    def GetOutputBlanking(self): return dict(self.blanking)
+
+    def SetOutputBlanking(self, blanking):
+        _log(self, "SetOutputBlanking", self.uid, dict(blanking))
+        self.blanking = dict(blanking)
+        return True
+
+    def GetCurrentVideoItem(self): return self.current_item
+
     def SetCurrentTimecode(self, tc):
         _log(self, "SetCurrentTimecode", tc)
         self.playhead = tc
@@ -350,6 +530,27 @@ class Timeline(Fake):
             got.update(self.settings)
             got["timelineFrameRate"] = self.fps
         return got
+
+    refuse_settings = ()  # keys SetSettings answers False for
+    set_also = {}  # settings a SetSettings call changes besides
+
+    def SetSettings(self, settings):
+        # As README.md says: useCustomSettings first, the others one by one and only while it is
+        # '1', what was applied before a failure kept. Seen on 21.2.2: beside a bad value the
+        # good one is kept and the answer is False; the rest is not seen live.
+        _log(self, "SetSettings", dict(settings))
+        ok = True
+        for key in sorted(settings, key=lambda k: k != "useCustomSettings"):
+            if key in self.refuse_settings or (
+                    key != "useCustomSettings" and self.settings.get("useCustomSettings") != "1"):
+                ok = False
+            elif key == "timelineFrameRate":
+                self.fps = float(settings[key].split()[0])
+                self.settings["timelineDropFrameTimecode"] = str(int("DF" in settings[key]))
+            else:
+                self.settings[key] = settings[key]
+        self.settings.update(self.set_also)
+        return ok
 
     def GetItemListInTrack(self, kind, index):
         tracks = self.tracks.get(kind, [])
@@ -702,6 +903,14 @@ class Project(Fake):
         self.groups.append(ColorGroup(name))
         return self.groups[-1]
 
+    def DeleteColorGroup(self, group):  # seen on 21.2.2: its clips are ungrouped
+        _log(self, "DeleteColorGroup", group.name)
+        self.groups = [g for g in self.groups if g is not group]
+        for tl in self.timelines:
+            for it in (i for track in tl.tracks["video"] for i in track):
+                it.group = None if it.group is group else it.group
+        return True
+
     def GetSetting(self, key=None): return self.settings.get(key)
     def GetSettings(self): return dict(self.settings)
 
@@ -715,11 +924,27 @@ class Project(Fake):
             self.settings.update(self.reset_on.get(key, {}))
         return True
 
+    refuse_settings = ()  # keys SetSettings answers False for
+
+    def SetSettings(self, settings):  # as Timeline.SetSettings: one by one, not seen live
+        _log(self, "SetSettings", dict(settings))
+        for key, value in settings.items():
+            if key not in self.refuse_settings:
+                self.settings[key] = value
+                self.settings.update(self.reset_on.get(key, {}))
+        return not set(settings) & set(self.refuse_settings)
+
     def GetRenderJobList(self): return [dict(j) for j in self.jobs]
 
     def GetRenderJobStatus(self, job_id):
         job = next((j for j in self.jobs if j["JobId"] == job_id), None)
         return {"JobStatus": job.get("_status", "Ready"), "CompletionPercentage": 0} if job else {}
+
+    def DeleteRenderJob(self, job_id):
+        _log(self, "DeleteRenderJob", job_id)
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j["JobId"] != job_id]
+        return len(self.jobs) < before
 
     def IsRenderingInProgress(self): return self.rendering
 
@@ -741,6 +966,12 @@ class Project(Fake):
     def GetRenderCodecs(self, fmt):
         return {"mov": {"Apple ProRes 422 HQ": "ProRes422HQ"},
                 "mp4": {"H.264": "H264", "H.265": "H265"}}.get(fmt, {})
+
+    resolutions = ((1920, 1080), (3840, 2160))  # what GetRenderResolutions lists
+
+    def GetRenderResolutions(self, fmt=None, codec=None):
+        _log(self, "GetRenderResolutions", fmt, codec)
+        return [{"Width": w, "Height": h} for w, h in self.resolutions]
 
     def SetCurrentRenderFormatAndCodec(self, fmt, codec):
         _log(self, "SetCurrentRenderFormatAndCodec", fmt, codec)
@@ -789,7 +1020,8 @@ class Project(Fake):
                           "FormatHeight": rs.get("FormatHeight"),
                           "VideoFormat": self.fmt["format"], "VideoCodec": self.fmt["codec"],
                           **{k: rs[k] for k in ("FrameRate", "AudioCodec", "AudioSampleRate",
-                                                "AudioBitDepth") if k in rs}})
+                                                "AudioBitDepth", "FlatPass",
+                                                "DisableSizingAndBlankingOutput") if k in rs}})
         return jid
 
 
@@ -838,6 +1070,18 @@ class Resolve(Fake):
     AUDIO_SYNC_TIMECODE = 21.0
     AUDIO_SYNC_CHANNEL_AUTOMATIC = -1
     AUDIO_SYNC_CHANNEL_MIX = -2
+    # ExportLUT's types, named in the 21.2 stub; the values are stand-ins.
+    EXPORT_LUT_17PTCUBE = 0.0
+    EXPORT_LUT_33PTCUBE = 1.0
+    EXPORT_LUT_65PTCUBE = 2.0
+    EXPORT_LUT_PANASONICVLUT = 3.0
+    # FlatPass's constants; the values are the stub's.
+    FLAT_PASS_OFF = 0.0
+    FLAT_PASS_WITH_CLIP_SETTINGS = 1.0
+    FLAT_PASS_ALWAYS_ON = 2.0
+    # Two of the stub's composite modes; the values are stand-ins.
+    COMPOSITE_NORMAL = 0.0
+    COMPOSITE_SCREEN = 5.0
 
     def __init__(self, project, page="edit"):
         self.pm, self.page = ProjectManager(project), page
@@ -855,6 +1099,10 @@ class Resolve(Fake):
 
     def GetEffectsList(self, media_type=None):
         return [dict(e) for e in self.effects_list.get(media_type or "video", [])]
+
+    def ValidateDCTL(self, source):  # the stub's: None for a good source, else the error
+        _log(self, "ValidateDCTL", source)
+        return None if "__DEVICE__" in source else "error: no transform function"
 
     def GetProductName(self): return "DaVinci Resolve Studio"
     def GetVersionString(self): return "21.0.4.5"

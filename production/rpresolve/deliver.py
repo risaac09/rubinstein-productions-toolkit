@@ -767,6 +767,9 @@ def render_steps(dest, target_dir, filename, size=None, fps=None, marks=None):
     for key, value in sorted((dest.get("resolve") or {}).items()):
         if value is not None:
             steps.append({"settings": {key: value}, "required": False})
+    # queue_render's flat_pass and disable_sizing, asked for by the call: refused, no job.
+    for key, value in (dest.get("render_options") or {}).items():
+        steps.append({"settings": {key: value}, "required": True})
     # ReplaceExistingFilesInPlace is not sent: Resolve 21.0.4.5 refuses it (spike 19), and
     # output_problems already refuses a target file that exists.
     return steps

@@ -8,10 +8,13 @@ hand with Resolve open on the sandbox; CI never runs it.
         --timeline "<an existing timeline to copy>" \\
         --lut "<a .cube, absolute or relative to Resolve's LUT folder>" \\
         [--drx <.drx with its .json label manifest beside it; an "enabled" list is checked too>] \\
-        [--render-dir <existing folder outside any git repo; a client_master job is queued for it>] \\
-        [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one>] \\
+        [--render-dir <existing folder outside any git repo; client_master jobs are queued for it>] \\
+        [--ingest <camera files, a file or a folder, not yet in the pool; clip_keywords tags one and
+                   clip_transcription transcribes one, best a clip with "speech" in its name;
+                   motion_deblur renders one to a new file, which stays>] \\
         [--manifest <cut manifest> --clip <clip name>; trim_review_markers marks the cut] [--captions] \\
-        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it>] \\
+        [--bin <a media-pool bin of video clips; timeline_from_clips builds from it, and scene_cuts
+                cuts a copy of that timeline>] \\
         [--fcpxml <an FCPXML file for import_timeline>] \\
         [--stabilize] [--reframe-plan <framing plan from reframe_plan>] \\
         [--crops <reviewed crops.json; vertical_apply builds a 9:16 copy>] \\
@@ -34,7 +37,8 @@ the camera file --sync imported (ingest already tagged its own clips). With
 assemble_timeline builds (vertical_apply copies it first, before
 reframe_apply moves its items); without it, for the copy of --timeline.
 The tools in NEVER get dry runs only. The harness keeps the current project
-open and avoids rendering or analyzing its contents for a new mix or crop.
+open and avoids rendering or analyzing its contents for a new mix or crop. The one
+file it has Resolve render is motion_deblur's, from a clip of its own ingest.
 
 It refuses unless the open project's name contains "Sandbox" and its
 unique id is --project-id. It snapshots every timeline (items, frames and
@@ -45,10 +49,14 @@ plan_sha) and every write tool it has material for, dry run then real run
 with the plan_sha the dry run returned. A write tool whose material is not
 given (the optional arguments above) is listed as not run at the end; the
 unit test test_live_harness_coverage.py pins that every registered write
-tool has a case here. Last, it deletes the one render job it queued (and
-the empty folder that job's destination made) and checks that nothing that
+tool has a case here. Last, it deletes the render jobs it queued (and
+the empty folder their destination made) and checks that nothing that
 existed before changed and that the UI is where it was. New timelines are
-named "MCP live <time> ... [auto]" and stay in the sandbox; --camera-bins
+named "MCP live <time> ... [auto]" and stay in the sandbox, as does the still
+album "MCP live <time> stills", emptied at the end, and the copies a delete
+makes first ("MCP live <time> [auto] [snapshot <date time>]"). The version,
+the colour group and the effect the run adds are deleted again by the tools
+under test, with one of its stills and one of its render jobs; --camera-bins
 moves that bin's clips, which stay moved, and --retag sets that clip's Input
 Color Space and Data Level from detect, which stay set. With --captions it also runs
 create_captions on the copy (Resolve transcribes it, about as long as the
@@ -68,6 +76,7 @@ since. Exit 0 when every check passes, 1 otherwise.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,34 +97,44 @@ VOLATILE_CLIP_PROPS = {"Usage"}
 RETAG_PROPS = {"Input Color Space", "Data Level"}
 # The PowerGrade album save_powergrade writes to; made on the first run, emptied after each.
 PG_ALBUM = "MCP live harness"
+TRANSCRIBE_WAIT = 180  # seconds the transcription of one short clip may take
 SELECT_WAIT = 300  # seconds a person has to click the item save_powergrade grabs
 FAILS = []
-# Write tools every run calls with no material of its own (copy_grade needs two items on V1).
+# Write tools every run calls with no material of its own (copy_grade and copy_attributes need
+# two items on V1).
 EVERY_RUN = {"duplicate_timeline_auto", "apply_grade", "set_current_timeline", "transform_apply",
-             "cdl_apply", "copy_grade", "color_versions", "node_set", "item_effect_set", "export_frame",
-             "apply_effect",
+             "cdl_apply", "copy_grade", "color_versions", "node_set", "auto_color",
+             "magic_mask", "output_blanking", "copy_attributes", "clip_state",
+             "item_effect_set", "export_frame",
+             "export_thumbnails", "export_lut", "still_albums", "apply_effect", "settings_set",
+             "insert_generator",
              "link_proxies", "relink"}
 # Write tools no material makes runnable here, and why.
 NEVER = {"set_color_management": "it needs a fresh, empty project and the sandbox holds work",
          "normalize_audio": "this check only plans normalization on the copy, which can be silent",
          "smart_reframe": "this check only plans reframing and does not start asynchronous analysis",
          "create_project": "personal-mode project creation switches away from the sandbox; dry run only here",
-         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness"}
+         "quick_export_review": "personal-mode quick export starts a render; dry run only in the non-rendering sandbox harness",
+         "extras_package": "it downloads to or removes from the application itself, and each install "
+                           "needs a person's yes; the list and a dry run only"}
 
 
 def cases(a):
     """The write tools a run with these arguments calls for real, decided from the arguments
     alone: what every run calls, and each tool whose material is given or comes from the run's
     own imports (see the module docstring)."""
-    have = {"ingest": a.ingest, "clip_keywords": a.ingest,
+    have = {"ingest": a.ingest, "clip_keywords": a.ingest, "clip_transcription": a.ingest,
+            "motion_deblur": a.ingest,
             "timeline_from_clips": a.bin or a.ingest, "camera_bins": a.camera_bins or a.ingest,
             "camera_sound": a.silent_timeline or a.bin or a.ingest,
+            "scene_cuts": a.bin or a.ingest,
             "sync": a.sync, "retag_input_space": a.retag or a.sync,
             "import_timeline": a.fcpxml, "assemble_timeline": a.method_manifest,
             "reframe_apply": a.reframe_plan, "vertical_apply": a.crops,
             "cut": a.manifest and a.clip, "trim_review_markers": a.manifest and a.clip,
             "stabilize": a.stabilize, "create_captions": a.captions,
-            "queue_render": a.render_dir, "save_powergrade": a.powergrade}
+            "queue_render": a.render_dir, "render_job_delete": a.render_dir,
+            "save_powergrade": a.powergrade}
     return EVERY_RUN | {t for t, v in have.items() if v}
 
 
@@ -283,6 +302,87 @@ def powergrade_case(c, P, resolve, dup_name, stamp, tmp, v1_items, ui0):
             resolve.OpenPage(ui0[0])
 
 
+def transcription_case(c, P, names, tmp):
+    """Resolve's transcription of a clip this run imported: started, followed with job_status
+    until no job is active, exported, then once more with speaker detection over the first. A
+    clip with no speech has nothing to export, which is only allowed when the kit made no
+    speech clip. Prints states, kinds and counts; the transcript is only in the temp folder."""
+    speech = next((n for n in names if "speech" in n), None)
+    clip = speech or names[0]
+    for n, more in enumerate(({}, {"speaker_detection": True, "overwrite": True})):
+        err, r = c.both("clip_transcription", **P, action="transcribe", clip=clip, **more)
+        if not check(not err and r.get("outcome") in ("running", "present", "unconfirmed"),
+                     f"clip_transcription started on an ingested clip {more} (answered "
+                     f"{r.get('returned')}, outcome {r.get('outcome')}, job {r.get('job')})"):
+            return
+        state, deadline = None, time.monotonic() + TRANSCRIBE_WAIT
+        while time.monotonic() < deadline:
+            err, r = c.tool("job_status", **P, kinds=["transcription"])
+            state = ((r.get("rows") or [{}])[0].get("status") or {}).get("JobStatus")
+            if err or state in (None, "Inactive", "Complete", "Cancelled", "Failed"):
+                break
+            time.sleep(2)
+        check(state in ("Inactive", "Complete"), f"the transcription ended (job {state})")
+        path = os.path.join(tmp, f"transcript-{n}.json")
+        err, r = c.both("clip_transcription", **P, action="export", clip=clip, path=path)
+        check(not err and r.get("written") and os.path.exists(path) and bool(r.get("ranges"))
+              if speech else (not err and r.get("written")) or
+              (err and "no transcription" in r.get("summary", "")),
+              f"clip_transcription exported the screened transcript (counts {r.get('counts')}, "
+              f"speakers {r.get('speakers')}, clock {r.get('clock')})")
+
+
+def deblur_case(c, P, name, stamp):
+    """Motion Deblur of a clip this run imported, whole and without extreme mode. It renders a
+    file wherever Resolve puts it, which the printed path shows; nothing here removes it."""
+    err, r = c.both("motion_deblur", **P, clip=name, file_name=f"mcplive-{stamp}-deblur",
+                    format="mov", codec="H264", extreme=False, use_marks=False,
+                    source_resolution=True)
+    check(not err and r.get("exit_status") == 0 and len(r.get("new_clips") or []) == 1,
+          f"motion_deblur rendered an ingested clip to a new one in {r.get('seconds')} s "
+          f"(answered {r.get('returned')}, new {r.get('new_clips')}, source {r.get('source')}, "
+          f"problems {r.get('problems')}, look {r.get('review')})")
+
+
+def generator_case(c, P, dup_name, stamp):
+    """insert_generator on a copy of the run's own: a standard generator at its end, where nothing
+    can move, then in its middle, where T53 says other items are split and moved. An OFX and a
+    Fusion name are tried too: no call lists the names, so one Resolve does not know may insert
+    nothing, and then nothing else may have changed either."""
+    name = f"MCP live {stamp} insert [auto]"
+    err, r = c.both("duplicate_timeline_auto", **P, timeline=dup_name, new_name=name)
+    if not check(not err and r.get("mismatches") == [], "a copy for insert_generator was made"):
+        return
+    err, r = c.tool("insert_generator", **P, timeline=name, kind="standard", name="Solid Color",
+                    frame=10 ** 9)
+    check(err and "frame is from 0 to" in r.get("summary", ""),
+          "insert_generator refuses a frame past the end and names the length")
+    end = int((re.findall(r"frame is from 0 to (\d+)", r.get("summary", "")) or [0])[0])
+    for kind, generator, frame in (("standard", "Solid Color", end),
+                                   ("standard", "Solid Color", min(10, end)),
+                                   ("ofx", "Color Generator", 0), ("fusion", "Noise Gradient", 0)):
+        err, r = c.both("insert_generator", **P, timeline=name, kind=kind, name=generator,
+                        frame=frame)
+        known = kind == "standard"
+        check(not err and r.get("leaks") == [] and (
+            r.get("exit_status") in ((0,) if frame == end else (0, 2)) if known or r.get("inserted")
+            else r.get("changed") == []),
+            f"insert_generator {kind} '{generator}' at {frame} (answered {r.get('returned')}, "
+            f"inserted {r.get('inserted')}, changed {r.get('changed_counts')})")
+
+
+def scene_cuts_case(c, P, built, stamp):
+    """scene_cuts on a copy of the timeline timeline_from_clips built from the run's own bin."""
+    name = f"MCP live {stamp} scenes [auto]"
+    err, r = c.both("duplicate_timeline_auto", **P, timeline=built, new_name=name)
+    if not check(not err and r.get("mismatches") == [], "a copy for scene_cuts was made"):
+        return
+    err, r = c.both("scene_cuts", **P, timeline=name)
+    check(not err and r.get("outcome") == "complete" and r.get("exit_status") == 0,
+          f"scene_cuts ran to its end (outcome {r.get('outcome')}, answered {r.get('returned')}, "
+          f"job before {r.get('job_before')}, after {r.get('job')}, counts {r.get('counts')})")
+
+
 def stamp_pass(path, passed, skipped):
     """Record the pass beside the write journal, for resolve_status."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -357,11 +457,12 @@ def main():
 
     stamp = time.strftime("%H%M%S")
     dup_name = f"MCP live {stamp} [auto]"
+    still_album = f"MCP live {stamp} stills"
     P = {"project": a.project, "project_id": a.project_id}
     tmp = tempfile.mkdtemp(prefix="mcp-live-")
     c = Client()
     writes = c.write_tools()
-    job_id = made_folder = None
+    job_ids, made_folder = [], None
     retagged = set()  # clip ids whose RETAG_PROPS may change
     try:
         print("Reads")
@@ -380,8 +481,48 @@ def main():
         err, r = c.tool("timeline_items", **P, timeline=a.timeline, track=1, grades=False)
         check(not err and r["total"] > 0, "timeline_items reads the origin")
         v1_items = r.get("total", 0)
+        v1_media = ((r.get("rows") or [{}])[0].get("media") or {}).get("unique_id")
         check(not c.tool("media_pool", **P, depth=1)[0], "media_pool")
         check(not c.tool("render_queue_status", **P)[0], "render_queue_status")
+        err, r = c.tool("job_status", **P)
+        check(not err and len(r["rows"]) == 6 and all(x["status"] for x in r["rows"]),
+              f"job_status reads all six kinds of background job ({(r or {}).get('rows')})")
+
+        # The Extras packages: the list, and dry runs only of the write (see NEVER).
+        err, r = c.tool("list_extras_packages")
+        extras = {x["name"]: x["status"] for x in r.get("rows") or []}
+        check(not err and set(extras.values()) <= {"installed", "downloading", "installing",
+                                                   "notInstalled"},
+              f"list_extras_packages reads the packages in the stub's words ({r.get('rows')})")
+        for action, status in (("install", "notInstalled"), ("uninstall", "installed")):
+            name = next((n for n, s in extras.items() if s == status), None)
+            if name is None:
+                print(f"  skip  extras_package {action}: no package reads {status}")
+                continue
+            err, r = c.tool("extras_package", **P, action=action, name=name, dry_run=True)
+            check(not err and bool(r.get("plan_sha")) and
+                  bool((r.get("package") or {}).get("download_bytes")),
+                  f"extras_package planned the {action} of '{name}' with its download size")
+        err, r = c.tool("extras_package", **P, action="install", name="no such package",
+                        dry_run=True)
+        check(err and "no Extras package" in r.get("summary", ""),
+              "extras_package refuses a name the list lacks")
+
+        # ValidateDCTL on a source that should pass and one that should not.
+        for name, source, valid in (
+                # laid out as Blackmagic's own samples are: with the whole body on one line
+                # 21.2.2 said that the function has no return value
+                ("good", "__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, "
+                 "int p_Y, float p_R, float p_G, float p_B)\n{\n    const float r = p_R;\n\n"
+                 "    return make_float3(r, p_G, p_B);\n}\n", True),
+                ("bad", "__DEVICE__ float3 transform(int p_Width) { return nothing\n", False)):
+            dctl = os.path.join(tmp, f"{name}.dctl")
+            with open(dctl, "w", encoding="utf-8") as f:
+                f.write(source)
+            err, r = c.tool("validate_dctl", path=dctl)
+            check(not err and r.get("valid") is valid,
+                  f"validate_dctl calls the {name} source {'valid' if valid else 'not valid'} "
+                  f"({(r.get('error') or '').strip()})")
 
         print("Refusals")
         if plain:
@@ -434,6 +575,31 @@ def main():
             check(not err and r["target"]["name"] == was, "set_current_timeline put the previous one back")
         err, r = c.both("transform_apply", **P, timeline=dup_name, items=[{"index": 1, "zoom": 1.01}])
         check(items_ok(err, r), "transform_apply set a zoom, read back, no leak")
+        # Its other keys, all in one SetProperties on item 1 of the copy, then neutral again so
+        # the exports below see a plain picture. `returned` and `also_changed` are printed.
+        for what, values in (
+                ("other", {"opacity": 80, "crop_left": 10, "crop_right": 12.5, "crop_top": 4,
+                           "crop_bottom": 6, "crop_softness": 5, "crop_retain": True,
+                           "flip_x": True, "flip_y": True, "anchor_x": 20,
+                           "pitch": 0.1, "yaw": -0.1, "composite_mode": "screen"}),
+                # On 21.2.2 an anchor_y of -30 among the values above read back as -25.3125
+                # (T72). Alone and twice as large, it shows whether that is a fixed ratio. Either
+                # answer passes when the tool names it.
+                ("anchor_y -30", {"anchor_y": -30}), ("anchor_y -60", {"anchor_y": -60}),
+                ("neutral", {"opacity": 100, "crop_left": 0, "crop_right": 0, "crop_top": 0,
+                             "crop_bottom": 0, "crop_softness": 0, "crop_retain": False,
+                             "flip_x": False, "flip_y": False, "anchor_x": 0, "anchor_y": 0,
+                             "pitch": 0, "yaw": 0, "composite_mode": "normal"})):
+            err, r = c.both("transform_apply", **P, timeline=dup_name,
+                            items=[{"index": 1, **values}])
+            d = ((r.get("results") or [{}])[0].get("detail")) or {}
+            named = (what.startswith("anchor_y") and not err and r.get("leaks") == []
+                     and isinstance(d, dict) and d.get("returned") is True
+                     and list(d.get("differs") or {}) == ["AnchorPointY"]
+                     and not d.get("also_changed"))
+            check(items_ok(err, r) or named, f"transform_apply set {what} "
+                  f"{'or named what it reads' if 'anchor' in what else 'values of its SetProperties keys, read back'}"
+                  f", no leak ({d})")
         err, r = c.both("cdl_apply", **P, timeline=dup_name, items=[{"index": 1, "saturation": 0.9}])
         check(items_ok(err, r), "cdl_apply set a saturation, read back, no leak")
         if "save_powergrade" in todo:
@@ -443,23 +609,50 @@ def main():
             check(items_ok(err, r), "copy_grade copied item 1's grade to item 2, read back, no leak")
         else:
             print("  skip  copy_grade: the timeline has one item on V1")
-        version, group = f"MCP live {stamp}", "MCP live harness"
+        version, group = f"MCP live {stamp}", f"MCP live {stamp}"
+        err, r = c.tool("timeline_items", **P, timeline=dup_name, track=1, grades=True, limit=1)
+        held = ((r.get("rows") or [{}])[0].get("grade") or {}).get("version") or {}
+        first_version = held.get("name") if held.get("type") == "local" else None
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
                         name=version)
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
-        # rename_version and the group actions. The colour group is made on the first run and
-        # stays (nothing here deletes one), so a later run is refused by name.
+        # rename_version, then the version taken out again, then the group actions on a group of
+        # the run's own, deleted with item 1 in it. Whether AddVersion makes the new version
+        # current is not known, so the one item 1 had before is loaded first where it is not.
         err, r = c.both("color_versions", **P, timeline=dup_name, action="rename_version",
                         items=[1], name=version, new_name=version + " b")
         check(items_ok(err, r), "color_versions renamed the version, read back, no leak")
+        version += " b"
+        err, r = c.tool("color_versions", **P, timeline=dup_name, action="load_version", items=[1],
+                        name=version)
+        print(f"  item 1's current version after add and rename: "
+              f"{[t['current'] for t in (r.get('targets') or r.get('unchanged') or [])]}")
+        if first_version:
+            err, r = c.both("color_versions", **P, timeline=dup_name, action="load_version",
+                            items=[1], name=first_version)
+            check(not err and r.get("exit_status") == 0, "color_versions loaded item 1's first "
+                  "version again, or it was current")
+            err, r = c.both("color_versions", **P, timeline=dup_name, action="delete_version",
+                            items=[1], name=version)
+            check(items_ok(err, r) and version not in r["results"][0]["detail"]["read_back"],
+                  "color_versions deleted the run's own version, the others stay, no leak "
+                  f"({r.get('way_back')}; {(r.get('results') or [{}])[0].get('detail')})")
+        else:
+            print("  skip  delete_version: item 1's version before the run's was not read")
         err, r = c.both("color_versions", **P, action="create_group", group=group)
-        check(r.get("exit_status") == 0 if not err
-              else "already has a colour group" in r.get("summary", ""),
-              "color_versions created the harness colour group, or refused the one it has")
+        check(not err and r.get("exit_status") == 0,
+              "color_versions created a colour group of the run's own")
         for action, more in (("assign_group", {"group": group}), ("remove_from_group", {})):
             err, r = c.both("color_versions", **P, timeline=dup_name, action=action, items=[1],
                             **more)
             check(items_ok(err, r), f"color_versions {action} on item 1, read back, no leak")
+        c.both("color_versions", **P, timeline=dup_name, action="assign_group", items=[1],
+               group=group)
+        err, r = c.both("color_versions", **P, action="delete_group", group=group)
+        check(items_ok(err, r) and r.get("clips") == 1 and group not in r["groups"],
+              f"color_versions deleted the run's own group with item 1 in it ({r.get('clips')} "
+              f"clip(s), {r.get('pre_clip_nodes')} and {r.get('post_clip_nodes')} shared nodes, "
+              f"leaks {r.get('leaks')}, {(r.get('results') or [{}])[0].get('detail')})")
         # The node setters (T70), on node 1 of item 1 of the copy: a label, off, a colour and
         # a cache mode, which timeline_items must then show; then on again, named by the label.
         node_label = f"MCP live {stamp}"
@@ -476,6 +669,45 @@ def main():
         err, r = c.both("node_set", **P, timeline=dup_name, action="enable", items=[1],
                         node_label=node_label)
         check(items_ok(err, r), "node_set enabled the node named by its label, read back")
+        # Auto colour on item 1 of the copy: applied twice (the second replaces the first and
+        # must say so in its plan), off, on, and cleared, so the copy ends with none.
+        for n, action in enumerate(("apply", "apply", "disable", "enable", "clear")):
+            err, r = c.both("auto_color", **P, timeline=dup_name, action=action, items=[1])
+            check(items_ok(err, r) and any("already has auto colour" in w
+                                           for w in r.get("warnings") or []) == (n == 1),
+                  f"auto_color {action} on item 1, read back, no leak "
+                  f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+        # Magic Mask on item 1 of the copy. The run cannot draw a stroke, so with no mask in the
+        # node list a track must answer False (T21) and be reported as that, never as verified.
+        # What the calls answer on a mask the copied timeline brought along, and what
+        # regenerate answers without one, is printed and only held to be reported as it came.
+        for action, more in (("track", {"mode": "F"}), ("regenerate", {})):
+            err, r = c.both("magic_mask", **P, timeline=dup_name, action=action, items=[1], **more)
+            row = ((r or {}).get("results") or [{}])[0]
+            said, drawn = (row.get("detail") or {}).get("returned"), (row.get("detail")
+                                                                      or {}).get("mask_nodes")
+            check(not err and r.get("verified") is False and r.get("leaks") == []
+                  and isinstance(said, bool) and row.get("ok") is said
+                  and (said is False or bool(drawn) or action == "regenerate"),
+                  f"magic_mask {action} reported the call's own answer, unverified, no leak "
+                  f"(answered {said}, mask nodes {drawn})")
+        # Output blanking on the copy: the timeline's, then item 1's own, then item 1 back on the
+        # timeline's, then the timeline's as it was. Resolve is sent the picture's edges, since
+        # an untouched timeline read Bottom 2160 and Right 3840 on 21.2.2 (T71); this shows
+        # whether the setters count that way too.
+        bars, was = {"top": 4, "bottom": 6, "left": 0, "right": 0}, None
+        for action, more in (("set_timeline", {"blanking": bars}),
+                             ("set_items", {"blanking": {**bars, "left": 2}, "items": [1]}),
+                             ("follow_timeline", {"items": [1]}), ("set_timeline", None)):
+            if more is None:
+                if not was:
+                    break
+                more = {"blanking": {k.lower(): int(v) for k, v in was.items()}}
+            err, r = c.both("output_blanking", **P, timeline=dup_name, action=action, **more)
+            was = was or r.get("timeline_blanking")
+            check(items_ok(err, r), f"output_blanking {action}, read back, no leak (planned from "
+                  f"{r.get('timeline_blanking')} at {r.get('resolution')}: "
+                  f"{[x['detail'] for x in r.get('results') or []]})")
         # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
         # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
         # the copy with its default settings, is disabled, and both are read with item_effects.
@@ -501,6 +733,40 @@ def main():
                   f"item_effects reads it on item 1, disabled, with an index ({on_item})")
         else:
             print("  skip  item_effect_set: no 'Resolve FX/' id in the OFX catalog")
+        # CopyAttributes from item 1 of the copy (zoomed, graded and with the effect by now) to
+        # item 2. The effects are pasted twice: the details show whether a paste replaces the
+        # effects the target has or adds to them.
+        if v1_items >= 2:
+            pastes = [["scaleX", "scaleY", "position", "opacity"],
+                      ["colorCorrection"]] + [["videoPlugins"]] * 2 * bool(fx)
+            for names in pastes:
+                err, r = c.both("copy_attributes", **P, timeline=dup_name, source=1, targets=[2],
+                                attributes=names)
+                check(items_ok(err, r), f"copy_attributes pasted {', '.join(names)}, no leak "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+            # A clip colour goes from the item that has one to the other; a source with none is
+            # refused, since 21.2.2 left the target's as it was (T73).
+            for source, target in ((1, 2), (2, 1)):
+                err, r = c.tool("copy_attributes", **P, timeline=dup_name, source=source,
+                                targets=[target], attributes=["clipColor"])
+                if err:
+                    check("has no clip colour" in r.get("summary", ""),
+                          f"copy_attributes refuses the clip colour item {source} does not have")
+                    continue
+                err, r = c.both("copy_attributes", **P, timeline=dup_name, source=source,
+                                targets=[target], attributes=["clipColor"])
+                check(items_ok(err, r) or not err and bool(r.get("unchanged")),
+                      f"copy_attributes pasted item {source}'s clip colour, no leak "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+                break
+        else:
+            print("  skip  copy_attributes: the timeline has one item on V1")
+        if fx:  # the run's own effect comes off item 1 again
+            err, r = c.both("item_effect_set", **P, timeline=dup_name, action="remove", items=[1],
+                            effect_id=fx["id"])
+            check(items_ok(err, r), f"item_effect_set removed '{fx['name']}' from item 1, the rest "
+                  f"of the item as before, no leak ({r.get('way_back')}; "
+                  f"{(r.get('results') or [{}])[0].get('detail')})")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
@@ -513,8 +779,122 @@ def main():
               and all(os.path.exists(p) for p in r["paths"].values()),
               "export_frame compare wrote an off and on pair that differ and put node 1 back "
               f"({(r or {}).get('error')})")
+        # ExportThumbnails on each of its three classes, into the temp folder. It is called
+        # with another timeline current, as ExportFrame is above.
+        sources = [("timeline", {"timeline": dup_name, "frames": [0, 1, 2]}),
+                   ("item", {"timeline": dup_name, "item": 1, "frames": [0],
+                             "labels": ["MCP live"]})]
+        if v1_media:
+            sources.append(("clip", {"clip": v1_media, "frames": [0]}))
+        else:
+            print("  skip  export_thumbnails of a pool clip: item 1 of V1 plays none")
+        for kind, source in sources:
+            sheet = os.path.join(tmp, f"sheet-{kind}.jpg")
+            err, r = c.both("export_thumbnails", **P, path=sheet, max_dimension=960, **source)
+            check(not err and r.get("exit_status") == 0 and os.path.exists(sheet)
+                  and (r["columns"] or 0) * (r["rows"] or 0) >= len(source["frames"])
+                  and 0 < max(r["width"] or 0, r["height"] or 0) <= 960,
+                  f"export_thumbnails wrote a grid from a {kind}, within the size asked "
+                  f"({(r or {}).get('error')})")
+        # Item 1's grade as each kind of LUT, into the temp folder; the tool reads a .cube back.
+        for kind, name in (("cube17", "17.cube"), ("cube33", "33.cube"), ("cube65", "65.cube"),
+                           ("panasonic_vlut", "panasonic.vlt")):
+            lut_path = os.path.join(tmp, name)
+            err, r = c.both("export_lut", **P, timeline=dup_name, item=1, kind=kind,
+                            path=lut_path)
+            check(not err and r.get("exit_status") == 0 and os.path.exists(lut_path),
+                  f"export_lut wrote item 1's grade as {kind} ({(r or {}).get('error')})")
+        # A still album of the run's own: made, one saved still imported (the frame exported
+        # above, and the .drx when one is given), then a still of every clip of the copy
+        # grabbed. Its stills come out again at the end; the empty album stays, since the API
+        # has no call that deletes one.
+        stills_in = [p for p in (frame_path, a.drx) if p and os.path.exists(p)]
+        err, r = c.both("still_albums", **P, action="create", album=still_album)
+        if check(not err and r.get("exit_status") == 0, "still_albums made an album and read "
+                 f"it back ({[x['detail'] for x in (r or {}).get('results') or []]})"):
+            for f in stills_in:
+                err, r = c.both("still_albums", **P, action="import", album=still_album, files=[f])
+                check(not err and r.get("exit_status") == 0, "still_albums imported a saved "
+                      f"{os.path.splitext(f)[1]} still, no other album changed "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+            err, r = c.both("still_albums", **P, action="grab_all", album=still_album,
+                            timeline=dup_name, frame="middle")
+            check(not err and r.get("exit_status") in (0, 2) and r["results"][0]["ok"],
+                  f"still_albums grabbed a still per clip ({(r or {}).get('clips')} clips: "
+                  f"{[x['detail'] for x in (r or {}).get('results') or []]})")
+            err, r = c.tool("list_still_albums", **P, album=still_album)
+            check(not err and len(r["rows"]) == 1 and r["rows"][0]["kind"] == "still"
+                  and (r["rows"][0]["stills"] or 0) > len(stills_in),
+                  f"list_still_albums reads the album's stills ({r.get('rows')})")
+            labels = ((r.get("rows") or [{}])[0].get("labels")) or []
+            if labels:  # one of the run's own stills; the rest go at the end
+                err, r = c.both("still_albums", **P, action="delete_stills", album=still_album,
+                                stills=[{"index": 1, "label": labels[0] or ""}])
+                check(not err and r.get("exit_status") == 0, "still_albums deleted one still of "
+                      "the run's own album, no other album changed "
+                      f"({[x['detail'] for x in (r or {}).get('results') or []]})")
         err, r = c.both("apply_effect", **P, timeline=dup_name, effect="dip-to-black", items=[1])
         check(items_ok(err, r), "apply_effect added the dip-to-black comp and read it back")
+        # The render cache of item 1 of the copy (it holds the comp above by now), each word in
+        # turn, ending on the ones a new item has. 21.2.2 refused the stub's bool and words
+        # (T74), so the constants' numbers are sent now; when Resolve refuses those too, the tool
+        # must say so, and the line below shows it. An item that reads as asked writes nothing.
+        for action, word in (("color_cache", "enabled"), ("color_cache", "disabled"),
+                             ("fusion_cache", "enabled"), ("fusion_cache", "disabled"),
+                             ("fusion_cache", "auto")):
+            err, r = c.both("clip_state", **P, timeline=dup_name, action=action, items=[1],
+                            cache=word)
+            no = "RESOLVE REFUSED" in r.get("summary", "")
+            check(items_ok(err, r) or not err and (bool(r.get("unchanged"))
+                                                   or no and r.get("leaks") == []),
+                  f"clip_state {action} {word} on item 1, "
+                  f"{'REFUSED BY RESOLVE and said so' if no else 'read back'}, no leak "
+                  f"({[x['detail'] for x in (r or {}).get('results') or []]})")
+        # Item 1 of the copy off, then on again. Its linked sound must not follow: when it does,
+        # the run fails here and linked_changed says so.
+        for action in ("disable", "enable"):
+            err, r = c.both("clip_state", **P, timeline=dup_name, action=action, items=[1])
+            check(items_ok(err, r) and r.get("linked_changed") == [],
+                  f"clip_state {action} on item 1, read back, no other item of the copy switched "
+                  f"(leaks {r.get('leaks')}, linked {r.get('linked_changed')}, "
+                  f"{[x['detail'] for x in (r or {}).get('results') or []]})")
+        # Settings on a second copy, so the framing cases below keep the size and scaling their
+        # plans were made for. The scaling goes to each of two values, so one of the two runs is
+        # a change; the last run gives one good and one bad value, and must name the bad one and
+        # report on both (README.md does not say whether one after the bad one is still applied,
+        # so which way the good one went is printed). The project's own settings existed before: a dry
+        # run only.
+        settings_tl = f"MCP live {stamp} settings [auto]"
+        err, r = c.both("duplicate_timeline_auto", **P, timeline=dup_name, new_name=settings_tl)
+        if check(not err and r.get("mismatches") == [], "a copy for settings_set was made"):
+            scaling = "timelineInputResMismatchBehavior"
+            for values in ({"useCustomSettings": "1", scaling: "scaleToFit"},
+                           {scaling: "scaleToCrop", "timelineResolutionWidth": 1280,
+                            "timelineResolutionHeight": 720}):
+                err, r = c.both("settings_set", **P, scope="timeline", timeline=settings_tl,
+                                settings=values)
+                check(not err and r.get("not_taken") == [] and r.get("leaks") == []
+                      and r.get("exit_status") in (0, 2),
+                      f"settings_set {values} on the copy, read back, nothing else changed "
+                      f"elsewhere (answered {r.get('returned')}, also changed "
+                      f"{r.get('also_changed')})")
+            bad = "timelineOutputResMismatchBehavior"
+            err, r = c.both("settings_set", **P, scope="timeline", timeline=settings_tl,
+                            settings={scaling: "scaleToFit", bad: "no such value"})
+            taken, lost = r.get("taken") or [], r.get("not_taken") or []
+            check(not err and bad in lost and sorted(taken + lost) == sorted([scaling, bad])
+                  and r.get("exit_status") == 1,
+                  "settings_set named the bad value; the good one was "
+                  f"{'taken' if scaling in taken else 'NOT taken'} "
+                  f"(answered {r.get('returned')}, {r.get('results')})")
+        err, r = c.tool("settings_set", **P, scope="project",
+                        settings={"timelineSaveThumbsInProject": "1"})
+        check(not err and bool(r.get("plan_sha")), "settings_set planned a project setting")
+        err, r = c.tool("settings_set", **P, scope="project",
+                        settings={"colorScienceMode": "davinciYRGB"})
+        check(err and "set_color_management" in r.get("summary", ""),
+              "settings_set refuses a colour setting and names set_color_management")
+        generator_case(c, P, dup_name, stamp)
         if "stabilize" in todo:
             err, r = c.both("stabilize", **P, timeline=dup_name, items=[1], max_items=1)
             check(not err and r["results"] and r["results"][0]["ok"], "stabilize returned True on item 1")
@@ -535,8 +915,9 @@ def main():
                     f.write(f"clip_id\tkeywords\n{os.path.basename(ingested[0]['path'])}\tmcplive\n")
                 err, r = c.both("clip_keywords", **P, plan=plan)
                 check(not err and r["problems"] == [], "clip_keywords tagged an ingested clip and read it back")
+                transcription_case(c, P, [os.path.basename(x["path"]) for x in ingested], tmp)
             else:
-                print("  skip  clip_keywords and what uses ingest's clips: ingest imported nothing "
+                print("  skip  clip_keywords, clip_transcription, motion_deblur and what uses ingest's clips: ingest imported nothing "
                       "(already in the pool? build a fresh kit)")
         own_bin = ingested[0]["bin"] if ingested else None
         ladder = None  # the picture-only timeline timeline_from_clips builds
@@ -548,6 +929,8 @@ def main():
                      "timeline_from_clips built the bin in order and read every item back"):
                 ladder = tl_name
             check(not r.get("ui_restore_problems"), "its UI (timeline, playhead, page) was put back")
+        if "scene_cuts" in todo and ladder:
+            scene_cuts_case(c, P, ladder, stamp)
         if "camera_sound" in todo and (a.silent_timeline or ladder):
             tl_name = f"MCP live {stamp} sound [auto]"
             err, r = c.both("duplicate_timeline_auto", **P, timeline=a.silent_timeline or ladder,
@@ -560,18 +943,49 @@ def main():
             err, r = c.both("camera_bins", **P, folder=a.camera_bins or own_bin,
                             parent=f"MCP live {stamp} cameras")
             check(not err and r["problems"] == [], "camera_bins sorted the bin and read each move back")
+        if ingested:  # after the cases above, which take every clip of the ingest's bin
+            deblur_case(c, P, os.path.basename(ingested[0]["path"]), stamp)
         if "queue_render" in todo:
-            err, r = c.both("queue_render", **P, timeline=dup_name, destination="client_master",
-                            target_dir=a.render_dir,
-                            name={"client": "McpLive", "slug": f"live-{stamp}"})
-            job_id = (r.get("job") or {}).get("JobId")
+            deliver = {**P, "timeline": dup_name, "destination": "client_master",
+                       "target_dir": a.render_dir}
+            # The render options first, then a plain job, which must not have caught them from
+            # the Deliver page. The size check is a dry run: whether Resolve lists a timeline's
+            # own size is not known, so its answer is printed and only held to be a real one.
+            err, r = c.tool("queue_render", **deliver, check_size=True,
+                            name={"client": "McpLive", "slug": f"size-{stamp}"})
+            check(not err or "is not among the" in r.get("summary", ""),
+                  "queue_render check_size read Resolve's list of sizes")
+            err, r = c.both("queue_render", **deliver, flat_pass="on", disable_sizing=True,
+                            name={"client": "McpLive", "slug": f"flat-{stamp}"})
+            job = r.get("job") or {}
+            job_ids += [job["JobId"]] if job.get("JobId") else []
             made_folder = r.get("made_folder")
-            check(not err and job_id and r["readback_problems"] == [], "render queued and read back")
+            check(not err and job and r["readback_problems"] == [] and not any(
+                "COULD NOT" in w for w in r["warnings"]),
+                "queue_render flat pass and no sizing queued, read back and switched off again "
+                f"(FlatPass {job.get('FlatPass')!r}, DisableSizingAndBlankingOutput "
+                f"{job.get('DisableSizingAndBlankingOutput')!r})")
+            err, r = c.both("queue_render", **deliver,
+                            name={"client": "McpLive", "slug": f"live-{stamp}"})
+            job = r.get("job") or {}
+            job_ids += [job["JobId"]] if job.get("JobId") else []
+            made_folder = made_folder or r.get("made_folder")
+            check(not err and job and r["readback_problems"] == [], "render queued and read back")
+            check(not job.get("FlatPass") and not job.get("DisableSizingAndBlankingOutput"),
+                  "the job after a flat one is graded and framed "
+                  f"(FlatPass {job.get('FlatPass')!r}, DisableSizingAndBlankingOutput "
+                  f"{job.get('DisableSizingAndBlankingOutput')!r})")
             restore = [w for w in r.get("warnings", []) if "back to" in w or "stays" in w]
             if not (before["format"] or {}).get("codec"):  # unreadable before: the guard says so
                 restore = [w for w in restore if "codec read empty" not in w
                            and "had no format set before" not in w]
             check(not restore, "Deliver format and render mode put back without warnings")
+            if job_ids:  # the first of the run's own jobs, by the tool; the rest go at the end
+                err, r = c.both("render_job_delete", **P, job_id=job_ids[0])
+                if check(not err and r.get("exit_status") == 0,
+                         f"render_job_delete took the run's own job out and no other (leaks "
+                         f"{r.get('leaks')}, {(r.get('results') or [{}])[0].get('detail')})"):
+                    job_ids.pop(0)
         if "import_timeline" in todo:
             tl_name = f"MCP live {stamp} fcpxml [auto]"
             err, r = c.both("import_timeline", **P, name=tl_name, file=a.fcpxml)
@@ -649,20 +1063,29 @@ def main():
     finally:
         code = c.close()
         shutil.rmtree(tmp, ignore_errors=True)
-        # Always take the test job back out, even when a later step raised.
+        # Always take the test jobs back out, even when a later step raised.
         with api.ResolveLock():
             pm, project = api.current_project(resolve)
-            if job_id:
+            if job_ids:
                 rendering = project.IsRenderingInProgress()
                 check(not rendering, "no render was started")
                 if not rendering:
-                    check(bool(project.DeleteRenderJob(job_id)), "the test render job was deleted")
+                    check(all([project.DeleteRenderJob(j) for j in job_ids]),
+                          f"the {len(job_ids)} test render job(s) were deleted")
             if made_folder:
                 # The folder the destination made for the job; empty, as nothing rendered.
                 try:
                     os.rmdir(made_folder)
                 except OSError:
                     pass
+        # The run's own still album is emptied; every still in it is this run's.
+        with api.ResolveLock():
+            pm, project = api.current_project(resolve)
+            gallery = project.GetGallery()
+            for album in (gallery.GetGalleryStillAlbums() if gallery else None) or []:
+                if gallery.GetAlbumName(album) == still_album and album.GetStills():
+                    check(bool(album.DeleteStills(album.GetStills())),
+                          "the run's stills were deleted from its own album")
         # The harness's own stills come back out of its PowerGrade album, which every
         # project shares; the album stays (the API cannot delete one), empty.
         with api.ResolveLock():
@@ -687,7 +1110,9 @@ def main():
     check(not changed, "every pre-existing timeline is unchanged" +
           (f" (changed: {', '.join(changed)})" if changed else ""))
     new = [after["timelines"][k][0] for k in after["timelines"] if k not in before["timelines"]]
-    check(all(n.endswith(" [auto]") for n in new), f"every new timeline is [auto] ({len(new)} new)")
+    # A delete copies its [auto] timeline first: those copies are the run's too, by name.
+    check(all(n.endswith(" [auto]") or n.startswith(f"MCP live {stamp}") and "[snapshot " in n
+              for n in new), f"every new timeline is [auto] or a snapshot of one ({len(new)} new)")
     changed = {}
     for k, v in before["clips"].items():
         now = after["clips"].get(k) or {}

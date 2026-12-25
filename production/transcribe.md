@@ -10,7 +10,7 @@ Whisper-shaped JSON the rest of `rpresolve` already reads. Run it from
 |---|---|---|---|
 | `mlx-whisper` | Apple silicon | `mlx_whisper` importable, the model in the HF cache | Wired. Downloads nothing. |
 | `whisper.cpp` | any host | `whisper-cli` on PATH, `--model` a ggml file | Wired. |
-| `resolve` | Resolve | | A later backend. Exits 2 and says so. |
+| `resolve` | Resolve | | A later backend. Exits 2 and says so. The MCP tool [`clip_transcription`](resolve-traps.md#clip_transcription) exports the transcription Resolve made of a pool clip, screened. |
 | `fake` | any host | `--source` a JSON file of segments | For tests and for transcripts made elsewhere. |
 
 A backend that cannot run exits 2 and names what is missing. `mlx-whisper`
