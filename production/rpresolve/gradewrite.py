@@ -17,9 +17,11 @@ src/server.py and src/utils/cdl.py at commit 1cd70e4543062e90c0bba04710f67ca0a72
   found by name in Project.GetColorGroupsList (timeline_item_color, timeline_item_takes).
 The plan, guard, journal and read-back are this toolkit's, and so are color_versions'
 create_group, remove_from_group and rename_version (Project.AddColorGroup,
-TimelineItem.RemoveFromColorGroup and RenameVersionByName as the 21.2 stub documents them;
-not run live).
+TimelineItem.RemoveFromColorGroup and RenameVersionByName; they ran and read back on Resolve
+Studio 21.2.2 on 2026-12-25).
 """
+
+import contextlib
 
 from rpresolve import api, grade, snapshot
 from rpresolve.workflows import Refused, _media_id, _shared_items, plan_sha
@@ -125,12 +127,13 @@ def _out(pin, tl, track, targets, unchanged, warnings, sha, dry_run, policy):
 
 
 def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy, one,
-           sig=_sig, regroup=False):
+           sig=_sig, regroup=False, current=False):
     """Snapshot when policy says so, then call one(item, target) -> (ok, detail) per target
     under the UI snapshot, and fill results, leaks and exit_status. sig(item) is what a leak
     would change on a watched item (rpresolve.effects passes the effect lists). regroup is a
     write that moves the item between colour groups: the group graphs it reads differ by
-    design, so the T67 check is left out."""
+    design, so the T67 check is left out. current is a write that needs `tl` to be the current
+    timeline (T69): it is made current for the block, and the items are fetched again there."""
     if policy:
         snapshot.timeline(project, tl)
     tl_name, tl_id = tl.GetName(), tl.GetUniqueId()
@@ -141,7 +144,14 @@ def _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel,
     watched = shared + rest
     before = [sig(it) for _, it in watched]
     snap = api.UISnapshot(resolve, project)
-    with snap:
+    with snap, (api.timeline_current(resolve, project, tl) if current
+                else contextlib.nullcontext()):
+        if current:
+            planned = [(it.GetName(), it.GetStart()) for it in all_items]
+            all_items = tl.GetItemListInTrack("video", out["timeline"]["track"]) or []
+            if [(it.GetName(), it.GetStart()) for it in all_items] != planned:
+                raise Refused(f"the items of '{tl_name}' changed since the plan; run the dry "
+                              "run again")
         for t in targets:
             if check_cancel:
                 check_cancel()
@@ -460,8 +470,8 @@ def _node(it, n, node, node_label):
 
 def _node_write(it, setter, node, value, key, want):
     """Call the Graph setter on one node and read `key` back from a fresh graph:
-    (ok, detail). The read decides ok, also when the setter answers nothing or raises: what
-    a setter answers is not run live (T70), and it is in the detail as `returned`. node_set
+    (ok, detail). The read decides ok, also when the setter answers nothing or raises (T70);
+    what the setter answered is in the detail as `returned`. node_set
     uses it, and so does export_frame's compare (framewrite)."""
     graph = it.GetNodeGraph()
     if not graph:

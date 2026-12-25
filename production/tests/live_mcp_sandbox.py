@@ -447,7 +447,7 @@ def main():
         err, r = c.both("color_versions", **P, timeline=dup_name, action="add_version", items=[1],
                         name=version)
         check(items_ok(err, r), "color_versions added a version, read back, no leak")
-        # The three actions not run live yet. The colour group is made on the first run and
+        # rename_version and the group actions. The colour group is made on the first run and
         # stays (nothing here deletes one), so a later run is refused by name.
         err, r = c.both("color_versions", **P, timeline=dup_name, action="rename_version",
                         items=[1], name=version, new_name=version + " b")
@@ -476,11 +476,17 @@ def main():
         err, r = c.both("node_set", **P, timeline=dup_name, action="enable", items=[1],
                         node_label=node_label)
         check(items_ok(err, r), "node_set enabled the node named by its label, read back")
-        # The effects calls (T69): the first OFX effect Resolve offers goes on item 1 of the
-        # copy with its default settings, is disabled, and both are read with item_effects.
-        err, r = c.tool("item_effects", **P, catalog=True, category="ofx", limit=1)
-        fx = (r.get("rows") or [None])[0]
-        check(not err and fx, "item_effects lists an OFX effect Resolve offers")
+        # The effects calls (T69): the first of Resolve's own effects in the OFX catalog (its id
+        # starts "Resolve FX/"; a third-party plug-in may be listed first) goes on item 1 of
+        # the copy with its default settings, is disabled, and both are read with item_effects.
+        # The copy is not the current timeline here, which AddEffect needs: the tool sees to it.
+        fx, offset = None, 0
+        while not fx and offset is not None:  # name_contains sees names only, so page the ids
+            err, r = c.tool("item_effects", **P, catalog=True, category="ofx", offset=offset)
+            fx = next((e for e in r.get("rows") or []
+                       if str(e["id"]).startswith("Resolve FX/")), None)
+            offset = r.get("next_offset")
+        check(not err, "item_effects lists the OFX effects Resolve offers")
         if fx:
             err, r = c.both("item_effect_set", **P, timeline=dup_name, action="add", items=[1],
                             category="ofx", effect_id=fx["id"])
@@ -494,13 +500,13 @@ def main():
                                   and isinstance(e["index"], int) for e in on_item),
                   f"item_effects reads it on item 1, disabled, with an index ({on_item})")
         else:
-            print("  skip  item_effect_set: no OFX effect in the catalog")
+            print("  skip  item_effect_set: no 'Resolve FX/' id in the OFX catalog")
         frame_path = os.path.join(tmp, "frame.jpg")
         err, r = c.both("export_frame", **P, timeline=dup_name, path=frame_path, max_dimension=640)
         check(not err and r.get("written") and os.path.exists(frame_path), "export_frame wrote a still")
         # The off and on pair: node 1 of item 1 carries the saturation cdl_apply set, so the
-        # two frames should differ. Whether ExportFrame shows a node toggle at once is not
-        # run live; an identical pair is refused by the tool and fails here, which answers it.
+        # two frames should differ, as they did on Resolve Studio 21.2.2; an identical pair is
+        # refused by the tool and fails here.
         err, r = c.both("export_frame", **P, timeline=dup_name, max_dimension=640,
                         path=os.path.join(tmp, "pair.jpg"), compare={"item": 1, "nodes": [1]})
         check(not err and r.get("written") and items_ok(err, r)

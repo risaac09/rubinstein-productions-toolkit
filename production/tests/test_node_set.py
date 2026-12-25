@@ -5,7 +5,8 @@ first, names a node by index or by label, reads each change back from a fresh gr
 refuses bad input, reports a leak onto another item, and on a timeline not ending [auto]
 warns and snapshots first (a failed snapshot writes nothing).
 
-The fakes stand in for setters no live Resolve has answered here yet (resolve-traps.md T70).
+The fakes stand in for setters that ran and read back on Resolve Studio 21.2.2 on 2026-12-25
+(resolve-traps.md T70 says what that run did not cover).
 
 Run: /usr/bin/python3 -m unittest tests.test_node_set
 """

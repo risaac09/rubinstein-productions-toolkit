@@ -611,7 +611,8 @@ def register(registry):
         "and the Effect class). A category is null where GetEffects answered no list (not "
         "read), and [] where the item has none. With catalog true, list the effects Resolve "
         "offers (Resolve.GetEffectsList for track_type) instead, filtered by name_contains and "
-        "category. Read-only; item_effect_set changes them. Not run live yet (T69).",
+        "category; an id is a path such as 'Resolve FX/Resolve FX Color/Dehaze'. Read-only; "
+        "item_effect_set changes them.",
         obj({"timeline": {"type": "string",
                           "description": "Timeline name or unique id (not needed with catalog)."},
              "track_type": {"type": "string", "enum": ["video", "audio"], "default": "video"},

@@ -4,10 +4,15 @@ item_effect_set (write), with the Resolve 21.2 scripting calls Resolve.GetEffect
 TimelineItem.AddEffect and GetEffects, and the Effect class (GetInfo, GetIsEnabled,
 SetIsEnabled, GetIndex, SetIndex).
 
-None of these calls has been run live by this toolkit (resolve-traps.md T69): the code
-follows the 21.2 stub and reads every write back through a fresh GetEffects. That read
-decides whether a write took; what the call answered is only reported beside it. A list
-that cannot be read is kept apart from an empty one, and no write is planned on it.
+Measured on Resolve Studio 21.2.2 on 2026-12-25 (resolve-traps.md T69): AddEffect answers
+False and adds nothing on a timeline that is not current; with its timeline current it adds
+the effect, and GetEffects lists it at once. Ids are paths such as
+"Resolve FX/Resolve FX Color/Dehaze", and an effect applied by hand is listed too. So every
+write here makes the timeline current first and puts the UI back. SetIsEnabled and SetIndex
+are not run live, and neither is whether they need it. Every write is read back through a
+fresh GetEffects. That read decides whether a write took; what the call answered is only
+reported beside it. A list that cannot be read is kept apart from an empty one, and no write
+is planned on it.
 
 Left out on purpose: TimelineItem.DeleteEffects (there is no remove action), and effect
 settings. The Effect class has no setter for an OFX or audio effect's parameters, so an
@@ -103,11 +108,14 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
     `effect_id`, or the one at `category` and `index`), move (that one effect to `to_index`
     within its category). Indexes are 1-based. Each write is read back through a fresh
     GetEffects, and that read decides ok; the call's own answer is in the detail as
-    `returned`. A move is checked against the category's whole id order (`want` in the
-    plan). Refused: an id GetEffectsList does not list, an effect the item does not carry,
-    effects that cannot be read, a move that names more than one effect or a to_index past
-    the category's count. An item already in the asked state writes nothing. There is no
-    remove, so an add that does not read back says to look at the item before any retry."""
+    `returned`. The timeline is made current for the writes and the UI is put back (T69); the
+    item and its effects are fetched again there, and an add is not made on an item whose
+    effects then read differently from the plan. A move is checked against the category's
+    whole id order (`want` in the plan). Refused: an id GetEffectsList does not list, an
+    effect the item does not carry, effects that cannot be read, a move that names more than
+    one effect or a to_index past the category's count. An item already in the asked state
+    writes nothing. There is no remove, so an add that does not read back says to look at the
+    item before any retry."""
     if action not in ACTIONS:
         raise Refused(f"action must be one of {', '.join(ACTIONS)}")
     if action == "add":
@@ -131,7 +139,7 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
                           f"among its {len(offered)} for a video item; item_effects with "
                           "catalog true lists them")
     want = action == "enable"
-    targets, unchanged, handles = [], [], {}
+    targets, unchanged = [], []
     for n in sorted(items):
         it = all_items[n - 1]
         row = {"index": n, "name": it.GetName(), "media_id": _media_id(it)}
@@ -161,7 +169,6 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
                 todo = [p for p in found if p[1]["enabled"] is not want]
                 done, why = not todo, f"already {action}d"
             row["effects"] = [r for _, r in (found if done else todo)]
-            handles[n] = [e for e, _ in todo]
         if done:
             unchanged.append({**row, "why": why})
         else:
@@ -181,6 +188,12 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
 
     def one(it, t):
         if action == "add":
+            now = read_effects(it, [category])[category]
+            if now is None or [r["id"] for r in now] != t["current"]:
+                return False, {"read_back": now, "returned": None, "not_written":
+                               f"with '{tl.GetName()}' current the item's {category} effects "
+                               "read differently from the plan, so nothing was added; look at "
+                               "the item in Resolve and run the dry run again"}
             said = bool(it.AddEffect(category, effect_id))
             back = read_effects(it, [category])[category]
             grew = None if back is None else len(back) - len(t["current"])
@@ -193,9 +206,12 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
                     f", and '{effect_id}' does not read back once: look at the item in "
                     "Resolve first, since a retry adds another copy")
             return ok, detail
-        said = [e.SetIndex(to_index) if action == "move" else e.SetIsEnabled(want)
-                for e in handles[t["index"]]]
-        back = read_effects(it, sorted({r["category"] for r in t["effects"]}))
+        cats = sorted({r["category"] for r in t["effects"]})
+        todo = [e for c in cats for e, r in _live(it, c) or []
+                if any((r["category"], r["index"], r["id"]) ==
+                       (w["category"], w["index"], w["id"]) for w in t["effects"])]
+        said = [e.SetIndex(to_index) if action == "move" else e.SetIsEnabled(want) for e in todo]
+        back = read_effects(it, cats)
         if action == "move":
             rows = back[t["effects"][0]["category"]] or []
             ok = (len(rows) == len(t["want"])
@@ -206,4 +222,4 @@ def effect_set(resolve, project_name, timeline, action, items, track=1, category
         return ok, {"read_back": back, "returned": said}
 
     return _write(resolve, project, pm, pin, tl, all_items, targets, out, check_cancel, policy,
-                  one, sig=_sig)
+                  one, sig=_sig, current=True)
