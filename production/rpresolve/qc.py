@@ -189,12 +189,41 @@ colour row's read alone. A read that fails is a WARN row that says why:
                        and gets the WARN row: that count is bits a pixel,
                        and the scale of its codes is not known
 
+File rows, always on for a file with a picture. They read what is in the file,
+where the rows above trust its header (a file cut off after its header keeps
+the full duration there, and passed every other row):
+    frame_count        the video packets ffprobe can read, counted. With an
+                       expected count (--frames N, the edit's) the two must be
+                       equal. Without one, against the file's own duration x
+                       its nominal frame rate, +/- 1: FAIL when the file
+                       holds fewer or more, WARN when the count fits the
+                       average rate instead (a variable-rate file, or dropped
+                       frames; --frames settles it). A file with no index to
+                       contradict (.mkv, .ts) is as long as its packets, so
+                       only --frames catches one cut short
+    decode             ffmpeg decodes one frame at the start, the middle and
+                       the end the header claims; FAIL names the point
+    fresh              with a render start (--started, epoch seconds or ISO
+                       8601), the file's modified time must not be before
+                       it: an older file of the same name is not this
+                       render. SKIP without one. It trusts this machine's
+                       clock against the file's
+
+The three checks, the framemd5 decode and its seek points are ported in part
+from samuelgursky/davinci-resolve-mcp (MIT; THIRD_PARTY.md), file
+src/utils/render_check.py at commit 075e1cbc86a39b0735262b7474bed676a449a52a.
+That code takes the frame count from the header, which passed a truncated
+file when run here, so this one counts packets; its record of the file before
+the render start (src/utils/render_start.py) is not ported, a start time
+stands in.
+
 A row is {check, status, found, expected, source[, note]}; status is PASS,
 FAIL, WARN or SKIP. WARN sorts after FAIL, counts on its own and never
 changes the result status (or the exit code).
 """
 
 import csv
+import datetime
 import json
 import os
 import re
@@ -938,6 +967,89 @@ def _privacy_row(info, delivery=False):
                  + ("" if delivery else "; camera id and name rules apply to deliveries: pass --dest to check them"))
 
 
+def parse_when(text):
+    """A render start as epoch seconds: a number, or ISO 8601 ('2026-01-02T15:04:05', local time
+    unless it carries an offset or a Z). Raises ValueError."""
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise ValueError(f"a render start wants epoch seconds or an ISO 8601 time, not {text!r}")
+
+
+def _decode_problem(path, seek):
+    """Why no frame decodes at `seek` seconds, or None. framemd5 prints one line per decoded
+    frame, so silence is a failure too."""
+    proc = dc._run([dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{seek:.6f}",
+                    "-i", dc._src(path), "-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "-"],
+                   dc.READ_TIMEOUT_S)
+    if proc.returncode == 0 and any(ln and not ln.startswith("#") for ln in proc.stdout.splitlines()):
+        return None
+    return proc.stderr.strip()[-200:] or "no frame came out"
+
+
+def _stamp(t):
+    return datetime.datetime.fromtimestamp(t).isoformat(sep=" ", timespec="seconds")
+
+
+def _file_rows(path, info, vid, expected_frames, started):
+    """frame_count, decode and fresh (see the module docstring)."""
+    rows = []
+    if not vid:
+        rows += [_row(n, None, "no video stream", "-") for n in ("frame_count", "decode")]
+    else:
+        fps = dc.rate(vid.get("r_frame_rate")) or dc.rate(vid.get("avg_frame_rate"))
+        dur = dc.duration(info, path)
+        claimed = round(dur * fps) if dur and fps else None
+        # shortcut: counts packets, one a frame for H.264, HEVC and ProRes; count decoded frames
+        # (-count_frames) if a codec that splits a frame over packets shows up
+        proc = dc._run([dc.FFPROBE, "-v", "error", "-select_streams", "v:0", "-count_packets",
+                        "-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1",
+                        dc._src(path)], dc.READ_TIMEOUT_S)
+        counted = next((int(x) for x in proc.stdout.split() if x.isdigit()), None)
+        if counted is None:
+            rows.append(_row("frame_count", False, "frames could not be counted: "
+                             + (proc.stderr.strip()[-200:] or "no answer"), "a countable video stream"))
+        elif expected_frames is not None:
+            rows.append(_row("frame_count", counted == expected_frames, f"{counted} frames",
+                             f"{expected_frames} frames (given)"))
+        elif claimed is None:
+            rows.append(_row("frame_count", None, f"{counted} frames", "an expected count (--frames)",
+                             "no duration or frame rate to compare"))
+        else:
+            r = _row("frame_count", abs(counted - claimed) <= 1, f"{counted} frames",
+                     f"{claimed} frames +/- 1 ({dur:.3f}s at {float(fps):g} fps)")
+            avg = dc.rate(vid.get("avg_frame_rate"))
+            if r["status"] == FAIL and avg and abs(counted - round(dur * avg)) <= 1:
+                r.update(status=WARN, note="the count fits the average rate, not the nominal one: a "
+                         "variable-rate file, or frames dropped; --frames N settles it")
+            rows.append(r)
+        points = [("start", 0.0)]
+        if claimed and claimed > 1:
+            # Half a frame early, so rounding cannot skip past the frame; a length that comes
+            # from duration x rate may be one frame too long.
+            points += [("middle", max(0.0, float((claimed // 2 - 0.5) / fps))),
+                       ("end", max(0.0, float((claimed - 2.5) / fps)))]
+        bad = [f"{label}: {why}" for label, why in
+               ((label, _decode_problem(path, t)) for label, t in points) if why]
+        rows.append(_row("decode", not bad, "; ".join(bad) or "a frame decodes at the "
+                         + ", ".join(label for label, _ in points),
+                         "a frame decodes at the start, middle and end"))
+    if started is None:
+        rows.append(_row("fresh", None, "no render start", "a render start (--started)"))
+    else:
+        # shortcut: trusts this machine's clock against the file's modified time; if a file
+        # server's clock is off, record the file's size and time before the render and compare
+        m = os.path.getmtime(path)
+        rows.append(_row("fresh", m >= started, f"written {_stamp(m)}",
+                         f"not before the render start, {_stamp(started)}",
+                         None if m >= started else "an older file of the same name, not this render"))
+    return rows
+
+
 def _parabola(lo, mid, hi):
     """Where a parabola through three neighbouring samples peaks, as an
     offset from the middle one (-0.5..0.5); 0 on a flat or upward fit."""
@@ -1261,14 +1373,16 @@ def _segments(name, found, th_s, what):
 
 def run(path, dest=None, config_folders=None, fps=None, size=None, expected_duration=None,
         shots=None, thresholds=None, shot_cut_times=None, words=None, stems=None,
-        sha256=None, sync_ref=None, colour=False, stabiliser=False, speech=True, picture=False):
+        sha256=None, sync_ref=None, colour=False, stabiliser=False, speech=True, picture=False,
+        expected_frames=None, started=None):
     """The QC table for path. dest: a merged destination (deliver.destination)
     or None to skip the deliver_check rows. shots: the expected shot count.
     shot_cut_times: cut times from the shot list (else the sound rows use
     the scdet cuts); words: load_words()'s list; stems: paths of stem files;
     sha256: the hash the file must have; sync_ref, colour and stabiliser
     turn on the sync, colour and stabiliser rows, and picture the gamut,
-    noise and flicker rows (see the module docstring).
+    noise and flicker rows; expected_frames is the frame count the file must
+    hold and started the render's start in epoch seconds (see the module docstring).
     Returns {file, destination, checks, counts, status, thresholds}, FAIL
     rows first; raises dc.ToolMissing or dc.CheckError."""
     th = thresholds or THRESHOLDS
@@ -1305,6 +1419,7 @@ def run(path, dest=None, config_folders=None, fps=None, size=None, expected_dura
                          "unreadable" if dur is None else f"{dur:.3f}s",
                          f"{expected_duration:g}s +/- {tol:g}s"))
 
+    rows += _file_rows(path, info, vid, expected_frames, started)
     log = _detect_pass(path, th, has_video, has_audio, portrait) if (has_video or has_audio) else ""
     scdet_cuts = None
 
