@@ -16,9 +16,11 @@ drift, colour and stabiliser are advisory. A failed read in colour or stabiliser
 Picture rows (--picture): gamut, noise and flicker, WARN-only, every threshold an
 uncalibrated working default (see qc.py); they leave the colour row's read alone.
 File rows, always on (see qc.py): frame_count counts the frames in the file (against
---frames N, else against its own duration x frame rate) and decode decodes one at the
-start, middle and end, so a file cut short fails; fresh (--started WHEN) fails a file
-older than the render that should have written it.
+--frames N, else against its own duration x frame rate), decode decodes one at the
+start and the middle and the last ones to the end, and complete holds a QuickTime or MP4
+file to the sizes its own boxes state, so one cut short fails (an .mkv or .ts cut between
+two frames needs --frames); fresh (--started WHEN) fails a file older than the render
+that should have written it.
 """
 
 import json

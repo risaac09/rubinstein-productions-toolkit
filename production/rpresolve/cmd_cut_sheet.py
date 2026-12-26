@@ -21,7 +21,8 @@ dissolve and can read a flash as a cut.
 Reads the video, writes only --out (.jpg or .png, through a temp file). Refuses to write
 over the video or the cuts file under any name, or inside a git working tree. One ffmpeg
 at a time. Standard library, ffmpeg and ffprobe. Exit 2 on a refusal, 1 when no sheet
-could be made.
+could be made: also when one cut gives no picture (a file cut short), so a sheet always
+holds one strip for every cut it names.
 
 Method after browser-use/video-use (MIT; THIRD_PARTY.md), the self-evaluation step of its
 SKILL.md and helpers/timeline_view.py at commit 43cfc566833548093455c9d4a46bd69913b7e552:
@@ -150,7 +151,9 @@ def make(video, out, cuts_src=None, cols=2, width=320):
             for f in (c - far, c - 1, c, c + far):
                 # half a frame early: accurate seek lands on the first frame at or after the time
                 args += ["-ss", f"{max(0.0, (min(max(f, 0), total - 1) - 0.5) / fps):.6f}", "-i", src]
-            graph = "".join(f"[{k}:v:0]scale={tw}:-2,setsar=1,format=rgb24[f{k}];" for k in range(4))
+            # setparams: some masters carry a reserved transfer tag, which newer swscale refuses to convert
+            graph = "".join(f"[{k}:v:0]setparams=color_trc=bt709,scale={tw}:-2,setsar=1,format=rgb24[f{k}];"
+                            for k in range(4))
             graph += "[f0][f1][f2][f3]hstack=4,drawbox=x=iw/2-1:y=0:w=3:h=ih:color=red:t=fill[row];"
             if audio:
                 a0 = max(0.0, c / fps - SIDE_S)
@@ -161,13 +164,20 @@ def make(video, out, cuts_src=None, cols=2, width=320):
                           f"drawbox=x={x}:y=0:w=3:h=ih:color=red:t=fill[wav];")
             n = 5 if audio else 4
             graph += f"[{n}:v:0]format=rgb24[lab];[lab][row]" + ("[wav]vstack=3" if audio else "vstack=2") + "[out]"
-            _ffmpeg(dc, args + ["-i", label, "-filter_complex", graph, "-map", "[out]", "-frames:v", "1",
-                                os.path.join(work, f"strip-{i:05d}.png")])
+            strip = os.path.join(work, f"strip-{i:05d}.png")
+            _ffmpeg(dc, args + ["-i", label, "-filter_complex", graph, "-map", "[out]", "-frames:v", "1", strip])
+            if not os.path.isfile(strip):  # ffmpeg exits 0 when a seek lands past the last frame it can read
+                raise dc.CheckError(f"no picture came out for cut {i} at frame {c} ({c / fps:.2f} s): "
+                                    f"{video} may be cut short there. No sheet written.")
         sheet = os.path.join(work, "sheet" + ext)
         # shortcut: one sheet a film; a JPEG stops at 65535 px, so a film with hundreds of cuts wants more --cols
-        _ffmpeg(dc, ["-framerate", "1", "-i", os.path.join(work, "strip-%05d.png"), "-vf",
-                     f"tile={cols}x{math.ceil(len(cuts) / cols)}:padding=10:margin=10:color=0x303030",
-                     "-frames:v", "1", "-q:v", "3", sheet])
+        try:
+            _ffmpeg(dc, ["-framerate", "1", "-i", os.path.join(work, "strip-%05d.png"), "-vf",
+                         f"tile={cols}x{math.ceil(len(cuts) / cols)}:padding=10:margin=10:color=0x303030",
+                         "-frames:v", "1", "-q:v", "3", sheet])
+        except dc.CheckError as e:
+            raise dc.CheckError(f"{e}" + ("" if ext == ".png" else "\nIf the sheet is over 65535 pixels a "
+                                "side it is too big for a .jpg: change --cols or write a .png."))
         os.makedirs(os.path.dirname(os.path.realpath(out)), exist_ok=True)
         with paths.atomic_path(out) as tmp:
             shutil.copyfile(sheet, tmp)

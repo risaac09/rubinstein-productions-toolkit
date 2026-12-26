@@ -130,6 +130,34 @@ class CutSheet(unittest.TestCase):
             cs.make(self.film, out, "0,3", width=64)
         self.assertFalse(os.path.exists(out))
 
+    def test_a_reserved_transfer_tag_still_draws(self):
+        tagged = self.out("tagged.mov")  # some masters carry transfer 3, "reserved"
+        try:
+            _ffmpeg(["-filter_complex", PICTURE, "-map", "[v]", "-c:v", "prores_ks", "-pix_fmt",
+                     "yuv422p10le", "-bsf:v", "prores_metadata=color_trc=3", tagged])
+        except RuntimeError as e:
+            self.skipTest(f"this ffmpeg cannot make the clip: {e}")
+        self.assertEqual(cs.make(tagged, self.out("sheet.jpg"), "1,2", width=64)["cuts"], [10, 20])
+
+    def test_a_cut_with_no_picture_writes_no_sheet(self):
+        whole, short, out = self.out("whole.mov"), self.out("short.mov"), self.out("sheet.jpg")
+        _ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-c:v", "libx264", "-pix_fmt",
+                 "yuv420p", "-movflags", "+faststart", whole])
+        data = _bytes(whole)
+        with open(short, "wb") as f:  # the header still says 3 s; the frames stop near 2.4 s
+            f.write(data[:len(data) * 8 // 10])
+        with self.assertRaises(dc.CheckError) as e:
+            cs.make(short, out, "0.5,2.8", width=64)
+        self.assertIn("cut 2", str(e.exception))
+        self.assertFalse(os.path.exists(out))
+
+    def test_a_sheet_too_big_for_a_jpg_says_so(self):
+        cuts = "0.5,1,1.5,2,2.5,2.7"
+        with self.assertRaises(dc.CheckError) as e:
+            cs.make(self.mute, self.out("sheet.jpg"), cuts, cols=6, width=2800)  # 6 x 11200 px across
+        self.assertIn(".png", str(e.exception))
+        self.assertFalse(os.path.exists(self.out("sheet.jpg")))
+
     def test_command_exit_codes(self):
         def run(*args):
             return subprocess.run([sys.executable, str(WORKFLOW), "cut-sheet", *args], stdin=subprocess.DEVNULL,

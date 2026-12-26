@@ -197,12 +197,19 @@ the full duration there, and passed every other row):
                        equal. Without one, against the file's own duration x
                        its nominal frame rate, +/- 1: FAIL when the file
                        holds fewer or more, WARN when the count fits the
-                       average rate instead (a variable-rate file, or dropped
-                       frames; --frames settles it). A file with no index to
-                       contradict (.mkv, .ts) is as long as its packets, so
-                       only --frames catches one cut short
-    decode             ffmpeg decodes one frame at the start, the middle and
-                       the end the header claims; FAIL names the point
+                       average rate instead, or the container keeps no frame
+                       count (.mkv, .ts: its length is its timestamps'), which
+                       is a variable-rate file or dropped frames; --frames
+                       settles it. Without --frames one lost frame is inside
+                       the +/- 1. A last packet cut in half still counts:
+                       decode and complete catch that file
+    decode             ffmpeg decodes one frame at the start and the middle,
+                       and from the end the header claims to the last packet,
+                       stopping at the first error; FAIL names the point
+    complete           QuickTime and MP4 only: every top-level box ends inside
+                       the file, so one byte missing from the end fails. SKIP
+                       for another container (an .mkv or .ts cut short between
+                       two frames agrees with itself; only --frames catches it)
     fresh              with a render start (--started, epoch seconds or ISO
                        8601), the file's modified time must not be before
                        it: an older file of the same name is not this
@@ -215,7 +222,8 @@ src/utils/render_check.py at commit 075e1cbc86a39b0735262b7474bed676a449a52a.
 That code takes the frame count from the header, which passed a truncated
 file when run here, so this one counts packets; its record of the file before
 the render start (src/utils/render_start.py) is not ported, a start time
-stands in.
+stands in. The complete row, -xerror and the decode to the last packet are
+this toolkit's own.
 
 A row is {check, status, found, expected, source[, note]}; status is PASS,
 FAIL, WARN or SKIP. WARN sorts after FAIL, counts on its own and never
@@ -225,8 +233,10 @@ changes the result status (or the exit code).
 import csv
 import datetime
 import json
+import math
 import os
 import re
+import struct
 import subprocess
 
 from . import cutlist, deliver, delivercheck as dc, safezone
@@ -971,7 +981,9 @@ def parse_when(text):
     """A render start as epoch seconds: a number, or ISO 8601 ('2026-01-02T15:04:05', local time
     unless it carries an offset or a Z). Raises ValueError."""
     try:
-        return float(text)
+        t = float(text)
+        if math.isfinite(t):  # inf and nan fall through and are refused below
+            return t
     except ValueError:
         pass
     try:
@@ -980,15 +992,39 @@ def parse_when(text):
         raise ValueError(f"a render start wants epoch seconds or an ISO 8601 time, not {text!r}")
 
 
-def _decode_problem(path, seek):
-    """Why no frame decodes at `seek` seconds, or None. framemd5 prints one line per decoded
-    frame, so silence is a failure too."""
-    proc = dc._run([dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{seek:.6f}",
-                    "-i", dc._src(path), "-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "-"],
-                   dc.READ_TIMEOUT_S)
+def _decode_problem(path, seek, to_end=False):
+    """Why no frame decodes at `seek` seconds, or None: one frame, or with to_end every frame
+    from there on, so a last packet cut in half is read. -xerror stops ffmpeg at a decoding
+    error it would otherwise skip and exit 0. framemd5 prints one line per decoded frame, so
+    silence is a failure too."""
+    proc = dc._run([dc.FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-ss", f"{seek:.6f}",
+                    "-i", dc._src(path), "-map", "0:v:0"] + ([] if to_end else ["-frames:v", "1"])
+                   + ["-f", "framemd5", "-"], dc.READ_TIMEOUT_S)
     if proc.returncode == 0 and any(ln and not ln.startswith("#") for ln in proc.stdout.splitlines()):
         return None
-    return proc.stderr.strip()[-200:] or "no frame came out"
+    return (proc.stderr.strip().splitlines() or ["no frame came out"])[0][:200]
+
+
+def _cut_short(path):
+    """For a QuickTime or MP4 file, what ends past the end of the file ('' when nothing does);
+    None for another kind of file. A box says its own size, so a file cut short says so."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        pos = 0
+        while pos + 8 <= size:
+            f.seek(pos)
+            head = f.read(16)
+            n, kind = struct.unpack(">I4s", head[:8])
+            if pos == 0 and kind not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+                return None
+            if n == 1 and len(head) == 16:
+                n = struct.unpack(">Q", head[8:])[0]
+            if n < 8:  # 0 runs to the end of the file; anything else this small is not a box
+                break
+            if pos + n > size:
+                return f"the file ends {pos + n - size} bytes before its {kind.decode('latin-1')} box does"
+            pos += n
+    return ""
 
 
 def _stamp(t):
@@ -996,7 +1032,7 @@ def _stamp(t):
 
 
 def _file_rows(path, info, vid, expected_frames, started):
-    """frame_count, decode and fresh (see the module docstring)."""
+    """frame_count, decode, complete and fresh (see the module docstring)."""
     rows = []
     if not vid:
         rows += [_row(n, None, "no video stream", "-") for n in ("frame_count", "decode")]
@@ -1026,6 +1062,9 @@ def _file_rows(path, info, vid, expected_frames, started):
             if r["status"] == FAIL and avg and abs(counted - round(dur * avg)) <= 1:
                 r.update(status=WARN, note="the count fits the average rate, not the nominal one: a "
                          "variable-rate file, or frames dropped; --frames N settles it")
+            elif r["status"] == FAIL and not vid.get("nb_frames"):
+                r.update(status=WARN, note="this container keeps no frame count and its length is its "
+                         "timestamps': a variable-rate file, or frames dropped; --frames N settles it")
             rows.append(r)
         points = [("start", 0.0)]
         if claimed and claimed > 1:
@@ -1034,10 +1073,14 @@ def _file_rows(path, info, vid, expected_frames, started):
             points += [("middle", max(0.0, float((claimed // 2 - 0.5) / fps))),
                        ("end", max(0.0, float((claimed - 2.5) / fps)))]
         bad = [f"{label}: {why}" for label, why in
-               ((label, _decode_problem(path, t)) for label, t in points) if why]
+               ((label, _decode_problem(path, t, label == "end")) for label, t in points) if why]
         rows.append(_row("decode", not bad, "; ".join(bad) or "a frame decodes at the "
                          + ", ".join(label for label, _ in points),
                          "a frame decodes at the start, middle and end"))
+    short = _cut_short(path)
+    rows.append(_row("complete", None if short is None else not short,
+                     "not a QuickTime or MP4 file" if short is None else short or "every box ends inside the file",
+                     "every box ends inside the file"))
     if started is None:
         rows.append(_row("fresh", None, "no render start", "a render start (--started)"))
     else:

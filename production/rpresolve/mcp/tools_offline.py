@@ -1325,7 +1325,7 @@ def register(registry):
         shoot_table, title="Tabulate a shoot", annotations=WRITE))
     registry.add(Tool(
         "qc",
-        "FAIL-first offline QC table for a rendered file: frame count, decode, black, freeze, scene cuts, loudness, "
+        "FAIL-first offline QC table for a rendered file: frame count, decode, complete, black, freeze, scene cuts, loudness, "
         "silence, phone proxy, sha256, privacy tags, optional deliver_check/sync/colour/stabiliser/picture. "
         "Read-only; never connects to Resolve.",
         _obj({"file": {"type": "string", "description": "Absolute rendered file path."},

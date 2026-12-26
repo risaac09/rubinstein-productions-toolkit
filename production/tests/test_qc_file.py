@@ -2,8 +2,8 @@
 Tests for qc's file rows (frame_count, decode, fresh) on media made here with ffmpeg
 lavfi sources (testsrc2 and sine; 160x90, 10 fps, 3 s, PCM audio in .mov with the index
 at the front): a whole file, a copy cut off at six tenths of its bytes, a copy with five
-frames dropped, and a sound-only file. Skipped where ffmpeg, ffprobe or libx264 is
-missing.
+frames dropped (also as a variable-rate .mkv), copies a few hundred bytes short at the
+end, and a sound-only file. Skipped where ffmpeg, ffprobe or libx264 is missing.
 
 Run: /usr/bin/python3 -m unittest production.tests.test_qc_file -v
 """
@@ -113,6 +113,50 @@ class FileRows(unittest.TestCase):
         self.assertEqual(rows["frame_count"]["status"], qc.SKIP)
         self.assertEqual(rows["decode"]["status"], qc.SKIP)
 
+    def _short(self, src, name, n):
+        """A copy of `src` with its last n bytes gone."""
+        out = os.path.join(self._tmp.name, name)
+        with open(src, "rb") as f:
+            data = f.read()
+        with open(out, "wb") as f:
+            f.write(data[:-n])
+        return out
+
+    def test_a_few_hundred_bytes_off_the_end_fail(self):
+        self.assertEqual(_rows(self.r_whole)["complete"]["status"], qc.PASS)
+        self.assertEqual(_rows(self.r_cut)["complete"]["status"], qc.FAIL)
+        # picture only, so the file ends in its last frame: every packet still counts
+        mute = os.path.join(self._tmp.name, "mute.mov")
+        _ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-c:v", "libx264", "-pix_fmt",
+                 "yuv420p", "-movflags", "+faststart", mute])
+        r = qc.run(self._short(mute, "mute-short.mov", 300), expected_frames=30)
+        rows = _rows(r)
+        self.assertEqual(rows["frame_count"]["status"], qc.PASS)
+        self.assertEqual(rows["decode"]["status"], qc.FAIL)
+        self.assertIn("end: ", rows["decode"]["found"])  # so small a file can fail the middle too
+        self.assertEqual(rows["complete"]["status"], qc.FAIL)
+        self.assertIn("300 bytes", rows["complete"]["found"])
+        self.assertEqual(r["status"], "fail")
+        # with sound the file ends in sound: every frame is there and decodes
+        r = qc.run(self._short(self.whole, "sound-short.mov", 100))
+        rows = _rows(r)
+        self.assertEqual((rows["frame_count"]["status"], rows["decode"]["status"]), (qc.PASS, qc.PASS))
+        self.assertEqual(rows["complete"]["status"], qc.FAIL)
+        self.assertEqual(r["status"], "fail")
+
+    def test_a_variable_rate_mkv_warns_and_passes(self):
+        mkv = os.path.join(self._tmp.name, "gap.mkv")
+        _ffmpeg(["-filter_complex", "testsrc2=s=160x90:r=10:d=3,select='not(between(n,10,14))'[v]",
+                 "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-fps_mode", "vfr", mkv])
+        r = qc.run(mkv)
+        row = _rows(r)["frame_count"]
+        self.assertEqual((row["status"], row["found"]), (qc.WARN, "25 frames"))
+        self.assertIn("--frames", row["note"])
+        self.assertEqual(_rows(r)["complete"]["status"], qc.SKIP)
+        self.assertEqual(r["status"], "pass")
+        self.assertEqual(_rows(qc.run(mkv, expected_frames=25))["frame_count"]["status"], qc.PASS)
+        self.assertEqual(_rows(qc.run(mkv, expected_frames=30))["frame_count"]["status"], qc.FAIL)
+
     def test_command_flags(self):
         def run(*args):
             return subprocess.run([sys.executable, str(WORKFLOW), "qc", *args], stdin=subprocess.DEVNULL,
@@ -150,7 +194,7 @@ class ParseWhen(unittest.TestCase):
         self.assertIsInstance(qc.parse_when("2026-01-02 15:04:05"), float)  # local time
 
     def test_refuses_what_is_not_a_time(self):
-        for bad in ("yesterday", "", "12:00"):
+        for bad in ("yesterday", "", "12:00", "inf", "nan"):
             with self.assertRaises(ValueError):
                 qc.parse_when(bad)
 
