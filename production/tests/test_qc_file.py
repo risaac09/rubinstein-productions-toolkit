@@ -57,8 +57,9 @@ class FileRows(unittest.TestCase):
             data = f.read()
         with open(cls.cut, "wb") as f:  # the header still says 3 s and 30 frames
             f.write(data[:len(data) * 6 // 10])
+        # -fps_mode vfr keeps the gap: without it an older ffmpeg fills it with repeated frames
         _ffmpeg(["-filter_complex", "testsrc2=s=160x90:r=10:d=3,select='not(between(n,10,14))'[v];"
-                 + tone] + enc + [cls.gap])
+                 + tone] + enc + ["-fps_mode", "vfr", cls.gap])
         _ffmpeg(["-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1", cls.sound])
         cls.r_whole = qc.run(cls.whole)
         cls.r_cut = qc.run(cls.cut)
