@@ -582,7 +582,8 @@ def qc(args, ctx):
                  sha256=args.get("sha256"),
                  sync_ref=_existing(args["sync_ref"], "sync_ref") if args.get("sync_ref") else None,
                  colour=bool(args.get("colour")), stabiliser=bool(args.get("stabiliser")),
-                 picture=bool(args.get("picture")))
+                 picture=bool(args.get("picture")), expected_frames=args.get("frames"),
+                 started=rpqc.parse_when(args["started"]) if args.get("started") else None)
     r["summary"] = rpqc.format_report(r).strip().splitlines()[-1]
     return r
 
@@ -1324,7 +1325,7 @@ def register(registry):
         shoot_table, title="Tabulate a shoot", annotations=WRITE))
     registry.add(Tool(
         "qc",
-        "FAIL-first offline QC table for a rendered file: black, freeze, scene cuts, loudness, "
+        "FAIL-first offline QC table for a rendered file: frame count, decode, complete, black, freeze, scene cuts, loudness, "
         "silence, phone proxy, sha256, privacy tags, optional deliver_check/sync/colour/stabiliser/picture. "
         "Read-only; never connects to Resolve.",
         _obj({"file": {"type": "string", "description": "Absolute rendered file path."},
@@ -1342,6 +1343,12 @@ def register(registry):
               "picture": {"type": "boolean", "default": False,
                           "description": "Adds gamut, noise and flicker rows: WARN-only, "
                           "uncalibrated working defaults."},
+              "frames": {"type": "integer", "minimum": 1,
+                         "description": "The frame count the edit says the file holds; "
+                         "frame_count must equal it."},
+              "started": {"type": "string", "minLength": 1,
+                          "description": "Render start, epoch seconds or ISO 8601: adds fresh, "
+                          "FAIL when the file was last written before it."},
               "set": {"type": "array", "items": {"type": "string"},
                       "description": "KEY=VALUE threshold overrides."}}, ["file"]),
         qc, title="QC a render", annotations=READ,

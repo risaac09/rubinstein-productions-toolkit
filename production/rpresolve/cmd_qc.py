@@ -15,6 +15,12 @@ were calibrated on 2026-11-14 against 39 renders and proxies: sync offset is gat
 drift, colour and stabiliser are advisory. A failed read in colour or stabiliser is a WARN row.
 Picture rows (--picture): gamut, noise and flicker, WARN-only, every threshold an
 uncalibrated working default (see qc.py); they leave the colour row's read alone.
+File rows, always on (see qc.py): frame_count counts the frames in the file (against
+--frames N, else against its own duration x frame rate), decode decodes one at the
+start and the middle and the last ones to the end, and complete holds a QuickTime or MP4
+file to the sizes its own boxes state, so one cut short fails (an .mkv or .ts cut between
+two frames needs --frames); fresh (--started WHEN) fails a file older than the render
+that should have written it.
 """
 
 import json
@@ -68,6 +74,12 @@ def add_arguments(p):
                    help="Adds gamut (share of the picture outside Rec.709, with chroma percentiles), noise "
                    "(in flat areas) and flicker (frame-to-frame mean luma): WARN-only, advisory, every "
                    "threshold an uncalibrated working default")
+    p.add_argument("--frames", type=int, metavar="N",
+                   help="The frame count the edit says the file holds: frame_count must equal it "
+                   "(without it the file is held to its own duration x frame rate)")
+    p.add_argument("--started", metavar="WHEN",
+                   help="When the render was started, epoch seconds or ISO 8601 (local time unless "
+                   "it carries an offset): adds fresh, FAIL when the file was last written before it")
     p.add_argument("--set", action="append", metavar="KEY=VALUE",
                    help="Override a threshold (repeatable); keys are in rpresolve/qc.py THRESHOLDS")
     p.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -95,7 +107,9 @@ def run(args):
                    shot_cut_times=qc.shot_cuts(args.shots) if args.shots else None,
                    words=qc.load_words(args.words) if args.words else None,
                    stems=args.stems, sha256=args.sha256, sync_ref=args.sync_ref,
-                   colour=args.colour, stabiliser=args.stabiliser, picture=args.picture)
+                   colour=args.colour, stabiliser=args.stabiliser, picture=args.picture,
+                   expected_frames=args.frames,
+                   started=qc.parse_when(args.started) if args.started else None)
     except dc.ToolMissing as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
